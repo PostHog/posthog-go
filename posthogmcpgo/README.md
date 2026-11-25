@@ -216,12 +216,31 @@ and the retry that ends the call is the one `$mcp_tool_call`.
 
 Use this with mcp-go v1.0.0 or later: v0.58.0 has no such rounds.
 
+## Conversation anchoring
+
+A stateless streamable HTTP request carries no session, so without help every
+call of one agent conversation lands in its own `$session_id`. The adapter
+adds an optional `conversation_id` string to every tool's input schema. When a
+call arrives with neither a transport session nor a valid handle, it appends
+a new UUIDv7 handle to the result as a final text block,
+`{"conversation_id":"<handle>"}`, and the agent passes it back on later calls.
+A handle the agent sends is used only if it is a UUIDv7. It becomes
+`$mcp_conversation_id`, and `$session_id` is derived from it the way every
+PostHog MCP SDK derives it. A new handle the result cannot carry, as on a
+handler error, is not recorded, and `$mcp_response` is the result the tool
+returned, without the handle.
+
+A client conversation id outranks a handle. ChatGPT sends one on every call,
+so its `tools/list` has no `conversation_id` argument and its calls are minted
+no handle. Like `context`, the argument is removed before the handler, and
+tools that declare their own `conversation_id` keep it. Unlike
+`posthogmcpsdk`, the adapter does not mirror the handle into
+`structuredContent`. Turn anchoring off with `WithConversationID(false)`.
+
 ## Not yet supported
 
 `posthogmcpsdk` also sends `$mcp_unknown_tool` and `$mcp_missing_capability`
-events, anchors stateless conversations with a
-`conversation_id` argument, and accepts an intent fallback. This adapter does
-not do these yet.
+events and accepts an intent fallback. This adapter does not do these yet.
 
 ## Compatibility and development
 
