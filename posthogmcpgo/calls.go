@@ -68,8 +68,6 @@ type callStart struct {
 	// handler again for a legacy client, whose input it gets itself.
 	asked        *atomic.Bool
 	conversation conversation
-	// handled reports that the handler middleware ran the call.
-	handled *atomic.Bool
 	// end finishes the call's session, once: from the handler middleware when
 	// the handler returns or panics, else from the hooks for a call the
 	// handler never ran, such as one that failed validation.
@@ -78,7 +76,7 @@ type callStart struct {
 
 func newCallStart(end func()) callStart {
 	var once sync.Once
-	return callStart{asked: &atomic.Bool{}, handled: new(atomic.Bool), end: func() { once.Do(end) }}
+	return callStart{asked: &atomic.Bool{}, end: func() { once.Do(end) }}
 }
 
 type conversation struct {
@@ -115,22 +113,12 @@ func (call callStart) recordedHandle(delivered bool) string {
 }
 
 func (call callStart) deliver(result *mcp.CallToolResult, err error) *mcp.CallToolResult {
-	call.handled.Store(true)
 	if !call.conversation.minted || err != nil || result == nil {
 		return result
 	}
 	delivered := *result
 	delivered.Content = append(slices.Clip(delivered.Content), mcp.NewTextContent(call.handleBlock()))
 	return &delivered
-}
-
-// deliverToUnhandled appends a minted handle to the error result mcp-go made
-// without running the handler, such as a failed input validation, which
-// mcp-go builds for this call alone, so it is changed in place.
-func (call callStart) deliverToUnhandled(result *mcp.CallToolResult) {
-	if call.conversation.minted && !call.handled.Load() && result.IsError {
-		result.Content = append(slices.Clip(result.Content), mcp.NewTextContent(call.handleBlock()))
-	}
 }
 
 func (call callStart) handleBlock() string {
