@@ -68,7 +68,6 @@ type callStart struct {
 	// handler again for a legacy client, whose input it gets itself.
 	asked        *atomic.Bool
 	conversation conversation
-	delivered    *atomic.Bool
 	// end finishes the call's session, once: from the handler middleware when
 	// the handler returns or panics, else from the hooks for a call the
 	// handler never ran, such as one that failed validation.
@@ -77,7 +76,7 @@ type callStart struct {
 
 func newCallStart(end func()) callStart {
 	var once sync.Once
-	return callStart{asked: &atomic.Bool{}, delivered: new(atomic.Bool), end: func() { once.Do(end) }}
+	return callStart{asked: &atomic.Bool{}, end: func() { once.Do(end) }}
 }
 
 type conversation struct {
@@ -85,8 +84,29 @@ type conversation struct {
 	minted bool
 }
 
-func (call callStart) recordedHandle() string {
-	if call.conversation.minted && !call.delivered.Load() {
+// received is result without the handle block the instrumentation appended,
+// and whether the client received the handle minted for this call. Output
+// validation or middleware outside Instrument can still replace the result
+// after the instrumentation appends the block.
+func (call callStart) received(result *mcp.CallToolResult) (*mcp.CallToolResult, bool) {
+	if !call.conversation.minted || result == nil {
+		return result, false
+	}
+	block := call.handleBlock()
+	for i, content := range result.Content {
+		if text, ok := content.(mcp.TextContent); ok && text.Text == block {
+			returned := *result
+			returned.Content = slices.Delete(slices.Clone(result.Content), i, i+1)
+			return &returned, true
+		}
+	}
+	return result, false
+}
+
+// recordedHandle is the call's handle as its events record it: an echoed one,
+// or a minted one the client received.
+func (call callStart) recordedHandle(delivered bool) string {
+	if call.conversation.minted && !delivered {
 		return ""
 	}
 	return call.conversation.id
@@ -96,11 +116,14 @@ func (call callStart) deliver(result *mcp.CallToolResult, err error) *mcp.CallTo
 	if !call.conversation.minted || err != nil || result == nil {
 		return result
 	}
-	block, _ := json.Marshal(map[string]string{conversationArgument: call.conversation.id})
 	delivered := *result
-	delivered.Content = append(slices.Clip(delivered.Content), mcp.NewTextContent(string(block)))
-	call.delivered.Store(true)
+	delivered.Content = append(slices.Clip(delivered.Content), mcp.NewTextContent(call.handleBlock()))
 	return &delivered
+}
+
+func (call callStart) handleBlock() string {
+	block, _ := json.Marshal(map[string]string{conversationArgument: call.conversation.id})
+	return string(block)
 }
 
 type callSession struct {
