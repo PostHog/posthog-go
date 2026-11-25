@@ -66,9 +66,7 @@ type callStart struct {
 	tool     toolInfo
 	// asked is whether the handler's last run asked for input. mcp-go runs the
 	// handler again for a legacy client, whose input it gets itself.
-	asked *atomic.Bool
-	// conversation is the call's handle; delivered says whether the result
-	// carried one minted for this call.
+	asked        *atomic.Bool
 	conversation conversation
 	delivered    *atomic.Bool
 	// end finishes the call's session, once: from the handler middleware when
@@ -82,24 +80,18 @@ func newCallStart(end func()) callStart {
 	return callStart{asked: &atomic.Bool{}, delivered: new(atomic.Bool), end: func() { once.Do(end) }}
 }
 
-// conversation is a call's conversation handle, and whether the
-// instrumentation minted it for this call, so the agent has yet to receive it.
 type conversation struct {
 	id     string
 	minted bool
 }
 
-// handle is the call's conversation handle as its events record it: an echoed
-// one, or a minted one once its result delivered it.
-func (call callStart) handle() string {
+func (call callStart) recordedHandle() string {
 	if call.conversation.minted && !call.delivered.Load() {
 		return ""
 	}
 	return call.conversation.id
 }
 
-// deliver appends a handle minted for this call to the result the agent
-// receives, which cannot carry it alongside an error.
 func (call callStart) deliver(result *mcp.CallToolResult, err error) *mcp.CallToolResult {
 	if !call.conversation.minted || err != nil || result == nil {
 		return result
@@ -116,9 +108,8 @@ type callSession struct {
 	source posthogmcp.SessionSource
 }
 
-// scoped returns ctx carrying the call's session and identity. A handle minted
-// for this call counts as delivered: that is known only once the handler
-// returns, and the host's client sends a custom event at once.
+// A handle minted for this call counts as delivered: that is known only once
+// the handler returns, and the host's client sends the custom event at once.
 func (call callStart) scoped(ctx context.Context) context.Context {
 	session := call.session
 	if session.source != posthogmcp.SessionSourceClientMetadata && call.conversation.id != "" {
