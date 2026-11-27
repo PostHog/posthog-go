@@ -5,6 +5,36 @@ import (
 	"strings"
 )
 
+// Explicit values for ToolCall.ErrorType. They are the shared vocabulary of
+// failure categories that PostHog's MCP Analytics groups failed tool calls by,
+// so failures group the same way across servers and languages.
+const (
+	// ErrorTypeValidation is for arguments the agent must fix.
+	ErrorTypeValidation = "validation"
+	// ErrorTypePermission is for a caller that is not allowed to do the call.
+	ErrorTypePermission = "permission"
+	// ErrorTypeMissingContext is for a call that lacks context it needs, such
+	// as a selected project or organization.
+	ErrorTypeMissingContext = "missing_context"
+	// ErrorTypeNotFound is for a resource the call names that does not exist.
+	ErrorTypeNotFound = "not_found"
+	// ErrorTypeTimeout is for a call that ran out of time.
+	ErrorTypeTimeout = "timeout"
+	// ErrorTypeRateLimited is for a call refused by a rate limit.
+	ErrorTypeRateLimited = "rate_limited"
+	// ErrorTypeAPI4xx is for an upstream API that answered with a 4xx status.
+	ErrorTypeAPI4xx = "api_4xx"
+	// ErrorTypeAPI5xx is for an upstream API that answered with a 5xx status.
+	ErrorTypeAPI5xx = "api_5xx"
+	// ErrorTypeCancelled is for a call that was cancelled before it finished.
+	ErrorTypeCancelled = "cancelled"
+	// ErrorTypeInputRequired is for a call that ended waiting for input from
+	// the client.
+	ErrorTypeInputRequired = "input_required"
+	// ErrorTypeInternal is for a fault in the server itself.
+	ErrorTypeInternal = "internal"
+)
+
 const defaultErrorType = "Error"
 
 // wrapperErrorTypes only carry a message or wrap other errors, so they say

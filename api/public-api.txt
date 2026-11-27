@@ -1776,6 +1776,23 @@ properties can set either one, key by key like other properties, so set both
 together. A $lib that is not a non-empty string gets the MCP pair. BeforeSend
 can change either.
 
+CONSTANTS
+
+const (
+	ErrorTypeValidation = "validation"
+	ErrorTypePermission = "permission"
+	ErrorTypeMissingContext = "missing_context"
+	ErrorTypeNotFound = "not_found"
+	ErrorTypeTimeout = "timeout"
+	ErrorTypeRateLimited = "rate_limited"
+	ErrorTypeAPI4xx = "api_4xx"
+	ErrorTypeAPI5xx = "api_5xx"
+	ErrorTypeCancelled = "cancelled"
+	ErrorTypeInputRequired = "input_required"
+	ErrorTypeInternal = "internal"
+)
+
+
 FUNCTIONS
 
 func WithCallContext(ctx context.Context, sessionID string, source SessionSource, distinctID string) context.Context
