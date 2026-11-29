@@ -489,6 +489,16 @@ func TestSanitizeFreeText(t *testing.T) {
 			want:  "[redacted]" + "[redacted]" + "\n" + strings.Repeat("x", 250),
 		},
 		{
+			name:  "pem block as a json value",
+			value: `{"private_key":"-----BEGIN PRIVATE KEY-----\nMIIEv\n-----END PRIVATE KEY-----\n","n":1}`,
+			want:  `{"private_key":"[redacted]","n":1}`,
+		},
+		{
+			name:  "pem block on its own lines under a credential key",
+			value: "\"private_key\": \"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkq\n-----END PRIVATE KEY-----\"",
+			want:  `"private_key": "[redacted]"`,
+		},
+		{
 			name:  "pgp private key block",
 			value: "key -----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBF\n-----END PGP PRIVATE KEY BLOCK----- rotated",
 			want:  "key [redacted] rotated",

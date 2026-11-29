@@ -28,7 +28,7 @@ var (
 	pathWordPattern = regexp.MustCompile(`^[a-z][a-z.]*$`)
 	// A PEM marker holds a space, so word-level detectors never see it and the
 	// block is matched whole.
-	pemPrivateKeyPattern = regexp.MustCompile(`-----BEGIN [A-Z0-9 -]{0,40}PRIVATE KEY-----(?s:.*?)(?:-----END [A-Z0-9 -]{0,40}PRIVATE KEY-----|\z)`)
+	pemPrivateKeyPattern = regexp.MustCompile(`-----BEGIN [A-Z0-9 -]{0,40}PRIVATE KEY(?: BLOCK)?-----(?s:.*?)(?:-----END [A-Z0-9 -]{0,40}PRIVATE KEY(?: BLOCK)?-----|\z)`)
 
 	knownSecretPattern = regexp.MustCompile(strings.Join([]string{
 		`sk-ant-[A-Za-z0-9_-]{16,}`,

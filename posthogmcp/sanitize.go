@@ -423,10 +423,18 @@ func isBinaryBlob(value string) bool {
 // redactCredentials runs before the URL pass, because rewriting a URL changes
 // the text these detectors match: it percent-encodes the `/` in front of a
 // `?ref=/phx_...` token, and can grow a word past the known-format scan window.
+//
+// Each pass can splice "[redacted]" over text that held spaces, such as a PEM
+// block, so the word-level check judges the text between markers on its own
+// rather than as one word glued across them.
 func redactCredentials(value string) string {
 	value = pemPrivateKeyPattern.ReplaceAllString(value, redactedValue)
 	value = redactSensitiveJSONMembers(value)
-	return redactSecretTokens(postHogTokenPattern.ReplaceAllString(value, redactedValue))
+	spans := strings.Split(postHogTokenPattern.ReplaceAllString(value, redactedValue), redactedValue)
+	for i, span := range spans {
+		spans[i] = redactSecretTokens(span)
+	}
+	return strings.Join(spans, redactedValue)
 }
 
 // redactSensitiveJSONMembers replaces the value of each JSON member whose
