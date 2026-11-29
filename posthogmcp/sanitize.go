@@ -35,7 +35,7 @@ var (
 	// a sensitive key is a member inside a string instead of a map key. The key
 	// is decoded before matching, so `"pass\u0077ord"` counts. Values that nest
 	// objects, and JSON inside a JSON string, are out of scope.
-	jsonMemberPattern = regexp.MustCompile(`("((?:[^"\\\n]|\\.)*)"\s*:\s*)(?:` + jsonScalarValue + `|\[(?:\s*(?:` + jsonScalarValue + `|null)\s*,?)*\s*(?:\]|` + jsonCutArrayItem + `?$))`)
+	jsonMemberPattern = regexp.MustCompile(`("((?:[^"\\\n]|\\.)*)"\s*:\s*)(?:` + jsonScalarValue + `|\[(?:\s*(?:` + jsonScalarValue + `|null)\s*,?)*\s*(?:\]|` + jsonCutArrayItem + `?\n?$))`)
 	base64DataPrefix  = regexp.MustCompile(`(?i)^data:[^,\s]*;base64,`)
 	// A data URL header that runs past the whole sample: its encoding is
 	// unknown, so it is treated as binary rather than read from unbounded text.
@@ -497,42 +497,50 @@ func isSecretWord(word string) bool {
 // keeping the first limit bytes would let redactions that shrink the start pull
 // a split match into what is kept.
 func boundedFreeText(value string, limit int) string {
-	if len(value) <= limit+scanMarginBytes {
+	scanEnd := limit + scanMarginBytes
+	if len(value) <= scanEnd {
 		return truncateUTF8(sanitizeFreeText(value), limit)
 	}
 	if isBinaryBlob(value) {
 		return binaryRedactedValue
 	}
-	withMargin := sanitizeFreeText(prefixUTF8(value, limit+scanMarginBytes))
+	if start, unfinished := unfinishedCredentialStart(value, scanEnd, limit); unfinished {
+		return truncateUTF8(sanitizeFreeText(value[:start])+redactedValue+truncationSuffix, limit)
+	}
+	withMargin := sanitizeFreeText(prefixUTF8(value, scanEnd))
 	atLimit := sanitizeFreeText(prefixUTF8(value, limit))
-	kept := withoutUnfinishedCredential(commonPrefix(withMargin, atLimit))
-	return truncateUTF8(kept+truncationSuffix, limit)
+	return truncateUTF8(commonPrefix(withMargin, atLimit)+truncationSuffix, limit)
 }
 
-// withoutUnfinishedCredential drops a trailing URL whose authority runs to the
-// end of value. Both scans cut before such a URL's `@` can show, so neither
-// redacted its user info, and agreeing on a prefix that stops inside an
-// authority proves nothing about the part past the cut. The URL sanitizer reads
-// a query or fragment value once decoded, so the last word is also checked once
-// decoded, and an encoded URL opened there drops the whole word. A last word
-// that opens a JWT drops too, since a JWT only matches once its second `.` shows.
-func withoutUnfinishedCredential(value string) string {
-	if start, open := openURLAuthority(value); open {
-		return value[:start]
+// unfinishedCredentialStart reports where the word crossing the cut at scanEnd
+// starts, when it starts inside what limit keeps and opens a credential whose
+// end neither scan reached. The common-prefix argument holds only for a match
+// no longer than the margin, and two detectors match only once they see the far
+// end: URL user info needs its `@`, a JWT its second `.`. The word is read raw,
+// before any pass can rewrite its opening, and the URL sanitizer reads a query
+// or fragment value once decoded, so the decoded word is checked too.
+func unfinishedCredentialStart(value string, scanEnd, limit int) (start int, unfinished bool) {
+	head := prefixUTF8(value, scanEnd)
+	if next, _ := utf8.DecodeRuneInString(value[len(head):]); isPythonSpace(next) {
+		return 0, false
 	}
-	wordStart := 0
-	if space := strings.LastIndexFunc(value, isPythonSpace); space >= 0 {
-		_, size := utf8.DecodeRuneInString(value[space:])
-		wordStart = space + size
+	if space := strings.LastIndexFunc(head, isPythonSpace); space >= 0 {
+		_, size := utf8.DecodeRuneInString(head[space:])
+		start = space + size
 	}
-	word := value[wordStart:]
+	if start >= limit {
+		return 0, false
+	}
+	word := head[start:]
 	if strings.Contains(word, jwtOpening) {
-		return value[:wordStart]
+		return start, true
 	}
-	if _, open := openURLAuthority(string(percentDecode(word))); open {
-		return value[:wordStart]
+	for _, text := range []string{word, string(percentDecode(word))} {
+		if _, open := openURLAuthority(text); open {
+			return start, true
+		}
 	}
-	return value
+	return 0, false
 }
 
 // openURLAuthority reports where the last URL in value starts and whether its
