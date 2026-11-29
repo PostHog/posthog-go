@@ -19,9 +19,13 @@ import (
 const (
 	chatGPTUserAgent = "openai-mcp/1.0.0 (ChatGPT)"
 	codexUserAgent   = "codex-mcp-client/0.50.0"
+	claudeUserAgent  = "Claude-User"
 	chatGPTSession   = "ses_2f5d35b7108d17c807766f2f769a1e8c"
 	codexSession     = "ses_0fdf126b8e2c1f9689ca12f3dd3383e6"
 	vsCodeSession    = "ses_0571acb894e6753d33e37e5c2b327c59"
+	openAISession    = "ses_2f5d376a108d1c81981437baef65d7fd"
+	claudeSession    = "ses_c17a08a8c1b6d9f73938338cab87f78f"
+	cursorSession    = "ses_881d659a466ca5f7ff38c86ae42f638f"
 	codexUUID        = "019a4f2e-1c3d-7b8a-9e0f-1a2b3c4d5e6f"
 )
 
@@ -69,6 +73,10 @@ func TestClientConversationIDs(t *testing.T) {
 		{name: "a handle chatgpt echoes still counts", userAgent: chatGPTUserAgent, echo: vectorHandle, wantSession: vectorSessionID, wantSource: "conversation"},
 		{name: "a codex id sets the session", userAgent: codexUserAgent, meta: mcpsdk.Meta{"sessionId": "019A4F2E-1C3D-7B8A-9E0F-1A2B3C4D5E6F"}, wantSession: codexSession, wantSource: "client_metadata"},
 		{name: "a vs code id sets the session by client name", clientName: "Visual Studio Code", stateful: true, meta: mcpsdk.Meta{"vscode.conversationId": "3f1c2b7e-8d4a-4c6b-9a1e-5f2d7c8b9a0e"}, wantSession: vsCodeSession, wantSource: "client_metadata"},
+		{name: "an other openai id sets the session", userAgent: "openai-mcp/1.0.0 (Codex)", meta: mcpsdk.Meta{"openai/session": "v1/conv-example-0002"}, wantSession: openAISession, wantSource: "client_metadata"},
+		{name: "a claude.ai id sets the session", userAgent: claudeUserAgent, meta: mcpsdk.Meta{"com.anthropic/session": "conv-example-0003"}, wantSession: claudeSession, wantSource: "client_metadata"},
+		{name: "a cursor id sets the session", userAgent: "Cursor/2.0.0", meta: mcpsdk.Meta{"gen_ai.conversation.id": "conv-example-0004"}, wantSession: cursorSession, wantSource: "client_metadata"},
+		{name: "claude without its id gets a handle", userAgent: claudeUserAgent, wantSession: handle, wantSource: "conversation", wantHandle: true},
 		{name: "a key is read only from the client that defines it", userAgent: "example-client/1.0", meta: mcpsdk.Meta{"sessionId": codexUUID, "openai/session": "v1/conv-example-0001"}, wantSession: handle, wantSource: "conversation", wantHandle: true},
 		{name: "a transport session", userAgent: "example-client/1.0", stateful: true, wantSession: "transport", wantSource: "transport"},
 	} {

@@ -87,8 +87,9 @@ type ClientConversation struct {
 // ReadClientConversation reads the client conversation id of a tools/call
 // request from its _meta, given the request's HTTP User-Agent and the client
 // name from initialize or the request's own client info. Each key is read only
-// from the client that defines it: ChatGPT's openai/session, Codex's
-// sessionId, and VS Code's vscode.conversationId. Pass the SessionID as
+// from the client that defines it: OpenAI's openai/session, Codex's sessionId,
+// VS Code's vscode.conversationId, Claude's com.anthropic/session, and
+// Cursor's gen_ai.conversation.id. Pass the SessionID as
 // ToolCall.SessionID with SessionSourceClientMetadata. The value itself is
 // never captured.
 func ReadClientConversation(userAgent, clientName string, meta map[string]any) ClientConversation {
@@ -122,6 +123,11 @@ var conversationClients = []conversationClient{
 		handleFree: true,
 	},
 	{
+		key:       "openai/session",
+		userAgent: regexp.MustCompile(`(?i)^openai-mcp/`),
+		normalize: printableASCII,
+	},
+	{
 		key:       "sessionId",
 		userAgent: regexp.MustCompile(`(?i)^codex-mcp-client/`),
 		names:     []string{"codex-mcp-client"},
@@ -132,6 +138,18 @@ var conversationClients = []conversationClient{
 		userAgent: regexp.MustCompile(`(?i)^visual studio code( - insiders)?/`),
 		names:     []string{"Visual Studio Code", "Visual Studio Code - Insiders"},
 		normalize: lowercaseUUID,
+	},
+	{
+		key:       "com.anthropic/session",
+		userAgent: regexp.MustCompile(`(?i)^(claude-user$|claude-code/)`),
+		names:     []string{"Anthropic/ClaudeAI", "claude-code"},
+		normalize: printableASCII,
+	},
+	{
+		key:       "gen_ai.conversation.id",
+		userAgent: regexp.MustCompile(`(?i)^cursor/`),
+		names:     []string{"Cursor", "cursor-vscode"},
+		normalize: printableASCII,
 	},
 }
 
