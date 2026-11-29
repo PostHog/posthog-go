@@ -204,15 +204,17 @@ changed. Turn it off with `WithConversationID(false)`.
 ## Client conversation ids
 
 Some clients name the conversation themselves in each `tools/call`'s `_meta`:
-ChatGPT as `openai/session`, Codex as `sessionId`, and VS Code as
-`vscode.conversationId`. The adapter reads each key only from the client that
+ChatGPT and other `openai-mcp/` clients as `openai/session`, Codex as
+`sessionId`, VS Code as `vscode.conversationId`, Claude.ai and Claude Code as
+`com.anthropic/session`, and Cursor as `gen_ai.conversation.id`. The adapter reads each key only from the client that
 defines it, recognized by its `User-Agent` or client name, and derives
 `$session_id` from it with `$mcp_session_source` `client_metadata`, whether or
 not anchoring is on. It outranks a handle and a transport session, and such a
 call has no `$mcp_conversation_id`. The id itself is never sent. ChatGPT sends
 its id on every call, so its `tools/list` has no `conversation_id` argument
 or `_mcp_instructions` output property, and its calls are minted no handle. Over legacy stateless HTTP, go-sdk keeps no
-client name, so Codex and VS Code are recognized there by `User-Agent` only.
+client name, so the clients other than ChatGPT are recognized there by
+`User-Agent` only.
 
 ## Custom events
 

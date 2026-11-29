@@ -31,6 +31,17 @@ func TestReadClientConversation(t *testing.T) {
 		codexID   = "ses_0fdf126b8e2c1f9689ca12f3dd3383e6"
 		vsCodeID  = "ses_0571acb894e6753d33e37e5c2b327c59"
 		codexUUID = "019a4f2e-1c3d-7b8a-9e0f-1a2b3c4d5e6f"
+
+		openAI       = "openai-mcp/1.0.0"
+		claudeAI     = "Claude-User"
+		cursor       = "Cursor/2.0.0"
+		openAIID     = "ses_2f5d376a108d1c81981437baef65d7fd"
+		claudeID     = "ses_c17a08a8c1b6d9f73938338cab87f78f"
+		claudeLongID = "ses_fb723fab90ff245e513b2b33fb55249e"
+		cursorID     = "ses_881d659a466ca5f7ff38c86ae42f638f"
+		openAIValue  = "v1/conv-example-0002"
+		claudeValue  = "conv-example-0003"
+		cursorValue  = "conv-example-0004"
 	)
 	for _, test := range []struct {
 		name       string
@@ -49,8 +60,24 @@ func TestReadClientConversation(t *testing.T) {
 		{name: "chatgpt non-printable", userAgent: chatGPT, meta: map[string]any{"openai/session": "conv\n1"}, want: ClientConversation{HandleFree: true}},
 		{name: "chatgpt non-ascii", userAgent: chatGPT, meta: map[string]any{"openai/session": "conv-é"}, want: ClientConversation{HandleFree: true}},
 		{name: "chatgpt non-string", userAgent: chatGPT, meta: map[string]any{"openai/session": 42}, want: ClientConversation{HandleFree: true}},
-		{name: "codex agent of openai-mcp", userAgent: "openai-mcp/1.0.0 (Codex)", meta: map[string]any{"openai/session": "v1/conv-example-0001"}},
-		{name: "chatgpt agent", userAgent: "openai-mcp/1.0.0 (ChatGPT-Agent)", meta: map[string]any{"openai/session": "v1/conv-example-0001"}},
+		{name: "other openai client", userAgent: openAI, meta: map[string]any{"openai/session": openAIValue}, want: ClientConversation{SessionID: openAIID}},
+		{name: "codex agent of openai-mcp", userAgent: "openai-mcp/1.0.0 (Codex)", meta: map[string]any{"openai/session": openAIValue}, want: ClientConversation{SessionID: openAIID}},
+		{name: "chatgpt agent", userAgent: "openai-mcp/1.0.0 (ChatGPT-Agent)", meta: map[string]any{"openai/session": openAIValue}, want: ClientConversation{SessionID: openAIID}},
+		{name: "other openai client without its id keeps the handle", userAgent: openAI},
+		{name: "other openai client never reads sessionId", userAgent: openAI, clientName: "codex-mcp-client", meta: map[string]any{"sessionId": codexUUID}},
+		{name: "claude.ai user agent", userAgent: claudeAI, meta: map[string]any{"com.anthropic/session": claudeValue}, want: ClientConversation{SessionID: claudeID}},
+		{name: "claude code user agent", userAgent: "claude-code/2.0.0", meta: map[string]any{"com.anthropic/session": claudeValue}, want: ClientConversation{SessionID: claudeID}},
+		{name: "claude.ai client name", clientName: "Anthropic/ClaudeAI", meta: map[string]any{"com.anthropic/session": claudeValue}, want: ClientConversation{SessionID: claudeID}},
+		{name: "claude code client name", clientName: "claude-code", meta: map[string]any{"com.anthropic/session": claudeValue}, want: ClientConversation{SessionID: claudeID}},
+		{name: "claude.ai user agent is matched whole", userAgent: "Claude-User-Agent/1.0", meta: map[string]any{"com.anthropic/session": claudeValue}},
+		{name: "claude 128 characters", userAgent: claudeAI, meta: map[string]any{"com.anthropic/session": strings.Repeat("x", 128)}, want: ClientConversation{SessionID: claudeLongID}},
+		{name: "claude 129 characters", userAgent: claudeAI, meta: map[string]any{"com.anthropic/session": strings.Repeat("x", 129)}},
+		{name: "claude reads only its own key", userAgent: claudeAI, meta: map[string]any{"gen_ai.conversation.id": cursorValue}},
+		{name: "cursor user agent", userAgent: cursor, meta: map[string]any{"gen_ai.conversation.id": cursorValue}, want: ClientConversation{SessionID: cursorID}},
+		{name: "cursor client name", clientName: "Cursor", meta: map[string]any{"gen_ai.conversation.id": cursorValue}, want: ClientConversation{SessionID: cursorID}},
+		{name: "cursor vs code client name", clientName: "cursor-vscode", meta: map[string]any{"gen_ai.conversation.id": cursorValue}, want: ClientConversation{SessionID: cursorID}},
+		{name: "cursor non-printable", userAgent: cursor, meta: map[string]any{"gen_ai.conversation.id": "conv\n4"}},
+		{name: "cursor reads only its own key", userAgent: cursor, meta: map[string]any{"com.anthropic/session": claudeValue}},
 		{name: "chatgpt not at the start", userAgent: "Mozilla/5.0 openai-mcp/1.0.0 (ChatGPT)", meta: map[string]any{"openai/session": "v1/conv-example-0001"}},
 		{name: "chatgpt client name alone", clientName: "ChatGPT", meta: map[string]any{"openai/session": "v1/conv-example-0001"}},
 		{name: "codex user agent", userAgent: codex, meta: map[string]any{"sessionId": "019A4F2E-1C3D-7B8A-9E0F-1A2B3C4D5E6F"}, want: ClientConversation{SessionID: codexID}},

@@ -66,8 +66,10 @@ arguments. Middleware given after it sees them removed.
   turn responses off as well.
 - The session as `$session_id`, always set, and what chose it as
   `$mcp_session_source`. A conversation id the client sends in `_meta` comes
-  first: ChatGPT's `openai/session`, Codex's `sessionId`, and VS Code's
-  `vscode.conversationId`, each read only from the client that defines it, as
+  first: OpenAI's `openai/session` (ChatGPT and other `openai-mcp/` clients),
+  Codex's `sessionId`, VS Code's `vscode.conversationId`, Claude's
+  `com.anthropic/session`, and Cursor's `gen_ai.conversation.id`, each read
+  only from the client that defines it, as
   recognized by its `User-Agent` or client name. The id itself is never sent.
   Otherwise, on stateful streamable HTTP, the
   `Mcp-Session-Id` becomes `ses_` plus a hash every PostHog MCP SDK computes
