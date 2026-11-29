@@ -309,6 +309,8 @@ func TestCaptureToolCallNeverKeepsACredentialCutOffByBothScans(t *testing.T) {
 		{"json array cut after a minus sign", jsonArray("hunter2999", -12, 900)},
 		{"json array cut after a long minus sign", jsonArray("hunter2222", -123456, 500)},
 		{"pem key with no footer", "-----BEGIN PRIVATE KEY-----\n" + strings.Repeat("hunter2", 1_000)},
+		{"jwt glued to an email", strings.Repeat("word ", 310) + "ada@example.eyJhbGciOiJIUzI1NiJ9.0hunter2" + strings.Repeat("A", 1_500) + ".signature1"},
+		{"url glued to an email", "ada@example.https://ada:hunter2" + strings.Repeat("x", 3_100) + "@localhost/"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			client := &fakeEnqueueClient{}
@@ -410,6 +412,7 @@ func TestSanitizeStringRedactsSensitiveJSONMembers(t *testing.T) {
 		{"boolean", `{"access-token":true}`, `{"access-token":"[redacted]"}`},
 		{"cut off at the end of the text", `{"refresh_token":"abcdefgh`, `{"refresh_token":"[redacted]"`},
 		{"cut off after an escape", `{"private_key":"abc\`, `{"private_key":"[redacted]"`},
+		{"array cut inside a literal before a newline", "{\"token\": [\"hunter2\", tru\n", `{"token": "[redacted]"`},
 		{"array", `{"Authorization":["Bearer x"]}`, `{"Authorization":"[redacted]"}`},
 		{"indented array", "{\"cookie\": [\n  \"a=1\",\n  \"b=2\"\n]}", `{"cookie": "[redacted]"}`},
 		{"array cut off", `{"set-cookie":["a=1","b=2`, `{"set-cookie":"[redacted]"`},
