@@ -489,6 +489,11 @@ func TestSanitizeFreeText(t *testing.T) {
 			want:  "[redacted]" + "[redacted]" + "\n" + strings.Repeat("x", 250),
 		},
 		{
+			name:  "secret word split by a redaction marker",
+			value: "pw xK9#mP2$[redacted]vL5nQ8w! end",
+			want:  "pw [redacted] end",
+		},
+		{
 			name:  "pem block as a json value",
 			value: `{"private_key":"-----BEGIN PRIVATE KEY-----\nMIIEv\n-----END PRIVATE KEY-----\n","n":1}`,
 			want:  `{"private_key":"[redacted]","n":1}`,

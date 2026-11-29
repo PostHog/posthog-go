@@ -425,12 +425,13 @@ func isBinaryBlob(value string) bool {
 // `?ref=/phx_...` token, and can grow a word past the known-format scan window.
 //
 // Each pass can splice "[redacted]" over text that held spaces, such as a PEM
-// block, so the word-level check judges the text between markers on its own
-// rather than as one word glued across them.
+// block, so the word-level check also judges the text between markers on its
+// own, after judging each word whole.
 func redactCredentials(value string) string {
 	value = pemPrivateKeyPattern.ReplaceAllString(value, redactedValue)
 	value = redactSensitiveJSONMembers(value)
-	spans := strings.Split(postHogTokenPattern.ReplaceAllString(value, redactedValue), redactedValue)
+	value = redactSecretTokens(postHogTokenPattern.ReplaceAllString(value, redactedValue))
+	spans := strings.Split(value, redactedValue)
 	for i, span := range spans {
 		spans[i] = redactSecretTokens(span)
 	}
