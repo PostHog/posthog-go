@@ -280,10 +280,9 @@ func TestCaptureFreeTextNeverKeepsAnIdentifierSplitByAScanCut(t *testing.T) {
 	}
 }
 
-// Both scans of a long intent can end before the `@` that makes a URL's user
-// info recognizable, so agreeing on a prefix says nothing about that URL. The
-// same holds for a JWT's second `.`, and for a credential's JSON array when
-// both cuts land inside one of its later literals.
+// A scan cut can end before the far end a credential needs (a URL's `@`, a
+// JWT's second `.`, a JSON array's `]`), so agreeing on a prefix proves nothing
+// about it.
 func TestCaptureToolCallNeverKeepsACredentialCutOffByBothScans(t *testing.T) {
 	jsonArray := func(first any, rest any, n int) string {
 		items := []any{first}

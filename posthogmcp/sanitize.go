@@ -21,8 +21,7 @@ const (
 	// swallowing prose up to the next quote.
 	jsonStringValue = `"(?:[^"\\\n]|\\.)*(?:"|\\?(?m:$))`
 	jsonScalarValue = jsonStringValue + `|-?\d[\d.eE+-]*|true|false`
-	// What a cut can leave of a bare array item: a sign, or the start of a
-	// literal. An array cut there still runs to the end of the text.
+	// What a cut can leave of a bare array item: a sign, or the start of a literal.
 	jsonCutArrayItem = `(?:t(?:ru?)?|f(?:a(?:ls?)?)?|n(?:ul?)?|-)`
 )
 
@@ -512,13 +511,10 @@ func boundedFreeText(value string, limit int) string {
 	return truncateUTF8(commonPrefix(withMargin, atLimit)+truncationSuffix, limit)
 }
 
-// unfinishedCredentialStart reports where the word crossing the cut at scanEnd
-// starts, when it starts inside what limit keeps and opens a credential whose
-// end neither scan reached. The common-prefix argument holds only for a match
-// no longer than the margin, and two detectors match only once they see the far
-// end: URL user info needs its `@`, a JWT its second `.`. The word is read raw,
-// before any pass can rewrite its opening, and the URL sanitizer reads a query
-// or fragment value once decoded, so the decoded word is checked too.
+// unfinishedCredentialStart returns where the word crossing the cut at scanEnd
+// starts, when limit keeps that start and the word opens a credential neither
+// scan saw the end of. The common-prefix argument holds only for a match no
+// longer than the margin.
 func unfinishedCredentialStart(value string, scanEnd, limit int) (start int, unfinished bool) {
 	head := prefixUTF8(value, scanEnd)
 	if next, _ := utf8.DecodeRuneInString(value[len(head):]); isPythonSpace(next) {
@@ -531,16 +527,26 @@ func unfinishedCredentialStart(value string, scanEnd, limit int) (start int, unf
 	if start >= limit {
 		return 0, false
 	}
-	word := head[start:]
-	if strings.Contains(word, jwtOpening) {
+	if opensCredentialAwaitingItsEnd(head[start:]) {
 		return start, true
+	}
+	return 0, false
+}
+
+// opensCredentialAwaitingItsEnd reports whether word opens a credential that
+// matches only once its far end shows: a JWT its second `.`, URL user info its
+// `@`. The URL sanitizer decodes query and fragment values, so the word is also
+// checked once decoded.
+func opensCredentialAwaitingItsEnd(word string) bool {
+	if strings.Contains(word, jwtOpening) {
+		return true
 	}
 	for _, text := range []string{word, string(percentDecode(word))} {
 		if _, open := openURLAuthority(text); open {
-			return start, true
+			return true
 		}
 	}
-	return 0, false
+	return false
 }
 
 // openURLAuthority reports where the last URL in value starts and whether its

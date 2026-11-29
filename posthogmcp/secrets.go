@@ -17,7 +17,7 @@ const (
 	secretMinCharClasses     = 3
 	knownSecretMaxScanLength = 200
 	pemPrivateKeyMarker      = "PRIVATE KEY-----"
-	jwtOpening               = "eyJ" // base64url of `{"`
+	jwtOpening               = "eyJ" // base64url of `{"` plus a letter: the start of a JWT header
 	// Punctuation seen in object reprs and structured strings but never in a
 	// bare token.
 	secretRejectChars = "()[]{}<>'\"`,;"
@@ -26,8 +26,8 @@ const (
 var (
 	uuidPattern     = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	pathWordPattern = regexp.MustCompile(`^[a-z][a-z.]*$`)
-	// The word-level detectors never see a PEM marker, which holds a space, so a
-	// key block is matched whole. One cut off by truncation runs to the end.
+	// A PEM marker holds a space, so word-level detectors never see it and the
+	// block is matched whole.
 	pemPrivateKeyPattern = regexp.MustCompile(`-----BEGIN [A-Z0-9 -]{0,40}PRIVATE KEY-----(?s:.*?)(?:-----END [A-Z0-9 -]{0,40}PRIVATE KEY-----|\z)`)
 
 	knownSecretPattern = regexp.MustCompile(strings.Join([]string{
