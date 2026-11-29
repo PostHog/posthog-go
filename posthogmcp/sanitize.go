@@ -21,6 +21,9 @@ const (
 	// swallowing prose up to the next quote.
 	jsonStringValue = `"(?:[^"\\\n]|\\.)*(?:"|\\?(?m:$))`
 	jsonScalarValue = jsonStringValue + `|-?\d[\d.eE+-]*|true|false`
+	// What a cut can leave of a bare array item: a sign, or the start of a
+	// literal. An array cut there still runs to the end of the text.
+	jsonCutArrayItem = `(?:t(?:ru?)?|f(?:a(?:ls?)?)?|n(?:ul?)?|-)`
 )
 
 var (
@@ -32,7 +35,7 @@ var (
 	// a sensitive key is a member inside a string instead of a map key. The key
 	// is decoded before matching, so `"pass\u0077ord"` counts. Values that nest
 	// objects, and JSON inside a JSON string, are out of scope.
-	jsonMemberPattern = regexp.MustCompile(`("((?:[^"\\\n]|\\.)*)"\s*:\s*)(?:` + jsonScalarValue + `|\[(?:\s*(?:` + jsonScalarValue + `|null)\s*,?)*\s*(?:\]|$))`)
+	jsonMemberPattern = regexp.MustCompile(`("((?:[^"\\\n]|\\.)*)"\s*:\s*)(?:` + jsonScalarValue + `|\[(?:\s*(?:` + jsonScalarValue + `|null)\s*,?)*\s*(?:\]|` + jsonCutArrayItem + `?$))`)
 	base64DataPrefix  = regexp.MustCompile(`(?i)^data:[^,\s]*;base64,`)
 	// A data URL header that runs past the whole sample: its encoding is
 	// unknown, so it is treated as binary rather than read from unbounded text.
@@ -422,6 +425,7 @@ func isBinaryBlob(value string) bool {
 // the text these detectors match: it percent-encodes the `/` in front of a
 // `?ref=/phx_...` token, and can grow a word past the known-format scan window.
 func redactCredentials(value string) string {
+	value = pemPrivateKeyPattern.ReplaceAllString(value, redactedValue)
 	value = redactSensitiveJSONMembers(value)
 	return redactSecretTokens(postHogTokenPattern.ReplaceAllString(value, redactedValue))
 }
@@ -501,17 +505,18 @@ func boundedFreeText(value string, limit int) string {
 	}
 	withMargin := sanitizeFreeText(prefixUTF8(value, limit+scanMarginBytes))
 	atLimit := sanitizeFreeText(prefixUTF8(value, limit))
-	kept := withoutOpenURLAuthority(commonPrefix(withMargin, atLimit))
+	kept := withoutUnfinishedCredential(commonPrefix(withMargin, atLimit))
 	return truncateUTF8(kept+truncationSuffix, limit)
 }
 
-// withoutOpenURLAuthority drops a trailing URL whose authority runs to the end
-// of value. Both scans cut before such a URL's `@` can show, so neither redacted
-// its user info, and agreeing on a prefix that stops inside an authority proves
-// nothing about the part past the cut. The URL sanitizer reads a query or
-// fragment value once decoded, so the last word is also checked once decoded,
-// and an encoded URL opened there drops the whole word.
-func withoutOpenURLAuthority(value string) string {
+// withoutUnfinishedCredential drops a trailing URL whose authority runs to the
+// end of value. Both scans cut before such a URL's `@` can show, so neither
+// redacted its user info, and agreeing on a prefix that stops inside an
+// authority proves nothing about the part past the cut. The URL sanitizer reads
+// a query or fragment value once decoded, so the last word is also checked once
+// decoded, and an encoded URL opened there drops the whole word. A last word
+// that opens a JWT drops too, since a JWT only matches once its second `.` shows.
+func withoutUnfinishedCredential(value string) string {
 	if start, open := openURLAuthority(value); open {
 		return value[:start]
 	}
@@ -520,7 +525,11 @@ func withoutOpenURLAuthority(value string) string {
 		_, size := utf8.DecodeRuneInString(value[space:])
 		wordStart = space + size
 	}
-	if _, open := openURLAuthority(string(percentDecode(value[wordStart:]))); open {
+	word := value[wordStart:]
+	if strings.Contains(word, jwtOpening) {
+		return value[:wordStart]
+	}
+	if _, open := openURLAuthority(string(percentDecode(word))); open {
 		return value[:wordStart]
 	}
 	return value
