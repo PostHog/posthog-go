@@ -484,6 +484,16 @@ func TestSanitizeFreeText(t *testing.T) {
 			want:  "key [redacted] rotated",
 		},
 		{
+			name:  "vendor key glued to a pem block",
+			value: "sk-proj-" + strings.Repeat("Ab1", 12) + "\n-----BEGIN PRIVATE KEY-----\nbody\n-----END PRIVATE KEY-----\n" + strings.Repeat("x", 250),
+			want:  "[redacted]" + "[redacted]" + "\n" + strings.Repeat("x", 250),
+		},
+		{
+			name:  "pgp private key block",
+			value: "key -----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBF\n-----END PGP PRIVATE KEY BLOCK----- rotated",
+			want:  "key [redacted] rotated",
+		},
+		{
 			name:  "prose stays",
 			value: "Find setup instructions for v1.2.3 in /usr/local/lib/app.py",
 			want:  "Find setup instructions for v1.2.3 in /usr/local/lib/app.py",
