@@ -281,8 +281,20 @@ func TestCaptureFreeTextNeverKeepsAnIdentifierSplitByAScanCut(t *testing.T) {
 }
 
 // Both scans of a long intent can end before the `@` that makes a URL's user
-// info recognizable, so agreeing on a prefix says nothing about that URL.
-func TestCaptureToolCallNeverKeepsUserinfoCutOffByBothScans(t *testing.T) {
+// info recognizable, so agreeing on a prefix says nothing about that URL. The
+// same holds for a JWT's second `.`, and for a credential's JSON array when
+// both cuts land inside one of its later literals.
+func TestCaptureToolCallNeverKeepsACredentialCutOffByBothScans(t *testing.T) {
+	jsonArray := func(first any, rest any, n int) string {
+		items := []any{first}
+		for i := 0; i < n; i++ {
+			items = append(items, rest)
+		}
+		data, err := json.Marshal(map[string]any{"token": items})
+		require.NoError(t, err)
+		return string(data)
+	}
+
 	for _, test := range []struct {
 		name, intent string
 	}{
@@ -291,6 +303,12 @@ func TestCaptureToolCallNeverKeepsUserinfoCutOffByBothScans(t *testing.T) {
 		{"complete url", "https://ada:hunter2@localhost/" + strings.Repeat("x", 3_080)},
 		{"encoded url in a query value", "https://outer.test/?next=https%3A%2F%2Fada%3Ahunter2" + strings.Repeat("x", 3_100) + "%40localhost%2F"},
 		{"partly encoded url in a fragment", "https://outer.test/#next=https:%2F%2Fada:hunter2" + strings.Repeat("x", 3_100) + "@localhost/"},
+		{"jwt", strings.Repeat("word ", 310) + "eyJhbGciOiJIUzI1NiJ9.hunter2" + strings.Repeat("A", 1_500) + ".signature1"},
+		{"json array cut inside true", jsonArray("hunter2", true, 801)},
+		{"json array cut inside null", jsonArray("hunter2", nil, 801)},
+		{"json array cut after a minus sign", jsonArray("hunter2999", -12, 900)},
+		{"json array cut after a long minus sign", jsonArray("hunter2222", -123456, 500)},
+		{"pem key with no footer", "-----BEGIN PRIVATE KEY-----\n" + strings.Repeat("hunter2", 1_000)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			client := &fakeEnqueueClient{}
@@ -457,6 +475,11 @@ func TestSanitizeFreeText(t *testing.T) {
 			name:  "binary gate before pii",
 			value: strings.Repeat("AAAA/", 2052) + "4111111111111111/AAA",
 			want:  binaryRedactedValue,
+		},
+		{
+			name:  "pem private key",
+			value: "key -----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0Z3VS\n-----END RSA PRIVATE KEY----- rotated",
+			want:  "key [redacted] rotated",
 		},
 		{
 			name:  "prose stays",
