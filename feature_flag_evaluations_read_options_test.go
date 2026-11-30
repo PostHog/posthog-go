@@ -145,3 +145,42 @@ func TestSnapshotReadOptions_NilSnapshot(t *testing.T) {
 		t.Errorf("expected a nil snapshot to return nil, got %v", got)
 	}
 }
+
+func TestSnapshotReadOptions_FilteredSnapshotInheritsReportedKeysOnly(t *testing.T) {
+	t.Parallel()
+	hostCalls := map[string]int{}
+	flag := func(key string) evaluatedFlagRecord { return evaluatedFlagRecord{Key: key, Enabled: true} }
+	parent := &FeatureFlagEvaluations{
+		host: featureFlagEvaluationsHost{
+			captureFlagCalledIfNeeded: func(_, key string, _ interface{}, _ *string, _ Properties, _ Groups, _ bool) {
+				hostCalls[key]++
+			},
+		},
+		distinctId: "user-1",
+		flags: map[string]evaluatedFlagRecord{
+			"sent":       flag("sent"),
+			"silent":     flag("silent"),
+			"child-only": flag("child-only"),
+		},
+	}
+
+	parent.IsEnabled("sent")
+	parent.IsEnabledWithOptions("silent", IsEnabledOptions{SendFeatureFlagEvents: Ptr(false)})
+
+	child := parent.OnlyAccessed()
+	child.IsEnabled("sent")
+	child.IsEnabled("silent")
+	if hostCalls["sent"] != 1 {
+		t.Errorf("expected the child to skip a key the parent already reported, got %d host calls", hostCalls["sent"])
+	}
+	if hostCalls["silent"] != 1 {
+		t.Errorf("expected the child to report a key the parent read silently, got %d host calls", hostCalls["silent"])
+	}
+
+	parent.Only([]string{"child-only"}).IsEnabled("child-only")
+	parent.IsEnabled("child-only")
+	parent.IsEnabled("silent")
+	if hostCalls["child-only"] != 2 || hostCalls["silent"] != 2 {
+		t.Errorf("expected child reads to leave the parent's reported keys untouched, got %v", hostCalls)
+	}
+}
