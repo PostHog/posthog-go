@@ -460,6 +460,7 @@ func TestSanitizeStringRedactsSensitiveJSONMembers(t *testing.T) {
 		{"key only contains a sensitive word", `{"password_hint":"pet"}`, `{"password_hint":"pet"}`},
 		{"null", `{"token":null}`, `{"token":null}`},
 		{"array whose items hold a PEM header", `{"token":["hunter2","-----BEGIN PRIVATE KEY-----"],"note":"-----END PRIVATE KEY-----"}`, `{"token":"[redacted]"}`},
+		{"PEM opens in an earlier string than the member", `{"note":"-----BEGIN PRIVATE KEY-----","token":"x-----END PRIVATE KEY-----"}`, `{"note":"[redacted]"}`},
 		{"out of scope: nested object", `{"secret":{"v":"x"}}`, `{"secret":{"v":"x"}}`},
 		{"out of scope: JSON inside a JSON string", `{"body":"{\"password\":\"x\"}"}`, `{"body":"{\"password\":\"x\"}"}`},
 	} {

@@ -460,10 +460,11 @@ func redactPiecesOutsideURL(run string) string {
 }
 
 // A redactionSpan is a range of the original text to replace. A member span
-// stands for a JSON value, so its replacement is a quoted string.
+// stands for a JSON value, so it owns the quotes around the replacement. A PEM
+// span owns none, so the quotes of the string it sits in stay where they are.
 type redactionSpan struct {
 	start, end int
-	member     bool
+	quoted     bool
 }
 
 // redactPEMAndSensitiveJSONMembers finds PEM blocks and sensitive JSON members
@@ -478,7 +479,7 @@ func redactPEMAndSensitiveJSONMembers(value string) string {
 	for _, match := range jsonMemberPattern.FindAllStringSubmatchIndex(value, -1) {
 		prefixEnd, keyStart, keyEnd := match[3], match[4], match[5]
 		if sensitiveKeyPattern.MatchString(decodeJSONKey(value[keyStart:keyEnd])) {
-			spans = append(spans, redactionSpan{start: prefixEnd, end: match[1], member: true})
+			spans = append(spans, redactionSpan{start: prefixEnd, end: match[1], quoted: true})
 		}
 	}
 	if len(spans) == 0 {
@@ -490,31 +491,31 @@ func redactPEMAndSensitiveJSONMembers(value string) string {
 	last := 0
 	for i := 0; i < len(spans); {
 		merged := spans[i]
-		overlapped := false
+		opensQuote := merged.quoted
 		for i++; i < len(spans) && spans[i].start < merged.end; i++ {
-			merged.end = max(merged.end, spans[i].end)
-			merged.member = merged.member || spans[i].member
-			overlapped = true
+			if spans[i].end > merged.end {
+				merged.end, merged.quoted = spans[i].end, spans[i].quoted
+			}
 		}
 		result.WriteString(value[last:merged.start])
-		result.WriteString(redactedSpan(value, merged, overlapped))
+		result.WriteString(redactedSpan(opensQuote, merged.quoted))
 		last = merged.end
 	}
 	result.WriteString(value[last:])
 	return result.String()
 }
 
-// redactedSpan quotes the marker for a span that holds a JSON value. A PEM
-// match can end just before the quote that closes the value, so a merged span
-// leaves that quote where it is.
-func redactedSpan(value string, span redactionSpan, merged bool) string {
-	if !span.member {
-		return redactedValue
+// redactedSpan quotes the marker on each side where the span, not the
+// surrounding text, supplies that quote.
+func redactedSpan(opensQuote, closesQuote bool) string {
+	result := redactedValue
+	if opensQuote {
+		result = `"` + result
 	}
-	if merged && strings.HasPrefix(value[span.end:], `"`) {
-		return `"` + redactedValue
+	if closesQuote {
+		result += `"`
 	}
-	return `"` + redactedValue + `"`
+	return result
 }
 
 func decodeJSONKey(key string) string {
