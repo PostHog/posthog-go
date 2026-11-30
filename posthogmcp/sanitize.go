@@ -490,6 +490,7 @@ func redactPEMAndSensitiveJSONMembers(value string) string {
 	var result strings.Builder
 	last := 0
 	for i := 0; i < len(spans); {
+		start := i
 		merged := spans[i]
 		opensQuote := merged.quoted
 		for i++; i < len(spans) && spans[i].start < merged.end; i++ {
@@ -497,12 +498,69 @@ func redactPEMAndSensitiveJSONMembers(value string) string {
 				merged.end, merged.quoted = spans[i].end, spans[i].quoted
 			}
 		}
+		closers := ""
+		if !spans[start].quoted {
+			merged, closers = closeCrossedStrings(value, merged)
+		}
 		result.WriteString(value[last:merged.start])
 		result.WriteString(redactedSpan(opensQuote, merged.quoted))
+		result.WriteString(closers)
 		last = merged.end
 	}
 	result.WriteString(value[last:])
 	return result.String()
+}
+
+// closeCrossedStrings repairs a span that starts inside a JSON string, as a
+// PEM block does, and runs past that string's end. The span swallows the
+// brackets that closed the containers around it, so they come back after the
+// marker. A span that ends inside a string takes that string's closing quote
+// too, so the brackets land after it.
+func closeCrossedStrings(value string, span redactionSpan) (redactionSpan, string) {
+	var closers []byte
+	var open int
+	inString, escaped, crossed := true, false, false
+	for _, c := range []byte(value[span.start:span.end]) {
+		switch {
+		case escaped:
+			escaped = false
+		case inString && c == '\\':
+			escaped = true
+		case c == '"':
+			inString = !inString
+			crossed = true
+		case inString:
+		case c == '[' || c == '{':
+			open++
+		case c != ']' && c != '}':
+		case open > 0:
+			open--
+		default:
+			closers = append(closers, c)
+		}
+	}
+	if !crossed {
+		return span, ""
+	}
+	if inString {
+		span.end += closingQuoteEnd(value[span.end:])
+		span.quoted = true
+	}
+	return span, string(closers)
+}
+
+// closingQuoteEnd is the length of text through its first unescaped quote, or
+// all of it when the string is cut off.
+func closingQuoteEnd(text string) int {
+	for i := 0; i < len(text); i++ {
+		switch text[i] {
+		case '\\':
+			i++
+		case '"':
+			return i + 1
+		}
+	}
+	return len(text)
 }
 
 // redactedSpan quotes the marker on each side where the span, not the
