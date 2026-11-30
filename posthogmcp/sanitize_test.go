@@ -387,9 +387,10 @@ func TestCaptureToolCallKeepsJSONResponseTextValid(t *testing.T) {
 	}{
 		{"footerless PEM under a sensitive key", `{"private_key":"-----BEGIN PRIVATE KEY-----\nMIIEv","user":"alice"}`, `{"private_key":"[redacted]","user":"alice"}`},
 		{"footerless PEM in a plain string", `{"error":"truncated key -----BEGIN PRIVATE KEY-----\nMIIEv","code":500}`, `{"error":"truncated key [redacted]","code":500}`},
-		{"nested sensitive member, footer in a later string", `{"a":{"private_key":"-----BEGIN PRIVATE KEY-----"},"b":"-----END PRIVATE KEY-----"}`, `{"a":{"private_key":"[redacted]"},"b":"-----END PRIVATE KEY-----"}`},
-		{"nested sensitive array, footer in a later string", `{"a":{"token":["hunter2","-----BEGIN PRIVATE KEY-----"]},"b":"-----END PRIVATE KEY-----"}`, `{"a":{"token":"[redacted]"},"b":"-----END PRIVATE KEY-----"}`},
+		{"nested sensitive member, footer in a later string", `{"a":{"private_key":"-----BEGIN PRIVATE KEY-----"},"b":"-----END PRIVATE KEY-----"}`, `{"a":{"private_key":"[redacted]"},"b":"[redacted]"}`},
+		{"nested sensitive array, footer in a later string", `{"a":{"token":["hunter2","-----BEGIN PRIVATE KEY-----"]},"b":"-----END PRIVATE KEY-----"}`, `{"a":{"token":"[redacted]"},"b":"[redacted]"}`},
 		{"text after a footer, then a footerless PEM in a later string", `{"a":"-----BEGIN PRIVATE KEY-----body-----END PRIVATE KEY----- tail","b":"-----BEGIN PRIVATE KEY-----cut","c":1}`, `{"a":"[redacted] tail","b":"[redacted]","c":1}`},
+		{"PEM split into an array of lines", `{"pem_lines":["-----BEGIN PRIVATE KEY-----","MIIEvQIBADANBgkqhkiG9w0BAQEFAASC","BKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj","-----END PRIVATE KEY-----"],"n":1}`, `{"pem_lines":["[redacted]","[redacted]","[redacted]","[redacted]"],"n":1}`},
 		{"long compact json with a sensitive member and a sk- slug", `{"summary":"` + strings.Repeat("a", 180) + `","password":"hunter2","tool":"task-create-recurring-reminder"}`, `{"summary":"` + strings.Repeat("a", 180) + `","password":"[redacted]","tool":"task-create-recurring-reminder"}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -503,12 +504,12 @@ func TestSanitizeStringRedactsSensitiveJSONMembers(t *testing.T) {
 		{"escaped key", `{"pass\u0077ord":"hunter2"}`, `{"pass\u0077ord":"[redacted]"}`},
 		{"key only contains a sensitive word", `{"password_hint":"pet"}`, `{"password_hint":"pet"}`},
 		{"null", `{"token":null}`, `{"token":null}`},
-		{"array whose items hold a PEM header", `{"token":["hunter2","-----BEGIN PRIVATE KEY-----"],"note":"-----END PRIVATE KEY-----"}`, `{"token":"[redacted]","note":"-----END PRIVATE KEY-----"}`},
+		{"array whose items hold a PEM header", `{"token":["hunter2","-----BEGIN PRIVATE KEY-----"],"note":"-----END PRIVATE KEY-----"}`, `{"token":"[redacted]","note":"[redacted]"}`},
 		{"PEM opens in an earlier string than the member", `{"note":"-----BEGIN PRIVATE KEY-----","token":"x-----END PRIVATE KEY-----"}`, `{"note":"[redacted]","token":"[redacted]"}`},
 		{"PEM header in an array, footer in a later member", `{"note":["-----BEGIN PRIVATE KEY-----"],"token":"x-----END PRIVATE KEY-----"}`, `{"note":["[redacted]"],"token":"[redacted]"}`},
-		{"PEM header in an array, footer in a later plain string", `{"note":["-----BEGIN PRIVATE KEY-----"],"other":"-----END PRIVATE KEY-----"}`, `{"note":["[redacted]"],"other":"-----END PRIVATE KEY-----"}`},
-		{"another PEM inside the string that closes the first", `{"note":["-----BEGIN PRIVATE KEY-----"],"other":"-----END PRIVATE KEY-----x-----BEGIN PRIVATE KEY-----body-----END PRIVATE KEY-----"}`, `{"note":["[redacted]"],"other":"-----END PRIVATE KEY-----x[redacted]"}`},
-		{"PEM header in a nested object, footer outside it", `{"a":{"note":"-----BEGIN PRIVATE KEY-----"},"b":"-----END PRIVATE KEY-----"}`, `{"a":{"note":"[redacted]"},"b":"-----END PRIVATE KEY-----"}`},
+		{"PEM header in an array, footer in a later plain string", `{"note":["-----BEGIN PRIVATE KEY-----"],"other":"-----END PRIVATE KEY-----"}`, `{"note":["[redacted]"],"other":"[redacted]"}`},
+		{"another PEM inside the string that closes the first", `{"note":["-----BEGIN PRIVATE KEY-----"],"other":"-----END PRIVATE KEY-----x-----BEGIN PRIVATE KEY-----body-----END PRIVATE KEY-----"}`, `{"note":["[redacted]"],"other":"[redacted]x[redacted]"}`},
+		{"PEM header in a nested object, footer outside it", `{"a":{"note":"-----BEGIN PRIVATE KEY-----"},"b":"-----END PRIVATE KEY-----"}`, `{"a":{"note":"[redacted]"},"b":"[redacted]"}`},
 		{"out of scope: nested object", `{"secret":{"v":"x"}}`, `{"secret":{"v":"x"}}`},
 		{"out of scope: JSON inside a JSON string", `{"body":"{\"password\":\"x\"}"}`, `{"body":"{\"password\":\"x\"}"}`},
 	} {
@@ -616,6 +617,16 @@ func TestSanitizeFreeText(t *testing.T) {
 			name:  "quote before a pem block that holds a quote",
 			value: `msg " -----BEGIN RSA PRIVATE KEY----- MIIEsecret "moreSecret -----END RSA PRIVATE KEY----- tail`,
 			want:  `msg " [redacted] tail`,
+		},
+		{
+			name:  "quote before a pem block that holds a quote and a comma",
+			value: `msg " -----BEGIN PRIVATE KEY----- MIIEsecret", moreSecret -----END PRIVATE KEY----- tail`,
+			want:  `msg " [redacted] tail`,
+		},
+		{
+			name:  "pem block printed as a go string slice",
+			value: `key: []string{"-----BEGIN PRIVATE KEY-----", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC", "-----END PRIVATE KEY-----"} loaded`,
+			want:  `key: []string{"[redacted]", "[redacted]", "[redacted]"} loaded`,
 		},
 		{
 			name:  "pgp private key block",

@@ -515,20 +515,65 @@ func pemBlocks(value string) []redactionSpan {
 			}
 		}
 		body := value[bodyStart:]
-		length := 0
+		length, closedByString := 0, false
 		if inString {
 			length = len(pemBodyInStringPattern.FindString(body))
 		}
 		if inString && length == 0 {
 			length = len(pemCutInStringPattern.FindString(body))
 			inString = jsonStringEndPattern.MatchString(body[length:])
+			closedByString = inString && length < len(body)
 		}
 		if !inString {
 			length = len(pemBodyPattern.FindString(body))
 		}
 		pos, escaped = bodyStart+length, false
 		spans = append(spans, redactionSpan{start: start, end: pos})
+		if closedByString {
+			var lines []redactionSpan
+			lines, pos, inString = pemLinesInLaterStrings(value, pos)
+			if inString {
+				spans = append(spans, lines...)
+			} else {
+				spans[len(spans)-1].end = pos
+			}
+		}
 	}
+}
+
+// pemLinesInLaterStrings carries on a block whose JSON string closed at from,
+// before its footer, as a key split into an array of lines does. When a footer
+// comes before the next header, every string value up to it is redacted, and
+// the keys and punctuation between them stay. A footer outside a string means
+// the text was plain after all, and the whole way to it goes.
+func pemLinesInLaterStrings(value string, from int) (lines []redactionSpan, end int, inString bool) {
+	marker := pemMarkerPattern.FindStringIndex(value[from:])
+	if marker == nil || strings.HasPrefix(value[from+marker[0]:], pemHeaderStart) {
+		return nil, from, true
+	}
+	footerStart, footerEnd := from+marker[0], from+marker[1]
+	open, escaped := from, false
+	inString = true
+	for i := from; i < footerStart; i++ {
+		switch c := value[i]; {
+		case escaped:
+			escaped = false
+		case inString && c == '\\':
+			escaped = true
+		case c != '"':
+		case !inString:
+			inString, open = true, i+1
+		default:
+			inString = false
+			if open < i && !jsonKeyEndPattern.MatchString(value[i+1:]) {
+				lines = append(lines, redactionSpan{start: open, end: i})
+			}
+		}
+	}
+	if !inString {
+		return nil, footerEnd, false
+	}
+	return append(lines, redactionSpan{start: open, end: footerEnd}), footerEnd, true
 }
 
 func decodeJSONKey(key string) string {
