@@ -430,12 +430,26 @@ func isBinaryBlob(value string) bool {
 func redactCredentials(value string) string {
 	value = pemPrivateKeyPattern.ReplaceAllString(value, redactedValue)
 	value = redactSensitiveJSONMembers(value)
-	value = redactSecretTokens(postHogTokenPattern.ReplaceAllString(value, redactedValue))
-	spans := strings.Split(value, redactedValue)
-	for i, span := range spans {
-		spans[i] = redactSecretTokens(span)
+	return redactBetweenMarkers(redactSecretTokens(postHogTokenPattern.ReplaceAllString(value, redactedValue)))
+}
+
+// redactBetweenMarkers judges the pieces of each word on either side of a
+// marker. A word that carries a URL keeps its pieces together: cutting it
+// would strip the scheme from the query that follows a marker, and the URL
+// pass could no longer find the `password=` field there.
+func redactBetweenMarkers(value string) string {
+	words := strings.Split(value, " ")
+	for i, word := range words {
+		if !strings.Contains(word, redactedValue) || urlAuthority.MatchString(word) {
+			continue
+		}
+		pieces := strings.Split(word, redactedValue)
+		for j, piece := range pieces {
+			pieces[j] = redactSecretTokens(piece)
+		}
+		words[i] = strings.Join(pieces, redactedValue)
 	}
-	return strings.Join(spans, redactedValue)
+	return strings.Join(words, " ")
 }
 
 // redactSensitiveJSONMembers replaces the value of each JSON member whose
@@ -512,10 +526,10 @@ func boundedFreeText(value string, limit int) string {
 	if isBinaryBlob(value) {
 		return binaryRedactedValue
 	}
-	if start, unfinished := unfinishedCredentialStart(value, scanEnd, limit); unfinished {
-		return truncateUTF8(sanitizeFreeText(value[:start])+redactedValue+truncationSuffix, limit)
-	}
 	withMargin := sanitizeFreeText(prefixUTF8(value, scanEnd))
+	if start, unfinished := unfinishedCredentialStart(value, scanEnd, limit); unfinished {
+		return truncateUTF8(commonPrefix(withMargin, sanitizeFreeText(value[:start]))+redactedValue+truncationSuffix, limit)
+	}
 	atLimit := sanitizeFreeText(prefixUTF8(value, limit))
 	return truncateUTF8(commonPrefix(withMargin, atLimit)+truncationSuffix, limit)
 }

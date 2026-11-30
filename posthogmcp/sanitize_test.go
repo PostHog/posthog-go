@@ -322,6 +322,37 @@ func TestCaptureToolCallNeverKeepsACredentialCutOffByBothScans(t *testing.T) {
 	}
 }
 
+func TestCaptureToolCallNeverKeepsPartOfAnIdentifierCutOffByTheUnfinishedCredentialGuard(t *testing.T) {
+	for _, test := range []struct {
+		name, intent, leaked string
+	}{
+		{"card split by the word that opens a url", "4111 1111 1111 1111.https://u:" + strings.Repeat("x", 3_100) + "@h/", "4111 1111 1111"},
+		{"card split by the word that opens a jwt", "4111 1111 1111 1111.eyJhbGciOiJIUzI1NiJ9.0" + strings.Repeat("A", 3_100) + ".signature1", "4111 1111 1111"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := &fakeEnqueueClient{}
+			require.NoError(t, New(client).CaptureToolCall(context.Background(), ToolCall{ToolName: "query", DistinctID: "user_1", Intent: test.intent}))
+			got := requireCapture(t, client.messages[0]).Properties[propertyIntent].(string)
+			assert.NotContains(t, got, test.leaked)
+		})
+	}
+}
+
+func TestSanitizeStringKeepsUrlContextAroundARedactedToken(t *testing.T) {
+	longPassword := "&password=hunter2" + strings.Repeat("x", 300)
+	for _, test := range []struct {
+		name, value string
+	}{
+		{"vendor key and posthog token before a password", "https://example.test/?token=sk-proj-" + strings.Repeat("A", 20) + "&api_key=phx_" + strings.Repeat("B", 20) + longPassword},
+		{"posthog token before a password", "https://example.test/?x=phx_" + strings.Repeat("B", 20) + longPassword},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			assert.NotContains(t, sanitizeString(test.value), "hunter2")
+			assert.NotContains(t, sanitizeFreeText(test.value), "hunter2")
+		})
+	}
+}
+
 func TestIsBinaryBlobJudgesTheFirstAndLastSamples(t *testing.T) {
 	for _, test := range []struct {
 		name  string
