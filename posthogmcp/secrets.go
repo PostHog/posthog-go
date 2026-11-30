@@ -42,7 +42,11 @@ var (
 	pemBodyInStringPattern = regexp.MustCompile(`^` + jsonStringChar + `*?-----END ` + pemKeyLabel)
 	pemCutInStringPattern  = regexp.MustCompile(`^` + jsonStringChar + `*\\?`)
 	jsonKeyEndPattern      = regexp.MustCompile(`^\s*:`)
-	jsonStringEndPattern   = regexp.MustCompile(`^(?:"\s*(?:[,:\]}]|\z)|\z)`)
+	// The next item of a JSON array of strings, or a member key, which the
+	// caller tells apart by the colon after it. A string cut off before its
+	// closing quote ends at the end of its line or the text.
+	jsonNextStringPattern = regexp.MustCompile(`^\s*,\s*"(` + jsonStringChar + `*)(?:"|\\?(?m:$))`)
+	jsonStringEndPattern  = regexp.MustCompile(`^(?:"\s*(?:[,:\]}]|\z)|\z)`)
 
 	knownSecretPattern = regexp.MustCompile(strings.Join([]string{
 		`sk-ant-[A-Za-z0-9_-]{16,}`,

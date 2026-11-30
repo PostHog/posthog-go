@@ -391,6 +391,10 @@ func TestCaptureToolCallKeepsJSONResponseTextValid(t *testing.T) {
 		{"nested sensitive array, footer in a later string", `{"a":{"token":["hunter2","-----BEGIN PRIVATE KEY-----"]},"b":"-----END PRIVATE KEY-----"}`, `{"a":{"token":"[redacted]"},"b":"[redacted]"}`},
 		{"text after a footer, then a footerless PEM in a later string", `{"a":"-----BEGIN PRIVATE KEY-----body-----END PRIVATE KEY----- tail","b":"-----BEGIN PRIVATE KEY-----cut","c":1}`, `{"a":"[redacted] tail","b":"[redacted]","c":1}`},
 		{"PEM split into an array of lines", `{"pem_lines":["-----BEGIN PRIVATE KEY-----","MIIEvQIBADANBgkqhkiG9w0BAQEFAASC","BKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj","-----END PRIVATE KEY-----"],"n":1}`, `{"pem_lines":["[redacted]","[redacted]","[redacted]","[redacted]"],"n":1}`},
+		{"footerless PEM split into an array of lines", `{"pem_lines":["-----BEGIN PRIVATE KEY-----","MIIEvQIBADANBgkqhkiG9w0BAQEFAASC","BKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj"],"n":1}`, `{"pem_lines":["[redacted]","[redacted]","[redacted]"],"n":1}`},
+		{"footerless PEM lines stop at the next header", `{"a":["-----BEGIN PRIVATE KEY-----","MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"],"b":["-----BEGIN PRIVATE KEY-----","BKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj"],"n":1}`, `{"a":["[redacted]","[redacted]"],"b":["[redacted]","[redacted]"],"n":1}`},
+		{"footerless PEM lines cut off inside a string", `{"pem_lines":["-----BEGIN PRIVATE KEY-----","MIIEvQIBADANBgkqhkiG9w0BAQEFAASC","BKcwggSjAgEAAoIB`, `{"pem_lines":["[redacted]","[redacted]","[redacted]`},
+		{"footerless PEM lines, then a member key", `{"pem_lines":["-----BEGIN PRIVATE KEY-----","MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"],"note":"BKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj"}`, `{"pem_lines":["[redacted]","[redacted]"],"note":"BKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj"}`},
 		{"long compact json with a sensitive member and a sk- slug", `{"summary":"` + strings.Repeat("a", 180) + `","password":"hunter2","tool":"task-create-recurring-reminder"}`, `{"summary":"` + strings.Repeat("a", 180) + `","password":"[redacted]","tool":"task-create-recurring-reminder"}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {

@@ -545,11 +545,17 @@ func pemBlocks(value string) []redactionSpan {
 // before its footer, as a key split into an array of lines does. When a footer
 // comes before the next header, every string value up to it is redacted, and
 // the keys and punctuation between them stay. A footer outside a string means
-// the text was plain after all, and the whole way to it goes.
+// the text was plain after all, and the whole way to it goes. Without a footer
+// before the next header, the lines that follow in the same array are still
+// redacted, since the footer may sit past a cut.
 func pemLinesInLaterStrings(value string, from int) (lines []redactionSpan, end int, inString bool) {
 	marker := pemMarkerPattern.FindStringIndex(value[from:])
 	if marker == nil || strings.HasPrefix(value[from+marker[0]:], pemHeaderStart) {
-		return nil, from, true
+		stop := len(value)
+		if marker != nil {
+			stop = from + marker[0]
+		}
+		return pemFollowingArrayStrings(value[:stop], from)
 	}
 	footerStart, footerEnd := from+marker[0], from+marker[1]
 	open, escaped := from, false
@@ -574,6 +580,24 @@ func pemLinesInLaterStrings(value string, from int) (lines []redactionSpan, end 
 		return nil, footerEnd, false
 	}
 	return append(lines, redactionSpan{start: open, end: footerEnd}), footerEnd, true
+}
+
+// pemFollowingArrayStrings redacts the strings that follow, in the same array,
+// the one that closed at from. A string followed by a colon is a key of the
+// enclosing object, so the array has ended and the lines with it. It reports
+// from as the closing quote of the last line, for the caller to carry on from.
+func pemFollowingArrayStrings(value string, from int) (lines []redactionSpan, end int, inString bool) {
+	lines, end = []redactionSpan{}, from
+	for end < len(value) {
+		after := end + 1
+		loc := jsonNextStringPattern.FindStringSubmatchIndex(value[after:])
+		if loc == nil || jsonKeyEndPattern.MatchString(value[after+loc[1]:]) {
+			return lines, end, true
+		}
+		lines = append(lines, redactionSpan{start: after + loc[2], end: after + loc[3]})
+		end = after + loc[3]
+	}
+	return lines, end, true
 }
 
 func decodeJSONKey(key string) string {
