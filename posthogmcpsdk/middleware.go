@@ -243,7 +243,8 @@ func listingMeta(req mcpsdk.Request) mcpsdk.Meta {
 
 // requestClient is the client req identifies: from its _meta, a replayed
 // session token, or the initialize of its go-sdk session, which go-sdk binds to
-// one client (on stateless HTTP it is the request's own).
+// one client (on stateless HTTP it is the request's own). go-sdk's synthesized
+// initialize, which names neither client info nor capabilities, is no handshake.
 func requestClient(req mcpsdk.Request, meta mcpsdk.Meta) posthogmcp.Client {
 	var protocolHeader string
 	var token posthogmcp.SessionToken
@@ -253,7 +254,7 @@ func requestClient(req mcpsdk.Request, meta mcpsdk.Meta) posthogmcp.Client {
 	}
 	var initialize posthogmcp.Client
 	if session, _ := req.GetSession().(*mcpsdk.ServerSession); session != nil {
-		if params := session.InitializeParams(); params != nil {
+		if params := session.InitializeParams(); params != nil && (params.ClientInfo != nil || params.Capabilities != nil) {
 			initialize.ProtocolVersion = params.ProtocolVersion
 			if params.ClientInfo != nil {
 				initialize.Name, initialize.Version = params.ClientInfo.Name, params.ClientInfo.Version
@@ -566,13 +567,13 @@ func (m *middleware) eventContext(ctx context.Context, prepared preparedCall, st
 	return event
 }
 
-// transportSession is a replayed PostHog session token's session, read from
-// the header since go-sdk v1.8 drops it on stateless HTTP, else the session
-// the resolver gives, with the resolver's release func.
+// transportSession is the session of the request's Mcp-Session-Id header, read
+// from it since go-sdk v1.8 drops it on stateless HTTP, else the session the
+// resolver gives, with the resolver's release func.
 func (m *middleware) transportSession(req *mcpsdk.CallToolRequest) (callSession, func()) {
 	if req.Extra != nil {
-		if token, ok := posthogmcp.ReadSessionToken(req.Extra.Header.Get("Mcp-Session-Id")); ok {
-			return callSession{id: token.SessionID, source: posthogmcp.SessionSourceTransport}, func() {}
+		if id := req.Extra.Header.Get("Mcp-Session-Id"); id != "" {
+			return callSession{id: posthogmcp.TransportSessionID(id), source: posthogmcp.SessionSourceTransport}, func() {}
 		}
 	}
 	return m.sessions.resolve(req.Session, !carriesSession(req))

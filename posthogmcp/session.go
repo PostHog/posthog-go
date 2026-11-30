@@ -221,8 +221,12 @@ func ReadSessionToken(value string) (SessionToken, bool) {
 
 // TransportSessionID is the $session_id of a transport session id: a PostHog
 // session token's sid unchanged, else the id derived the way every PostHog MCP
-// SDK derives it.
+// SDK derives it. An absent id gives "", so a call without one generates its
+// own session instead of sharing a derived constant.
 func TransportSessionID(id string) string {
+	if id == "" {
+		return ""
+	}
 	if token, ok := ReadSessionToken(id); ok {
 		return token.SessionID
 	}

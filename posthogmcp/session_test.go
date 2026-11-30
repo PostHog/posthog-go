@@ -144,8 +144,15 @@ func TestReadSessionToken(t *testing.T) {
 }
 
 func TestTransportSessionID(t *testing.T) {
-	assert.Equal(t, "ses_first", TransportSessionID("eyJzaWQiOiJzZXNfZmlyc3QifQ"), "a token gives its sid unchanged")
-	assert.Equal(t, "ses_346bdc9a6b5cb06913bb476a65021eb5", TransportSessionID("session-123"), "any other id is derived")
+	for name, tc := range map[string]struct{ id, want string }{
+		"a token gives its sid unchanged": {"eyJzaWQiOiJzZXNfZmlyc3QifQ", "ses_first"},
+		"any other id is derived":         {"session-123", "ses_346bdc9a6b5cb06913bb476a65021eb5"},
+		"an absent id gives no session":   {"", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, TransportSessionID(tc.id))
+		})
+	}
 }
 
 func TestResolveClient(t *testing.T) {

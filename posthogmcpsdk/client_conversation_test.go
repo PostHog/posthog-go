@@ -374,7 +374,92 @@ func TestATransportSessionTokenGivesItsSessionUnchanged(t *testing.T) {
 	assert.Equal(t, "transport", properties["$mcp_session_source"])
 }
 
-func TestAReplayedTokenKeepsItsSessionOnAStatelessServer(t *testing.T) {
+func connectStatelessWithSessionHeader(t *testing.T, server *mcpsdk.Server, sessionHeader string) *mcpsdk.ClientSession {
+	t.Helper()
+	httpServer := httptest.NewServer(mcpsdk.NewStreamableHTTPHandler(
+		func(*http.Request) *mcpsdk.Server { return server },
+		&mcpsdk.StreamableHTTPOptions{Stateless: true},
+	))
+	t.Cleanup(httpServer.Close)
+	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "http-client", Version: "1.0.0"}, nil)
+	session, err := client.Connect(t.Context(), &mcpsdk.StreamableClientTransport{
+		Endpoint:   httpServer.URL,
+		HTTPClient: &http.Client{Transport: headerTransport{http.Header{"Mcp-Session-Id": {sessionHeader}}}},
+	}, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+func TestAReplayedSessionIdKeepsItsSessionOnAStatelessServer(t *testing.T) {
+	const fullToken = "eyJzaWQiOiAic2VzX2Z1bGwiLCAiY24iOiAidG9rZW4tY2xpZW50IiwgImN2IjogIjIuMC4wIiwgInB2IjogIjIwMjUtMDYtMTgifQ"
+	for name, test := range map[string]struct {
+		header     string
+		session    string
+		clientName any
+	}{
+		"a token":               {"eyJzaWQiOiJzZXNfZmlyc3QifQ", "ses_first", nil},
+		"a token with a client": {fullToken, "ses_full", "token-client"},
+		"a transport id":        {"session-123", "ses_346bdc9a6b5cb06913bb476a65021eb5", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			queue := &fakeQueue{}
+			server := newSessionlessServer()
+			Instrument(server, posthogmcp.New(queue), WithConversationID(false))
+			addWeatherTool(server, nil)
+			session := connectStatelessWithSessionHeader(t, server, test.header)
+
+			result, err := session.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "weather", Arguments: map[string]any{"city": "Melbourne"}})
+			require.NoError(t, err)
+			properties := queue.onlyToolCall(t)
+			assert.Equal(t, test.session, properties["$session_id"])
+			assert.Equal(t, "transport", properties["$mcp_session_source"])
+			assert.Equal(t, test.clientName, properties["$mcp_client_name"])
+			assert.Len(t, result.Content, 1, "no conversation handle is appended")
+		})
+	}
+}
+
+func TestATokenCarriesItsClientOnAStatelessServerWithConversationsOn(t *testing.T) {
+	const fullToken = "eyJzaWQiOiAic2VzX2Z1bGwiLCAiY24iOiAidG9rZW4tY2xpZW50IiwgImN2IjogIjIuMC4wIiwgInB2IjogIjIwMjUtMDYtMTgifQ"
+	queue := &fakeQueue{}
+	server := newSessionlessServer()
+	Instrument(server, posthogmcp.New(queue))
+	addWeatherTool(server, nil)
+	session := connectStatelessWithSessionHeader(t, server, fullToken)
+
+	_, err := session.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "weather", Arguments: map[string]any{"city": "Melbourne"}})
+	require.NoError(t, err)
+	properties := queue.onlyToolCall(t)
+	assert.Equal(t, "ses_full", properties["$session_id"])
+	assert.Equal(t, "token-client", properties["$mcp_client_name"])
+	assert.Equal(t, "2.0.0", properties["$mcp_client_version"])
+	assert.NotEmpty(t, properties["$mcp_protocol_version"])
+}
+
+func TestARequestsMetaClientIsCapturedEndToEnd(t *testing.T) {
+	queue := &fakeQueue{}
+	server := newSessionlessServer()
+	Instrument(server, posthogmcp.New(queue), WithConversationID(false))
+	addWeatherTool(server, nil)
+	session := connectStatelessWithSessionHeader(t, server, "session-123")
+
+	_, err := session.CallTool(t.Context(), &mcpsdk.CallToolParams{
+		Name:      "weather",
+		Arguments: map[string]any{"city": "Melbourne"},
+		Meta: mcpsdk.Meta{
+			"io.modelcontextprotocol/clientInfo":      map[string]any{"name": "meta-client", "version": "3.1.0"},
+			"io.modelcontextprotocol/protocolVersion": "2026-01-01",
+		},
+	})
+	require.NoError(t, err)
+	properties := queue.onlyToolCall(t)
+	assert.Equal(t, "meta-client", properties["$mcp_client_name"])
+	assert.Equal(t, "3.1.0", properties["$mcp_client_version"])
+	assert.Equal(t, "2026-01-01", properties["$mcp_protocol_version"])
+}
+
+func TestAStatelessCallWithNoHandshakeCapturesNoProtocolVersion(t *testing.T) {
 	queue := &fakeQueue{}
 	server := newSessionlessServer()
 	Instrument(server, posthogmcp.New(queue), WithConversationID(false))
@@ -384,17 +469,16 @@ func TestAReplayedTokenKeepsItsSessionOnAStatelessServer(t *testing.T) {
 		&mcpsdk.StreamableHTTPOptions{Stateless: true},
 	))
 	t.Cleanup(httpServer.Close)
-	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "http-client", Version: "1.0.0"}, nil)
-	session, err := client.Connect(t.Context(), &mcpsdk.StreamableClientTransport{
-		Endpoint:   httpServer.URL,
-		HTTPClient: &http.Client{Transport: headerTransport{http.Header{"Mcp-Session-Id": {"eyJzaWQiOiJzZXNfZmlyc3QifQ"}}}},
-	}, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = session.Close() })
 
-	_, err = session.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "weather", Arguments: map[string]any{"city": "Melbourne"}})
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, httpServer.URL, strings.NewReader(
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"weather","arguments":{"city":"Melbourne"}}}`))
 	require.NoError(t, err)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	response, err := http.DefaultClient.Do(request)
+	require.NoError(t, err)
+	_ = response.Body.Close()
+
 	properties := queue.onlyToolCall(t)
-	assert.Equal(t, "ses_first", properties["$session_id"])
-	assert.Equal(t, "transport", properties["$mcp_session_source"])
+	assert.NotContains(t, properties, "$mcp_protocol_version")
 }

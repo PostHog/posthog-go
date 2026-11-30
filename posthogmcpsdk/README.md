@@ -216,7 +216,9 @@ not anchoring is on. It outranks a handle and a transport session, and such a
 call has no `$mcp_conversation_id`. The id itself is never sent. ChatGPT sends
 its id on every call, so its `tools/list` has no `conversation_id` argument
 or `_mcp_instructions` output property, and its calls are minted no handle. Over legacy stateless HTTP, go-sdk keeps no
-client name, so Codex and VS Code are recognized there by `User-Agent` only.
+client name, so Codex and VS Code are recognized there by `User-Agent`, unless
+the request's `_meta` carries `clientInfo` or a replayed session token carries
+the client name.
 
 ## Custom events
 
