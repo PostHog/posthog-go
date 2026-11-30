@@ -345,12 +345,20 @@ func TestSanitizeStringKeepsUrlContextAroundARedactedToken(t *testing.T) {
 	}{
 		{"vendor key and posthog token before a password", "https://example.test/?token=sk-proj-" + strings.Repeat("A", 20) + "&api_key=phx_" + strings.Repeat("B", 20) + longPassword},
 		{"posthog token before a password", "https://example.test/?x=phx_" + strings.Repeat("B", 20) + longPassword},
+		{"posthog token before a password in a uri without an authority", "resource:" + strings.Repeat("Zk3xQ9vL", 4) + "?x=phx_" + strings.Repeat("B", 20) + longPassword},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			assert.NotContains(t, sanitizeString(test.value), "hunter2")
 			assert.NotContains(t, sanitizeFreeText(test.value), "hunter2")
 		})
 	}
+}
+
+func TestSanitizeStringJudgesPiecesOutsideTheUrl(t *testing.T) {
+	apiKey := "sk-proj-" + strings.Repeat("A", 20)
+	value := apiKey + "\n-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\nhttps://example.test/" + strings.Repeat("p", 250)
+	assert.NotContains(t, sanitizeString(value), apiKey)
+	assert.NotContains(t, sanitizeFreeText(value), apiKey)
 }
 
 func TestIsBinaryBlobJudgesTheFirstAndLastSamples(t *testing.T) {
@@ -517,7 +525,7 @@ func TestSanitizeFreeText(t *testing.T) {
 		{
 			name:  "vendor key glued to a pem block",
 			value: "sk-proj-" + strings.Repeat("Ab1", 12) + "\n-----BEGIN PRIVATE KEY-----\nbody\n-----END PRIVATE KEY-----\n" + strings.Repeat("x", 250),
-			want:  "[redacted]" + "[redacted]" + "\n" + strings.Repeat("x", 250),
+			want:  "[redacted]\n[redacted]\n" + strings.Repeat("x", 250),
 		},
 		{
 			name:  "secret word split by a redaction marker",

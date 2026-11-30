@@ -434,22 +434,29 @@ func redactCredentials(value string) string {
 }
 
 // redactBetweenMarkers judges the pieces of each word on either side of a
-// marker. A word that carries a URL keeps its pieces together: cutting it
-// would strip the scheme from the query that follows a marker, and the URL
-// pass could no longer find the `password=` field there.
+// marker, line by line. A line that carries a URL keeps its pieces together:
+// cutting it would strip the scheme from the query that follows a marker, and
+// the URL pass could no longer find the `password=` field there. A URL never
+// spans whitespace, so text beside it is still judged piece by piece.
 func redactBetweenMarkers(value string) string {
 	words := strings.Split(value, " ")
 	for i, word := range words {
-		if !strings.Contains(word, redactedValue) || urlAuthority.MatchString(word) {
-			continue
+		if strings.Contains(word, redactedValue) {
+			words[i] = nonWhitespaceRun.ReplaceAllStringFunc(word, redactPiecesOutsideURL)
 		}
-		pieces := strings.Split(word, redactedValue)
-		for j, piece := range pieces {
-			pieces[j] = redactSecretTokens(piece)
-		}
-		words[i] = strings.Join(pieces, redactedValue)
 	}
 	return strings.Join(words, " ")
+}
+
+func redactPiecesOutsideURL(run string) string {
+	if urlPattern.MatchString(run) {
+		return run
+	}
+	pieces := strings.Split(run, redactedValue)
+	for i, piece := range pieces {
+		pieces[i] = redactSecretTokens(piece)
+	}
+	return strings.Join(pieces, redactedValue)
 }
 
 // redactSensitiveJSONMembers replaces the value of each JSON member whose
