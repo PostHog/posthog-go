@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -726,11 +727,19 @@ func TestRedactOversizedResponseBudgets(t *testing.T) {
 
 func TestSanitizeStringRepairsChainedPEMSpansInLinearTime(t *testing.T) {
 	const block = "-----BEGIN PRIVATE KEY-----\"\"-----END PRIVATE KEY-----x"
-	payload := strings.Repeat(block, 17_000)
+	fastest := func(blocks int) time.Duration {
+		payload := strings.Repeat(block, blocks)
+		best := time.Duration(math.MaxInt64)
+		for attempt := 0; attempt < 3; attempt++ {
+			started := time.Now()
+			require.NotContains(t, sanitizeString(payload), "PRIVATE KEY")
+			best = min(best, time.Since(started))
+		}
+		return best
+	}
 
-	started := time.Now()
-	got := sanitizeString(payload)
+	small, large := fastest(4_000), fastest(16_000)
 
-	require.NotContains(t, got, "PRIVATE KEY")
-	require.Less(t, time.Since(started), time.Second)
+	// Quadratic work costs 16x for 4x the input; linear costs about 4x.
+	require.Less(t, large, 8*small)
 }
