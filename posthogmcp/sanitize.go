@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -428,8 +429,7 @@ func isBinaryBlob(value string) bool {
 // block, so the word-level check also judges the text between markers on its
 // own, after judging each word whole.
 func redactCredentials(value string) string {
-	value = pemPrivateKeyPattern.ReplaceAllString(value, redactedValue)
-	value = redactSensitiveJSONMembers(value)
+	value = redactPEMAndSensitiveJSONMembers(value)
 	return redactBetweenMarkers(redactSecretTokens(postHogTokenPattern.ReplaceAllString(value, redactedValue)))
 }
 
@@ -459,25 +459,62 @@ func redactPiecesOutsideURL(run string) string {
 	return strings.Join(pieces, redactedValue)
 }
 
-// redactSensitiveJSONMembers replaces the value of each JSON member whose
-// decoded key is sensitive with "[redacted]", keeping the JSON valid.
-func redactSensitiveJSONMembers(value string) string {
-	var result strings.Builder
-	last := 0
+// A redactionSpan is a range of the original text to replace. A member span
+// stands for a JSON value, so its replacement is a quoted string.
+type redactionSpan struct {
+	start, end int
+	member     bool
+}
+
+// redactPEMAndSensitiveJSONMembers finds PEM blocks and sensitive JSON members
+// on the original text and redacts their union. Run one after the other, a PEM
+// match that spans separate JSON strings would consume the `]` that a
+// sensitive array needs to match, and the array's items would stay.
+func redactPEMAndSensitiveJSONMembers(value string) string {
+	var spans []redactionSpan
+	for _, match := range pemPrivateKeyPattern.FindAllStringIndex(value, -1) {
+		spans = append(spans, redactionSpan{start: match[0], end: match[1]})
+	}
 	for _, match := range jsonMemberPattern.FindAllStringSubmatchIndex(value, -1) {
 		prefixEnd, keyStart, keyEnd := match[3], match[4], match[5]
-		if !sensitiveKeyPattern.MatchString(decodeJSONKey(value[keyStart:keyEnd])) {
-			continue
+		if sensitiveKeyPattern.MatchString(decodeJSONKey(value[keyStart:keyEnd])) {
+			spans = append(spans, redactionSpan{start: prefixEnd, end: match[1], member: true})
 		}
-		result.WriteString(value[last:prefixEnd])
-		result.WriteString(`"` + redactedValue + `"`)
-		last = match[1]
 	}
-	if last == 0 {
+	if len(spans) == 0 {
 		return value
+	}
+	slices.SortFunc(spans, func(a, b redactionSpan) int { return a.start - b.start })
+
+	var result strings.Builder
+	last := 0
+	for i := 0; i < len(spans); {
+		merged := spans[i]
+		overlapped := false
+		for i++; i < len(spans) && spans[i].start < merged.end; i++ {
+			merged.end = max(merged.end, spans[i].end)
+			merged.member = merged.member || spans[i].member
+			overlapped = true
+		}
+		result.WriteString(value[last:merged.start])
+		result.WriteString(redactedSpan(value, merged, overlapped))
+		last = merged.end
 	}
 	result.WriteString(value[last:])
 	return result.String()
+}
+
+// redactedSpan quotes the marker for a span that holds a JSON value. A PEM
+// match can end just before the quote that closes the value, so a merged span
+// leaves that quote where it is.
+func redactedSpan(value string, span redactionSpan, merged bool) string {
+	if !span.member {
+		return redactedValue
+	}
+	if merged && strings.HasPrefix(value[span.end:], `"`) {
+		return `"` + redactedValue
+	}
+	return `"` + redactedValue + `"`
 }
 
 func decodeJSONKey(key string) string {
