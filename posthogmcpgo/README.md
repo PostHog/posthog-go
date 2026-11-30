@@ -69,11 +69,12 @@ arguments. Middleware given after it sees them removed.
   first: ChatGPT's `openai/session`, Codex's `sessionId`, and VS Code's
   `vscode.conversationId`, each read only from the client that defines it, as
   recognized by its `User-Agent` or client name. The id itself is never sent.
-  Otherwise, on stateful streamable HTTP, the
+  Otherwise, on streamable HTTP, the
   `Mcp-Session-Id` becomes `ses_` plus a hash every PostHog MCP SDK computes
   the same way, so replicas and SDKs in other languages agree, and a PostHog
-  session token another SDK issued gives its session unchanged. On stateless
-  streamable HTTP, each call gets its own `ses_<UUIDv7>`. On SSE, the
+  session token another SDK issued gives its session unchanged. mcp-go keeps
+  the `Mcp-Session-Id` a stateless request replays, so a stateless server
+  honors it as well; only a stateless call with none gets its own `ses_<UUIDv7>`. On SSE, the
   transport's session id is hashed the same way. On a one-client connection
   (stdio, in-process), the adapter generates `ses_<UUIDv7>` per mcp-go session
   and starts a new one when a call arrives 30 minutes or more after the last

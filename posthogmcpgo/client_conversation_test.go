@@ -307,6 +307,22 @@ func TestASessionTokenGivesItsSessionAndClient(t *testing.T) {
 	assert.Equal(t, "ses_x", properties["$session_id"])
 	assert.Equal(t, "transport", properties["$mcp_session_source"])
 	assert.Equal(t, "Codex", properties["$mcp_client_name"])
+	assert.Equal(t, "0.50.0", properties["$mcp_client_version"])
+	assert.Equal(t, "2025-11-25", properties["$mcp_protocol_version"])
+}
+
+func TestAReplayedTokenKeepsItsClientOnAStatelessServer(t *testing.T) {
+	const token = "eyJzaWQiOiJzZXNfeCIsImNuIjoiQ29kZXgiLCJjdiI6IjAuNTAuMCIsInB2IjoiMjAyNS0xMS0yNSJ9"
+	queue := &fakeQueue{}
+	s := newInstrumentedServer(queue, weatherTool(), &weatherHandler{})
+	c := connectHTTPAs(t, s, "example-client/1.0", "", server.WithStateLess(true), server.WithSessionIdManager(tokenSessions{token}))
+	require.NoError(t, callWithMeta(t, c, nil))
+
+	properties := queue.onlyToolCall(t)
+	assert.Equal(t, "ses_x", properties["$session_id"])
+	assert.Equal(t, "Codex", properties["$mcp_client_name"])
+	assert.Equal(t, "0.50.0", properties["$mcp_client_version"])
+	assert.Equal(t, "2025-11-25", properties["$mcp_protocol_version"])
 }
 
 func TestTheRequestsOwnClientInfoIdentifiesTheClient(t *testing.T) {
@@ -314,12 +330,14 @@ func TestTheRequestsOwnClientInfoIdentifiesTheClient(t *testing.T) {
 	s := newInstrumentedServer(queue, weatherTool(), &weatherHandler{})
 	c := connectHTTPAs(t, s, "example-client/1.0", "test-client", server.WithStateLess(true))
 	require.NoError(t, callWithMeta(t, c, map[string]any{
-		"io.modelcontextprotocol/clientInfo": map[string]any{"name": "Visual Studio Code", "version": "1.105.0"},
-		"vscode.conversationId":              "3f1c2b7e-8d4a-4c6b-9a1e-5f2d7c8b9a0e",
+		"io.modelcontextprotocol/clientInfo":      map[string]any{"name": "Visual Studio Code", "version": "1.105.0"},
+		"io.modelcontextprotocol/protocolVersion": "2026-01-01",
+		"vscode.conversationId":                   "3f1c2b7e-8d4a-4c6b-9a1e-5f2d7c8b9a0e",
 	}))
 
 	properties := queue.onlyToolCall(t)
 	assert.Equal(t, "Visual Studio Code", properties["$mcp_client_name"])
 	assert.Equal(t, "1.105.0", properties["$mcp_client_version"])
+	assert.Equal(t, "2026-01-01", properties["$mcp_protocol_version"], "the request's own version outranks the Mcp-Protocol-Version header")
 	assert.Equal(t, vsCodeSession, properties["$session_id"])
 }
