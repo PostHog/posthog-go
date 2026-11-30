@@ -1,5 +1,18 @@
 ## Unreleased
 
+## 2.7.0
+
+### Minor Changes
+
+- 197bb08: posthogmcpsdk, posthogmcpgo: group Claude, Cursor and other `openai-mcp/` client calls by the conversation id each sends in `_meta` (`com.anthropic/session`, `gen_ai.conversation.id`, `openai/session`). A request with an `openai-mcp/` User-Agent now reads `openai/session` even when its client name is `codex-mcp-client`, and no longer reads `sessionId`, so those calls move to a new session on upgrade. In posthogmcpsdk these clients keep the `conversation_id` handle for calls that carry no id.
+- edf5767: posthogmcpgo: group ChatGPT, Codex and VS Code calls by the conversation id each sends in `_meta`, and send `$mcp_session_source` on every event. A tool handler's context now carries the call's session and identity, so custom events captured with `posthog.EnqueueWithContext` land in the call's session.
+
+### Patch Changes
+
+- 109b914: `posthogmcp` no longer keeps part of an identifier that a long `$mcp_intent` or unknown tool name had cut in half before redaction. That text was cut at twice its limit before the redaction passes ran. A fragment such as `ada.lovelace@exampl` or `phc_Ab3dEf6hIj9` no longer matched its pattern, and once redactions earlier in the text shrank it, the fragment fell inside the kept limit. Long text now follows the sdk-specs bounded scan: it is redacted cut at its limit plus 1,024 bytes and cut at its limit, and only the common prefix is kept. An intent that is base64 data is now judged on its whole length, so it becomes the binary placeholder instead of its first 2,045 characters.
+  
+  A long intent no longer keeps the start of a URL whose user info both scans cut off before its `@`; the URL is dropped from the kept text. The binary check now follows the sdk-specs sample rule, reading only the first and last 1,024 characters, so its cost no longer grows with the intent.
+
 ## 2.6.0
 
 ### Minor Changes
