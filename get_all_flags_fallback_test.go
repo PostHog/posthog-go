@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func getAllFlagsFallbackServer(t *testing.T, definitions http.HandlerFunc, flagsBody string) (*httptest.Server, *atomic.Int32) {
+func getAllFlagsFallbackServer(t *testing.T, definitions http.HandlerFunc, flags http.HandlerFunc) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 
 	var flagsRequests atomic.Int32
@@ -25,7 +25,7 @@ func getAllFlagsFallbackServer(t *testing.T, definitions http.HandlerFunc, flags
 		}
 		if strings.HasPrefix(r.URL.Path, "/flags") {
 			flagsRequests.Add(1)
-			w.Write([]byte(flagsBody))
+			flags(w, r)
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -34,8 +34,24 @@ func getAllFlagsFallbackServer(t *testing.T, definitions http.HandlerFunc, flags
 	return server, &flagsRequests
 }
 
-func definitionsUnavailable(w http.ResponseWriter, _ *http.Request) {
+func respondInternalServerError(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusInternalServerError)
+}
+
+func respondWith(body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(body))
+	}
+}
+
+func countQuotaLimitedWarnings(logger *captureLogger) int {
+	count := 0
+	for _, warning := range logger.snapshot() {
+		if strings.Contains(warning, "PostHog feature flags quota limited") {
+			count++
+		}
+	}
+	return count
 }
 
 func TestGetAllFlagsFallsBackWhenInitialDefinitionsUnavailable(t *testing.T) {
@@ -46,7 +62,7 @@ func TestGetAllFlagsFallsBackWhenInitialDefinitionsUnavailable(t *testing.T) {
 		"cold cache provider":       &fakeFlagDefinitionCache{},
 	} {
 		t.Run(name, func(t *testing.T) {
-			server, flagsRequests := getAllFlagsFallbackServer(t, definitionsUnavailable, remoteResponse)
+			server, flagsRequests := getAllFlagsFallbackServer(t, respondInternalServerError, respondWith(remoteResponse))
 
 			client, err := NewWithConfig("test-api-key", Config{
 				SecretKey:                          "phs_secret",
@@ -66,7 +82,7 @@ func TestGetAllFlagsFallsBackWhenInitialDefinitionsUnavailable(t *testing.T) {
 }
 
 func TestGetAllFlagsOnlyEvaluateLocallyErrorsWhenInitialDefinitionsUnavailable(t *testing.T) {
-	server, flagsRequests := getAllFlagsFallbackServer(t, definitionsUnavailable, `{"flags": {"beta-ui": {"key": "beta-ui", "enabled": true}}}`)
+	server, flagsRequests := getAllFlagsFallbackServer(t, respondInternalServerError, respondWith(`{"flags": {"beta-ui": {"key": "beta-ui", "enabled": true}}}`))
 
 	client, err := NewWithConfig("test-api-key", Config{
 		SecretKey:                          "phs_secret",
@@ -89,9 +105,7 @@ func TestGetAllFlagsRemoteFallbackSkipsValuesWhenQuotaLimited(t *testing.T) {
 	]}`
 	const quotaLimitedResponse = `{"featureFlags": {"local-flag": false, "remote-flag": true}, "quota_limited": ["feature_flags"]}`
 
-	server, flagsRequests := getAllFlagsFallbackServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Write([]byte(definitions))
-	}, quotaLimitedResponse)
+	server, flagsRequests := getAllFlagsFallbackServer(t, respondWith(definitions), respondWith(quotaLimitedResponse))
 
 	logger := &captureLogger{}
 	client, err := NewWithConfig("test-api-key", Config{
@@ -107,12 +121,44 @@ func TestGetAllFlagsRemoteFallbackSkipsValuesWhenQuotaLimited(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, map[string]interface{}{"local-flag": true}, flags)
 	require.EqualValues(t, 1, flagsRequests.Load())
+	require.Equal(t, 1, countQuotaLimitedWarnings(logger))
+}
 
-	quotaWarnings := 0
-	for _, warning := range logger.snapshot() {
-		if strings.Contains(warning, "PostHog feature flags quota limited") {
-			quotaWarnings++
-		}
-	}
-	require.Equal(t, 1, quotaWarnings)
+func TestGetAllFlagsColdStartFallbackReturnsNoValuesWhenQuotaLimited(t *testing.T) {
+	server, flagsRequests := getAllFlagsFallbackServer(t, respondInternalServerError,
+		respondWith(`{"featureFlags": {"beta-ui": true}, "quota_limited": ["feature_flags"]}`))
+
+	logger := &captureLogger{}
+	client, err := NewWithConfig("test-api-key", Config{
+		SecretKey:                          "phs_secret",
+		Endpoint:                           server.URL,
+		DefaultFeatureFlagsPollingInterval: time.Hour,
+		Logger:                             logger,
+	})
+	require.NoError(t, err)
+	defer client.Close()
+
+	flags, err := client.GetAllFlags(FeatureFlagPayloadNoKey{DistinctId: "user-123"})
+	require.NoError(t, err)
+	require.Empty(t, flags)
+	require.EqualValues(t, 1, flagsRequests.Load())
+	require.Equal(t, 1, countQuotaLimitedWarnings(logger))
+}
+
+func TestGetAllFlagsColdStartFallbackReturnsRemoteError(t *testing.T) {
+	server, flagsRequests := getAllFlagsFallbackServer(t, respondInternalServerError, respondInternalServerError)
+
+	client, err := NewWithConfig("test-api-key", Config{
+		SecretKey:                          "phs_secret",
+		Endpoint:                           server.URL,
+		DefaultFeatureFlagsPollingInterval: time.Hour,
+	})
+	require.NoError(t, err)
+	defer client.Close()
+
+	flags, err := client.GetAllFlags(FeatureFlagPayloadNoKey{DistinctId: "user-123"})
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "flags were not successfully fetched yet")
+	require.Empty(t, flags)
+	require.Positive(t, flagsRequests.Load())
 }
