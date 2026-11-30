@@ -213,9 +213,10 @@ func (in *instrumentation) listed(ctx context.Context, _ any, req *mcp.ListTools
 	}
 	registered := in.registeredTools(ctx)
 	for i, tool := range result.Tools {
-		original, _ := registered(tool.Name)
-		if _, info := present(original, in.inject); info.injects(conversationArgument) {
-			result.Tools[i] = withoutConversationArgument(tool)
+		if original, wrapped := registered(tool.Name); wrapped {
+			if _, info := present(original, in.inject); info.injects(conversationArgument) {
+				result.Tools[i] = withoutConversationArgument(tool)
+			}
 		}
 	}
 }
