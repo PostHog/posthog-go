@@ -492,7 +492,7 @@ func redactPEMAndSensitiveJSONMembers(value string) string {
 	for i := 0; i < len(spans); {
 		merged := spans[i]
 		opensQuote := merged.quoted
-		closers := ""
+		crossing := crossedStrings{pos: merged.start, inString: true}
 		for i++; ; {
 			for ; i < len(spans) && spans[i].start < merged.end; i++ {
 				if spans[i].end > merged.end {
@@ -503,56 +503,65 @@ func redactPEMAndSensitiveJSONMembers(value string) string {
 				break
 			}
 			repairedEnd := merged.end
-			merged, closers = closeCrossedStrings(value, merged)
+			merged = crossing.repair(value, merged)
 			if merged.end == repairedEnd {
 				break
 			}
 		}
 		result.WriteString(value[last:merged.start])
 		result.WriteString(redactedSpan(opensQuote, merged.quoted))
-		result.WriteString(closers)
+		result.Write(crossing.closers)
 		last = merged.end
 	}
 	result.WriteString(value[last:])
 	return result.String()
 }
 
-// closeCrossedStrings repairs a span that starts inside a JSON string, as a
-// PEM block does, and runs past that string's end. The span swallows the
+// crossedStrings repairs a span that starts inside a JSON string, as a PEM
+// block does, and runs past that string's end. The span swallows the
 // brackets that closed the containers around it, so they come back after the
 // marker. A span that ends inside a string takes that string's closing quote
 // too, so the brackets land after it.
-func closeCrossedStrings(value string, span redactionSpan) (redactionSpan, string) {
-	var closers []byte
-	var open int
-	inString, escaped, crossed := true, false, false
-	for _, c := range []byte(value[span.start:span.end]) {
-		switch {
-		case escaped:
-			escaped = false
-		case inString && c == '\\':
-			escaped = true
-		case c == '"':
-			inString = !inString
-			crossed = true
-		case inString:
-		case c == '[' || c == '{':
-			open++
-		case c != ']' && c != '}':
-		case open > 0:
-			open--
-		default:
-			closers = append(closers, c)
-		}
+//
+// It scans each byte of the span once, resuming at pos as the span grows, so a
+// chain of PEM blocks costs work in proportion to its length.
+type crossedStrings struct {
+	pos                        int
+	open                       int
+	inString, escaped, crossed bool
+	closers                    []byte
+}
+
+func (s *crossedStrings) repair(value string, span redactionSpan) redactionSpan {
+	for _, c := range []byte(value[s.pos:span.end]) {
+		s.scan(c)
 	}
-	if !crossed {
-		return span, ""
-	}
-	if inString {
+	s.pos = span.end
+	if s.crossed && s.inString {
 		span.end += closingQuoteEnd(value[span.end:])
 		span.quoted = true
 	}
-	return span, string(closers)
+	return span
+}
+
+func (s *crossedStrings) scan(c byte) {
+	switch {
+	case s.escaped:
+		s.escaped = false
+	case s.inString && c == '\\':
+		s.escaped = true
+	case c == '"':
+		s.inString = !s.inString
+		s.crossed = true
+	case s.inString:
+	case c == '[' || c == '{':
+		s.open++
+	case c != ']' && c != '}':
+	case s.open > 0:
+		s.open--
+	default:
+		s.closers = append(s.closers, c)
+	}
 }
 
 // closingQuoteEnd is the length of text through its first unescaped quote, or

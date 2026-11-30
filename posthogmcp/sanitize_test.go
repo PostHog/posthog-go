@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	posthog "github.com/posthog/posthog-go/v2"
 	"github.com/stretchr/testify/assert"
@@ -721,4 +722,15 @@ func TestRedactOversizedResponseBudgets(t *testing.T) {
 			assert.Equal(t, tt.wantOK, ok)
 		})
 	}
+}
+
+func TestSanitizeStringRepairsChainedPEMSpansInLinearTime(t *testing.T) {
+	const block = "-----BEGIN PRIVATE KEY-----\"\"-----END PRIVATE KEY-----x"
+	payload := strings.Repeat(block, 17_000)
+
+	started := time.Now()
+	got := sanitizeString(payload)
+
+	require.NotContains(t, got, "PRIVATE KEY")
+	require.Less(t, time.Since(started), time.Second)
 }
