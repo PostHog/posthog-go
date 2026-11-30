@@ -490,17 +490,23 @@ func redactPEMAndSensitiveJSONMembers(value string) string {
 	var result strings.Builder
 	last := 0
 	for i := 0; i < len(spans); {
-		start := i
 		merged := spans[i]
 		opensQuote := merged.quoted
-		for i++; i < len(spans) && spans[i].start < merged.end; i++ {
-			if spans[i].end > merged.end {
-				merged.end, merged.quoted = spans[i].end, spans[i].quoted
-			}
-		}
 		closers := ""
-		if !spans[start].quoted {
+		for i++; ; {
+			for ; i < len(spans) && spans[i].start < merged.end; i++ {
+				if spans[i].end > merged.end {
+					merged.end, merged.quoted = spans[i].end, spans[i].quoted
+				}
+			}
+			if opensQuote {
+				break
+			}
+			repairedEnd := merged.end
 			merged, closers = closeCrossedStrings(value, merged)
+			if merged.end == repairedEnd {
+				break
+			}
 		}
 		result.WriteString(value[last:merged.start])
 		result.WriteString(redactedSpan(opensQuote, merged.quoted))

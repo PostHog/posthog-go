@@ -463,6 +463,7 @@ func TestSanitizeStringRedactsSensitiveJSONMembers(t *testing.T) {
 		{"PEM opens in an earlier string than the member", `{"note":"-----BEGIN PRIVATE KEY-----","token":"x-----END PRIVATE KEY-----"}`, `{"note":"[redacted]"}`},
 		{"PEM header in an array, footer in a later member", `{"note":["-----BEGIN PRIVATE KEY-----"],"token":"x-----END PRIVATE KEY-----"}`, `{"note":["[redacted]"]}`},
 		{"PEM header in an array, footer in a later plain string", `{"note":["-----BEGIN PRIVATE KEY-----"],"other":"-----END PRIVATE KEY-----"}`, `{"note":["[redacted]"]}`},
+		{"another PEM inside the string that closes the first", `{"note":["-----BEGIN PRIVATE KEY-----"],"other":"-----END PRIVATE KEY-----x-----BEGIN PRIVATE KEY-----body-----END PRIVATE KEY-----"}`, `{"note":["[redacted]"]}`},
 		{"PEM header in a nested object, footer outside it", `{"a":{"note":"-----BEGIN PRIVATE KEY-----"},"b":"-----END PRIVATE KEY-----"}`, `{"a":{"note":"[redacted]"}}`},
 		{"out of scope: nested object", `{"secret":{"v":"x"}}`, `{"secret":{"v":"x"}}`},
 		{"out of scope: JSON inside a JSON string", `{"body":"{\"password\":\"x\"}"}`, `{"body":"{\"password\":\"x\"}"}`},
