@@ -18,7 +18,9 @@ const (
 	knownSecretMaxScanLength = 200
 	pemPrivateKeyMarker      = "PRIVATE KEY-----"
 	jwtOpening               = "eyJ" // base64url of `{"` plus a letter: the start of a JWT header
-	pemKeyLabel              = `[A-Z0-9 -]{0,40}PRIVATE KEY(?: BLOCK)?-----`
+	// Lazy, so a label never runs on past its own `PRIVATE KEY-----` into the
+	// next marker.
+	pemKeyLabel = `[A-Z0-9 -]{0,40}?PRIVATE KEY(?: BLOCK)?-----`
 	// Punctuation seen in object reprs and structured strings but never in a
 	// bare token.
 	secretRejectChars = "()[]{}<>'\"`,;"
@@ -32,8 +34,12 @@ var (
 	// a text cut off before one.
 	pemHeaderPattern = regexp.MustCompile(`-----BEGIN ` + pemKeyLabel)
 	pemBodyPattern   = regexp.MustCompile(`^(?s:.*?)(?:-----END ` + pemKeyLabel + `|\z)`)
-	// Inside a JSON string, a block also ends where the string does.
-	pemBodyInStringPattern = regexp.MustCompile(`^(?:` + jsonStringChar + `*?-----END ` + pemKeyLabel + `|` + jsonStringChar + `*\\?)`)
+	// Inside a JSON string, a block runs to its footer, or else to where the
+	// string ends: a quote JSON could close it with, or the end of a text cut
+	// off inside it.
+	pemBodyInStringPattern = regexp.MustCompile(`^` + jsonStringChar + `*?-----END ` + pemKeyLabel)
+	pemCutInStringPattern  = regexp.MustCompile(`^` + jsonStringChar + `*\\?`)
+	jsonStringEndPattern   = regexp.MustCompile(`^(?:"\s*(?:[,:\]}]|\z)|\z)`)
 
 	knownSecretPattern = regexp.MustCompile(strings.Join([]string{
 		`sk-ant-[A-Za-z0-9_-]{16,}`,

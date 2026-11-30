@@ -389,6 +389,7 @@ func TestCaptureToolCallKeepsJSONResponseTextValid(t *testing.T) {
 		{"footerless PEM in a plain string", `{"error":"truncated key -----BEGIN PRIVATE KEY-----\nMIIEv","code":500}`, `{"error":"truncated key [redacted]","code":500}`},
 		{"nested sensitive member, footer in a later string", `{"a":{"private_key":"-----BEGIN PRIVATE KEY-----"},"b":"-----END PRIVATE KEY-----"}`, `{"a":{"private_key":"[redacted]"},"b":"-----END PRIVATE KEY-----"}`},
 		{"nested sensitive array, footer in a later string", `{"a":{"token":["hunter2","-----BEGIN PRIVATE KEY-----"]},"b":"-----END PRIVATE KEY-----"}`, `{"a":{"token":"[redacted]"},"b":"-----END PRIVATE KEY-----"}`},
+		{"text after a footer, then a footerless PEM in a later string", `{"a":"-----BEGIN PRIVATE KEY-----body-----END PRIVATE KEY----- tail","b":"-----BEGIN PRIVATE KEY-----cut","c":1}`, `{"a":"[redacted] tail","b":"[redacted]","c":1}`},
 		{"long compact json with a sensitive member and a sk- slug", `{"summary":"` + strings.Repeat("a", 180) + `","password":"hunter2","tool":"task-create-recurring-reminder"}`, `{"summary":"` + strings.Repeat("a", 180) + `","password":"[redacted]","tool":"task-create-recurring-reminder"}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -600,6 +601,21 @@ func TestSanitizeFreeText(t *testing.T) {
 			name:  "pgp block with a quoted armor header",
 			value: "Failed to import key:\n-----BEGIN PGP PRIVATE KEY BLOCK-----\nComment: \"prod signing key\"\n\nlQOYBFtest\n-----END PGP PRIVATE KEY BLOCK-----\nPlease retry with a public key.",
 			want:  "Failed to import key:\n[redacted]\nPlease retry with a public key.",
+		},
+		{
+			name:  "pem blocks a space apart",
+			value: "keys -----BEGIN PRIVATE KEY-----\nbodyOne\n-----END PRIVATE KEY----- -----BEGIN PRIVATE KEY-----\nbodyTwo\n-----END PRIVATE KEY----- done",
+			want:  "keys [redacted] [redacted] done",
+		},
+		{
+			name:  "pem block with a short capitals body",
+			value: "error: -----BEGIN PRIVATE KEY----- REDACTED -----END PRIVATE KEY----- retry in 5 seconds",
+			want:  "error: [redacted] retry in 5 seconds",
+		},
+		{
+			name:  "quote before a pem block that holds a quote",
+			value: `msg " -----BEGIN RSA PRIVATE KEY----- MIIEsecret "moreSecret -----END RSA PRIVATE KEY----- tail`,
+			want:  `msg " [redacted] tail`,
 		},
 		{
 			name:  "pgp private key block",

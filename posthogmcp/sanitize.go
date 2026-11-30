@@ -490,9 +490,9 @@ func redactPEMAndSensitiveJSONMembers(value string) []string {
 }
 
 // pemBlocks finds each PEM block. One that opens inside a JSON string ends with
-// that string, so it never takes the quote and brackets that close it. A JSON
-// string never holds a raw newline, so a block that reaches one first is plain
-// text, where a quote is only a character.
+// that string, so it never takes the quote and brackets that close it. A block
+// that stops anywhere else, such as a raw newline or a quote followed by more
+// text, was in plain text, where a quote is only a character.
 func pemBlocks(value string) []redactionSpan {
 	var spans []redactionSpan
 	inString, escaped := false, false
@@ -518,7 +518,10 @@ func pemBlocks(value string) []redactionSpan {
 		length := 0
 		if inString {
 			length = len(pemBodyInStringPattern.FindString(body))
-			inString = !strings.HasPrefix(body[length:], "\n")
+		}
+		if inString && length == 0 {
+			length = len(pemCutInStringPattern.FindString(body))
+			inString = jsonStringEndPattern.MatchString(body[length:])
 		}
 		if !inString {
 			length = len(pemBodyPattern.FindString(body))
