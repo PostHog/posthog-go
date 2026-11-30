@@ -2051,12 +2051,16 @@ func (c *client) makeRemoteConfigRequest(flagKey string) (string, error) {
 
 // isFeatureFlagsQuotaLimited checks if feature flags are quota limited in the flags response
 func (c *client) isFeatureFlagsQuotaLimited(flagsResponse *FlagsResponse) bool {
-	if flagsResponse.QuotaLimited == nil {
+	return isFeatureFlagsQuotaLimited(flagsResponse, c.Logger)
+}
+
+func isFeatureFlagsQuotaLimited(flagsResponse *FlagsResponse, logger Logger) bool {
+	if flagsResponse == nil {
 		return false
 	}
 	for _, limitedFeature := range flagsResponse.QuotaLimited {
 		if limitedFeature == "feature_flags" {
-			c.Logger.Warnf("[FEATURE FLAGS] PostHog feature flags quota limited. Learn more about billing limits at https://posthog.com/docs/billing/limits-alerts")
+			logger.Warnf("[FEATURE FLAGS] PostHog feature flags quota limited. Learn more about billing limits at https://posthog.com/docs/billing/limits-alerts")
 			return true
 		}
 	}
