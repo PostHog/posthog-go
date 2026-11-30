@@ -126,6 +126,33 @@ func TestEvaluateFlags_OnlyAccessedRetainsFailedRemoteRecordDiagnostics(t *testi
 	requireNoOnlyWarning(t, logger)
 }
 
+func TestEvaluateFlags_FailedRemoteRecordKeepsExperimentAndMinimalShape(t *testing.T) {
+	t.Parallel()
+	server := newMinimalEventsRemoteServer(t, `{"minimalFlagCalledEvents":true,"flags":{
+		"experiment-failed":{"key":"experiment-failed","enabled":false,"failed":true,"metadata":{"id":1,"version":1,"has_experiment":true}},
+		"plain-failed":{"key":"plain-failed","enabled":false,"failed":true,"metadata":{"id":2,"version":1,"has_experiment":false}}}}`)
+	cli, capture, _ := newEvalClient(t, server)
+	snapshot, err := cli.EvaluateFlags(EvaluateFlagsPayload{DistinctId: "user-123"})
+	require.NoError(t, err)
+
+	snapshot.GetFlag("experiment-failed")
+	snapshot.GetFlag("plain-failed")
+	events := flushAndWaitForEvents(t, cli, capture)
+
+	experiment := findEvent(events, "$feature_flag_called", "experiment-failed")
+	require.NotNil(t, experiment)
+	require.Equal(t, true, experiment.Properties["$feature_flag_has_experiment"])
+	require.Equal(t, FeatureFlagErrorEvaluationFailed, experiment.Properties["$feature_flag_error"])
+	require.Contains(t, experiment.Properties, "$feature/experiment-failed")
+
+	plain := findEvent(events, "$feature_flag_called", "plain-failed")
+	require.NotNil(t, plain)
+	require.Equal(t, false, plain.Properties["$feature_flag_has_experiment"])
+	require.Equal(t, FeatureFlagErrorEvaluationFailed, plain.Properties["$feature_flag_error"])
+	require.Nil(t, plain.Properties["$feature_flag_response"])
+	require.NotContains(t, plain.Properties, "$feature/plain-failed")
+}
+
 func requireNoOnlyWarning(t *testing.T, logger *captureLogger) {
 	t.Helper()
 	for _, warning := range logger.snapshot() {
