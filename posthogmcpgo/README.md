@@ -71,16 +71,18 @@ arguments. Middleware given after it sees them removed.
   `com.anthropic/session`, and Cursor's `gen_ai.conversation.id`, each read
   only from the client that defines it, as
   recognized by its `User-Agent` or client name. The id itself is never sent.
-  Otherwise, on streamable HTTP, the
-  `Mcp-Session-Id` becomes `ses_` plus a hash every PostHog MCP SDK computes
-  the same way, so replicas and SDKs in other languages agree, and a PostHog
-  session token another SDK issued gives its session unchanged. mcp-go keeps
-  the `Mcp-Session-Id` a stateless request replays, so a stateless server
-  honors it as well; only a stateless call with none gets its own `ses_<UUIDv7>`. On SSE, the
-  transport's session id is hashed the same way. On a one-client connection
-  (stdio, in-process), the adapter generates `ses_<UUIDv7>` per mcp-go session
-  and starts a new one when a call arrives 30 minutes or more after the last
-  call ended.
+  Otherwise, a `conversation_id` handle the agent echoes, or one the adapter
+  mints for a call that has none (see Conversation anchoring), gives
+  `$mcp_session_source` `conversation`. Then the transport: on streamable
+  HTTP, the `Mcp-Session-Id` becomes `ses_` plus a hash every PostHog MCP SDK
+  computes the same way, so replicas and SDKs in other languages agree, and a
+  PostHog session token another SDK issued gives its session unchanged. mcp-go
+  keeps the `Mcp-Session-Id` a stateless request replays, so a stateless server
+  honors it as well; only a stateless call with neither a handle nor an
+  `Mcp-Session-Id` gets its own `ses_<UUIDv7>`. On SSE, the transport's session
+  id is hashed the same way. On a one-client connection (stdio, in-process),
+  the adapter generates `ses_<UUIDv7>` per mcp-go session and starts a new one
+  when a call arrives 30 minutes or more after the last call ended.
 - The client name and version, from the request's own `_meta` first, then a
   replayed PostHog session token, then the `initialize` handshake of the
   session that made it.
@@ -115,7 +117,10 @@ The tool handler's context carries the call's session and identity as a
 `posthog.RequestContext`. Capture with `posthog.EnqueueWithContext(ctx, client,
 message)` inside a tool, or in work it starts with that context, and the event
 gets the call's `$session_id`, `$mcp_session_source`, and the identity
-`WithIdentity` resolved, even while other clients' calls run.
+`WithIdentity` resolved, even while other clients' calls run. A call that
+minted a handle gives its custom events the handle's session even when the
+result never delivers the handle, as on a handler error or output validation:
+its own `$mcp_tool_call` then falls back to a generated session.
 
 ```go
 posthogmcpgo.Instrument(analytics,
@@ -230,7 +235,8 @@ PostHog MCP SDK derives it. A new handle the result cannot carry, as on a
 handler error, is not recorded, and `$mcp_response` is the result the tool
 returned, without the handle.
 
-A client conversation id outranks a handle. ChatGPT sends one on every call,
+A client conversation id outranks a handle, and an echoed handle outranks a
+transport session. ChatGPT sends one on every call,
 so its `tools/list` has no `conversation_id` argument and its calls are minted
 no handle. Leaving it out of the listing needs the hooks `Instrument` adds, so
 pass `Instrument` after `server.WithHooks`, as for capture. A handle counts only

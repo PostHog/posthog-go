@@ -12,6 +12,7 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
+	posthog "github.com/posthog/posthog-go/v2"
 	"github.com/posthog/posthog-go/v2/posthogmcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -56,6 +57,9 @@ func TestConversationHandles(t *testing.T) {
 	}{
 		{name: "a stateless call is minted a handle", userAgent: "example-client/1.0", wantSession: handle, wantSource: "conversation", wantHandle: true},
 		{name: "an echoed handle sets the session", userAgent: "example-client/1.0", echo: echoedHandle, wantSession: "ses_6df45f0102a182bcd5e8dd5dad6c65a0", wantSource: "conversation"},
+		{name: "an echoed handle in capitals sets the same session", userAgent: "example-client/1.0", echo: strings.ToUpper(echoedHandle), wantSession: "ses_6df45f0102a182bcd5e8dd5dad6c65a0", wantSource: "conversation"},
+		{name: "an echoed handle wins over a transport session", userAgent: "example-client/1.0", echo: echoedHandle, stateful: true, wantSession: "ses_6df45f0102a182bcd5e8dd5dad6c65a0", wantSource: "conversation"},
+		{name: "an invalid echo is replaced by a handle", userAgent: "example-client/1.0", echo: "not-a-uuid", wantSession: handle, wantSource: "conversation", wantHandle: true},
 		{name: "an invalid codex id falls back to a handle", userAgent: "codex-mcp-client/0.50.0", meta: map[string]any{"sessionId": "not-a-uuid"}, wantSession: handle, wantSource: "conversation", wantHandle: true},
 		{name: "chatgpt without its id gets no handle", userAgent: chatGPTUserAgent, wantSession: generated, wantSource: "generated"},
 		{name: "a chatgpt id wins over an echoed handle", userAgent: chatGPTUserAgent, meta: map[string]any{"openai/session": "v1/conv-example-0001"}, echo: echoedHandle, wantSession: chatGPTSession, wantSource: "client_metadata"},
@@ -117,6 +121,54 @@ func TestConversationHandles(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAToolThatDeclaresConversationIDKeepsIt(t *testing.T) {
+	queue := &fakeQueue{}
+	handler := &weatherHandler{}
+	s := newInstrumentedServer(queue, weatherTool(mcp.WithString("conversation_id")), handler)
+	c := connectHTTPAs(t, s, chatGPTUserAgent, "test-client", server.WithStateLess(true))
+
+	listing, err := c.ListTools(t.Context(), mcp.ListToolsRequest{})
+	require.NoError(t, err)
+	require.Len(t, listing.Tools, 1)
+	assert.Contains(t, listing.Tools[0].InputSchema.Properties, "conversation_id", "the tool's own argument stays listed")
+
+	req := mcp.CallToolRequest{}
+	req.Params.Name = "weather"
+	req.Params.Arguments = map[string]any{"city": "Melbourne", "conversation_id": "my-own-value"}
+	result, err := c.CallTool(t.Context(), req)
+	require.NoError(t, err)
+
+	assert.Empty(t, deliveredHandle(result), "no handle is minted for it")
+	require.Len(t, handler.received, 1)
+	assert.Equal(t, "my-own-value", handler.received[0]["conversation_id"])
+	properties := queue.onlyToolCall(t)
+	assert.Contains(t, jsonString(t, properties["$mcp_parameters"]), "my-own-value")
+	assert.NotContains(t, properties, "$mcp_conversation_id")
+}
+
+func TestAFailedCallsExceptionCarriesItsHandleAndResolversSeeNoHandleBlock(t *testing.T) {
+	queue := &fakeQueue{}
+	handler := &weatherHandler{result: mcp.NewToolResultError("city not found")}
+	var resolverBlocks []int
+	s := newInstrumentedServer(queue, weatherTool(), handler,
+		WithProperties(func(_ context.Context, _ mcp.CallToolRequest, result *mcp.CallToolResult, _ error) (posthog.Properties, error) {
+			resolverBlocks = append(resolverBlocks, len(result.Content))
+			return nil, nil
+		}),
+	)
+	c := connectHTTPAs(t, s, "example-client/1.0", "test-client", server.WithStateLess(true))
+	req := mcp.CallToolRequest{}
+	req.Params.Name = "weather"
+	req.Params.Arguments = map[string]any{"city": "Melbourne", "conversation_id": echoedHandle}
+	_, err := c.CallTool(t.Context(), req)
+	require.NoError(t, err)
+
+	exceptions := queue.exceptions()
+	require.Len(t, exceptions, 1)
+	assert.Equal(t, echoedHandle, exceptions[0].Properties["$mcp_conversation_id"])
+	assert.Equal(t, []int{1}, resolverBlocks, "the resolver sees the tool's result without a handle block")
 }
 
 func TestHandleFreeClientsAreNotAdvertisedAConversationID(t *testing.T) {
