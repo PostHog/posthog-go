@@ -15,6 +15,8 @@ import (
 //
 // Calls to IsEnabled and GetFlag fire $feature_flag_called (deduped per
 // (distinct_id, key, device_id)). GetFlagPayload does not fire an event.
+// IsEnabledWithOptions and GetFlagWithOptions make the same reads and let a
+// single read skip the event.
 type FeatureFlagEvaluations struct {
 	host                    featureFlagEvaluationsHost
 	distinctId              string
@@ -37,6 +39,32 @@ type FeatureFlagEvaluations struct {
 
 	mu       sync.Mutex
 	accessed map[string]struct{}
+	// reported holds the keys this snapshot already sent to the client's
+	// $feature_flag_called dedupe. It is separate from accessed so a read
+	// that sends no event does not silence a later read that does.
+	reported map[string]struct{}
+}
+
+// IsEnabledOptions are the per-read options of
+// FeatureFlagEvaluations.IsEnabledWithOptions.
+type IsEnabledOptions struct {
+	// SendFeatureFlagEvents controls whether this read sends
+	// $feature_flag_called. Nil sends it, as IsEnabled does. When false the
+	// read sends nothing and leaves the event dedupe untouched, so a later
+	// read that sends events still reports the flag. The flag still counts as
+	// accessed for OnlyAccessed.
+	SendFeatureFlagEvents *bool
+}
+
+// GetFlagOptions are the per-read options of
+// FeatureFlagEvaluations.GetFlagWithOptions.
+type GetFlagOptions struct {
+	// SendFeatureFlagEvents controls whether this read sends
+	// $feature_flag_called. Nil sends it, as GetFlag does. When false the
+	// read sends nothing and leaves the event dedupe untouched, so a later
+	// read that sends events still reports the flag. The flag still counts as
+	// accessed for OnlyAccessed.
+	SendFeatureFlagEvents *bool
 }
 
 // emptyFeatureFlagEvaluations is safe to share: callers cannot change it, and
@@ -78,11 +106,21 @@ type featureFlagEvaluationsHost struct {
 // $feature_flag_called with full evaluation metadata; subsequent calls with
 // the same response are deduped against the client's per-distinct_id cache.
 func (e *FeatureFlagEvaluations) IsEnabled(key string) bool {
+	return e.IsEnabledWithOptions(key, IsEnabledOptions{})
+}
+
+// IsEnabledWithOptions is IsEnabled with per-read options. Use it to read a
+// flag without sending $feature_flag_called:
+//
+//	flags.IsEnabledWithOptions("new-dashboard", posthog.IsEnabledOptions{
+//		SendFeatureFlagEvents: posthog.Ptr(false),
+//	})
+func (e *FeatureFlagEvaluations) IsEnabledWithOptions(key string, options IsEnabledOptions) bool {
 	if e == nil {
 		return false
 	}
 	flag, ok := e.flags[key]
-	e.recordAccess(key)
+	e.recordAccess(key, options.SendFeatureFlagEvents)
 	if !ok {
 		return false
 	}
@@ -94,11 +132,17 @@ func (e *FeatureFlagEvaluations) IsEnabled(key string) bool {
 // for a given key fires $feature_flag_called with full evaluation metadata;
 // subsequent calls with the same response are deduped.
 func (e *FeatureFlagEvaluations) GetFlag(key string) interface{} {
+	return e.GetFlagWithOptions(key, GetFlagOptions{})
+}
+
+// GetFlagWithOptions is GetFlag with per-read options. Use it to read a flag
+// value without sending $feature_flag_called.
+func (e *FeatureFlagEvaluations) GetFlagWithOptions(key string, options GetFlagOptions) interface{} {
 	if e == nil {
 		return nil
 	}
 	flag, ok := e.flags[key]
-	e.recordAccess(key)
+	e.recordAccess(key, options.SendFeatureFlagEvents)
 	if !ok {
 		return nil
 	}
@@ -157,7 +201,8 @@ func (e *FeatureFlagEvaluations) UnresolvedFlags() map[string]UnresolvedFlagReas
 }
 
 // OnlyAccessed returns a filtered copy of this snapshot containing only the
-// flags that were accessed via IsEnabled or GetFlag before this call.
+// flags that were accessed via IsEnabled or GetFlag before this call,
+// including reads that sent no $feature_flag_called event.
 //
 // The method honors its name: if nothing has been accessed yet, the returned
 // snapshot is empty. Pre-access the flags you want to attach before calling.
@@ -232,24 +277,34 @@ func (e *FeatureFlagEvaluations) eventProperties() Properties {
 	return props
 }
 
-// recordAccess marks key as accessed, builds the $feature_flag_called event
-// properties, and forwards them to the client's dedup helper. Access from a
-// snapshot bound to an empty distinct_id is silently dropped — those events
-// would be useless and would pollute analytics with empty distinct_ids.
-func (e *FeatureFlagEvaluations) recordAccess(key string) {
+// recordAccess marks key as accessed and, unless sendFeatureFlagEvents is
+// false, builds the $feature_flag_called event properties and forwards them to
+// the client's dedup helper. Access from a snapshot bound to an empty
+// distinct_id is silently dropped — those events would be useless and would
+// pollute analytics with empty distinct_ids.
+func (e *FeatureFlagEvaluations) recordAccess(key string, sendFeatureFlagEvents *bool) {
 	if e.distinctId == "" {
 		return
 	}
+	send := sendFeatureFlagEvents == nil || *sendFeatureFlagEvents
 
 	e.mu.Lock()
 	if e.accessed == nil {
 		e.accessed = make(map[string]struct{})
 	}
-	_, alreadyAccessed := e.accessed[key]
 	e.accessed[key] = struct{}{}
+	_, alreadyReported := e.reported[key]
+	if send && !alreadyReported {
+		if e.reported == nil {
+			e.reported = make(map[string]struct{})
+		}
+		e.reported[key] = struct{}{}
+	}
 	e.mu.Unlock()
 
-	if e.host.captureFlagCalledIfNeeded == nil {
+	// Dedup is owned by the client cache; alreadyReported is a per-snapshot
+	// hint that skips the client call for a key this snapshot already sent.
+	if !send || alreadyReported || e.host.captureFlagCalledIfNeeded == nil {
 		return
 	}
 
@@ -329,24 +384,22 @@ func (e *FeatureFlagEvaluations) recordAccess(key string) {
 		properties.Set("$feature_flag_error", strings.Join(errs, ","))
 	}
 
-	// Dedup is owned by the client cache; alreadyAccessed is a per-snapshot
-	// hint that lets us skip the client call when we know we have already
-	// fired for this key from this snapshot.
-	if alreadyAccessed {
-		return
-	}
 	minimal := found && shouldMinimizeFlagCalledEvent(flag.MinimalFlagCalledEvents, flag.HasExperiment)
 	e.host.captureFlagCalledIfNeeded(e.distinctId, key, response, e.deviceId, properties, e.groups, minimal)
 }
 
-// cloneWith builds a child snapshot with the given flag set. The accessed set
-// is copied so further access on the child does not leak back into the
-// parent's accessed set. The child carries no unresolved flags.
+// cloneWith builds a child snapshot with the given flag set. The accessed and
+// reported sets are copied so further access on the child does not leak back
+// into the parent. The child carries no unresolved flags.
 func (e *FeatureFlagEvaluations) cloneWith(flags map[string]evaluatedFlagRecord) *FeatureFlagEvaluations {
 	e.mu.Lock()
 	accessedCopy := make(map[string]struct{}, len(e.accessed))
 	for k := range e.accessed {
 		accessedCopy[k] = struct{}{}
+	}
+	reportedCopy := make(map[string]struct{}, len(e.reported))
+	for k := range e.reported {
+		reportedCopy[k] = struct{}{}
 	}
 	e.mu.Unlock()
 
@@ -362,5 +415,6 @@ func (e *FeatureFlagEvaluations) cloneWith(flags map[string]evaluatedFlagRecord)
 		errorsWhileComputing:    e.errorsWhileComputing,
 		quotaLimited:            e.quotaLimited,
 		accessed:                accessedCopy,
+		reported:                reportedCopy,
 	}
 }
