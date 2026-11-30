@@ -20,7 +20,8 @@ const (
 	// A JSON string never holds a raw newline, so one cut off by a tool's or
 	// the spec's pre-scan cut ends at the line or the text instead of
 	// swallowing prose up to the next quote.
-	jsonStringValue = `"(?:[^"\\\n]|\\.)*(?:"|\\?(?m:$))`
+	jsonStringChar  = `(?:[^"\\\n]|\\.)`
+	jsonStringValue = `"` + jsonStringChar + `*(?:"|\\?(?m:$))`
 	jsonScalarValue = jsonStringValue + `|-?\d[\d.eE+-]*|true|false`
 	// What a cut can leave of a bare array item: a sign, or the start of a literal.
 	jsonCutArrayItem = `(?:t(?:ru?)?|f(?:a(?:ls?)?)?|n(?:ul?)?|-)`
@@ -35,7 +36,7 @@ var (
 	// a sensitive key is a member inside a string instead of a map key. The key
 	// is decoded before matching, so `"pass\u0077ord"` counts. Values that nest
 	// objects, and JSON inside a JSON string, are out of scope.
-	jsonMemberPattern = regexp.MustCompile(`("((?:[^"\\\n]|\\.)*)"\s*:\s*)(?:` + jsonScalarValue + `|\[(?:\s*(?:` + jsonScalarValue + `|null)\s*,?)*\s*(?:\]|` + jsonCutArrayItem + `?\n?$))`)
+	jsonMemberPattern = regexp.MustCompile(`("(` + jsonStringChar + `*)"\s*:\s*)(?:` + jsonScalarValue + `|\[(?:\s*(?:` + jsonScalarValue + `|null)\s*,?)*\s*(?:\]|` + jsonCutArrayItem + `?\n?$))`)
 	base64DataPrefix  = regexp.MustCompile(`(?i)^data:[^,\s]*;base64,`)
 	// A data URL header that runs past the whole sample: its encoding is
 	// unknown, so it is treated as binary rather than read from unbounded text.
@@ -425,36 +426,12 @@ func isBinaryBlob(value string) bool {
 // the text these detectors match: it percent-encodes the `/` in front of a
 // `?ref=/phx_...` token, and can grow a word past the known-format scan window.
 //
-// Each pass can splice "[redacted]" over text that held spaces, such as a PEM
-// block, so the word-level check also judges the text between markers on its
-// own, after judging each word whole.
+// A PEM block holds spaces, so the words on either side of it are judged
+// apart, as they were before the block became one marker.
 func redactCredentials(value string) string {
-	value = redactPEMAndSensitiveJSONMembers(value)
-	return redactBetweenMarkers(redactSecretTokens(postHogTokenPattern.ReplaceAllString(value, redactedValue)))
-}
-
-// redactBetweenMarkers judges the pieces of each word on either side of a
-// marker, line by line. A line that carries a URL keeps its pieces together:
-// cutting it would strip the scheme from the query that follows a marker, and
-// the URL pass could no longer find the `password=` field there. A URL never
-// spans whitespace, so text beside it is still judged piece by piece.
-func redactBetweenMarkers(value string) string {
-	words := strings.Split(value, " ")
-	for i, word := range words {
-		if strings.Contains(word, redactedValue) {
-			words[i] = nonWhitespaceRun.ReplaceAllStringFunc(word, redactPiecesOutsideURL)
-		}
-	}
-	return strings.Join(words, " ")
-}
-
-func redactPiecesOutsideURL(run string) string {
-	if urlPattern.MatchString(run) {
-		return run
-	}
-	pieces := strings.Split(run, redactedValue)
+	pieces := redactPEMAndSensitiveJSONMembers(value)
 	for i, piece := range pieces {
-		pieces[i] = redactSecretTokens(piece)
+		pieces[i] = redactSecretTokens(postHogTokenPattern.ReplaceAllString(piece, redactedValue))
 	}
 	return strings.Join(pieces, redactedValue)
 }
@@ -468,14 +445,12 @@ type redactionSpan struct {
 }
 
 // redactPEMAndSensitiveJSONMembers finds PEM blocks and sensitive JSON members
-// on the original text and redacts their union. Run one after the other, a PEM
-// match that spans separate JSON strings would consume the `]` that a
-// sensitive array needs to match, and the array's items would stay.
-func redactPEMAndSensitiveJSONMembers(value string) string {
-	var spans []redactionSpan
-	for _, match := range pemPrivateKeyPattern.FindAllStringIndex(value, -1) {
-		spans = append(spans, redactionSpan{start: match[0], end: match[1]})
-	}
+// on the original text and redacts their union. It returns the text between
+// the PEM blocks, for the caller to join with the marker. A member ends at a
+// raw newline, so redacting members first would leave the rest of a block
+// written on lines of its own under a sensitive key.
+func redactPEMAndSensitiveJSONMembers(value string) []string {
+	spans := pemBlocks(value)
 	for _, match := range jsonMemberPattern.FindAllStringSubmatchIndex(value, -1) {
 		prefixEnd, keyStart, keyEnd := match[3], match[4], match[5]
 		if sensitiveKeyPattern.MatchString(decodeJSONKey(value[keyStart:keyEnd])) {
@@ -483,112 +458,74 @@ func redactPEMAndSensitiveJSONMembers(value string) string {
 		}
 	}
 	if len(spans) == 0 {
-		return value
+		return []string{value}
 	}
 	slices.SortFunc(spans, func(a, b redactionSpan) int { return a.start - b.start })
 
-	var result strings.Builder
+	var pieces []string
+	var piece strings.Builder
 	last := 0
 	for i := 0; i < len(spans); {
 		merged := spans[i]
 		opensQuote := merged.quoted
-		crossing := crossedStrings{pos: merged.start, inString: true}
-		for i++; ; {
-			for ; i < len(spans) && spans[i].start < merged.end; i++ {
-				if spans[i].end > merged.end {
-					merged.end, merged.quoted = spans[i].end, spans[i].quoted
-				}
-			}
-			if opensQuote {
-				break
-			}
-			repairedEnd := merged.end
-			merged = crossing.repair(value, merged)
-			if merged.end == repairedEnd {
-				break
+		for i++; i < len(spans) && spans[i].start < merged.end; i++ {
+			if spans[i].end > merged.end {
+				merged.end, merged.quoted = spans[i].end, spans[i].quoted
 			}
 		}
-		result.WriteString(value[last:merged.start])
-		result.WriteString(redactedSpan(opensQuote, merged.quoted))
-		result.Write(crossing.closers)
+		piece.WriteString(value[last:merged.start])
+		if opensQuote {
+			piece.WriteString(`"` + redactedValue)
+			if merged.quoted {
+				piece.WriteByte('"')
+			}
+		} else {
+			pieces = append(pieces, piece.String())
+			piece.Reset()
+		}
 		last = merged.end
 	}
-	result.WriteString(value[last:])
-	return result.String()
+	piece.WriteString(value[last:])
+	return append(pieces, piece.String())
 }
 
-// crossedStrings repairs a span that starts inside a JSON string, as a PEM
-// block does, and runs past that string's end. The span swallows the
-// brackets that closed the containers around it, so they come back after the
-// marker. A span that ends inside a string takes that string's closing quote
-// too, so the brackets land after it.
-//
-// It scans each byte of the span once, resuming at pos as the span grows, so a
-// chain of PEM blocks costs work in proportion to its length.
-type crossedStrings struct {
-	pos                        int
-	open                       int
-	inString, escaped, crossed bool
-	closers                    []byte
-}
-
-func (s *crossedStrings) repair(value string, span redactionSpan) redactionSpan {
-	for _, c := range []byte(value[s.pos:span.end]) {
-		s.scan(c)
-	}
-	s.pos = span.end
-	if s.crossed && s.inString {
-		span.end += closingQuoteEnd(value[span.end:])
-		span.quoted = true
-	}
-	return span
-}
-
-func (s *crossedStrings) scan(c byte) {
-	switch {
-	case s.escaped:
-		s.escaped = false
-	case s.inString && c == '\\':
-		s.escaped = true
-	case c == '"':
-		s.inString = !s.inString
-		s.crossed = true
-	case s.inString:
-	case c == '[' || c == '{':
-		s.open++
-	case c != ']' && c != '}':
-	case s.open > 0:
-		s.open--
-	default:
-		s.closers = append(s.closers, c)
-	}
-}
-
-// closingQuoteEnd is the length of text through its first unescaped quote, or
-// all of it when the string is cut off.
-func closingQuoteEnd(text string) int {
-	for i := 0; i < len(text); i++ {
-		switch text[i] {
-		case '\\':
-			i++
-		case '"':
-			return i + 1
+// pemBlocks finds each PEM block. One that opens inside a JSON string ends with
+// that string, so it never takes the quote and brackets that close it. A JSON
+// string never holds a raw newline, so a block that reaches one first is plain
+// text, where a quote is only a character.
+func pemBlocks(value string) []redactionSpan {
+	var spans []redactionSpan
+	inString, escaped := false, false
+	for pos := 0; ; {
+		header := pemHeaderPattern.FindStringIndex(value[pos:])
+		if header == nil {
+			return spans
 		}
+		start, bodyStart := pos+header[0], pos+header[1]
+		for i := pos; i < start; i++ {
+			switch c := value[i]; {
+			case c == '\n':
+				inString, escaped = false, false
+			case escaped:
+				escaped = false
+			case inString && c == '\\':
+				escaped = true
+			case c == '"':
+				inString = !inString
+			}
+		}
+		body := value[bodyStart:]
+		length := 0
+		if inString {
+			length = len(pemBodyInStringPattern.FindString(body))
+			inString = !strings.HasPrefix(body[length:], "\n")
+		}
+		if !inString {
+			length = len(pemBodyPattern.FindString(body))
+		}
+		pos, escaped = bodyStart+length, false
+		spans = append(spans, redactionSpan{start: start, end: pos})
 	}
-	return len(text)
-}
-
-// redactedSpan quotes the marker on each side where the span, not the
-// surrounding text, supplies that quote.
-func redactedSpan(opensQuote, closesQuote bool) string {
-	result := redactedValue
-	if opensQuote {
-		result = `"` + result
-	}
-	if closesQuote {
-		result += `"`
-	}
-	return result
 }
 
 func decodeJSONKey(key string) string {

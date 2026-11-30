@@ -37,7 +37,6 @@ var (
 	urlAuthorityPrefix = regexp.MustCompile(`^` + urlSchemePattern + `://`)
 	urlAuthority       = regexp.MustCompile(urlSchemePattern + `://`)
 	urlAuthorityEnd    = regexp.MustCompile(`[/?#` + pythonWhitespace + `<>"]`)
-	nonWhitespaceRun   = regexp.MustCompile(`[^` + pythonWhitespace + `]+`)
 
 	// A query key is sensitive when any delimited segment names a credential
 	// (`private_token`, `X-Amz-Security-Token`). The `\n?$` ends mirror

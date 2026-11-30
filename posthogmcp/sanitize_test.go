@@ -356,11 +356,52 @@ func TestSanitizeStringKeepsUrlContextAroundARedactedToken(t *testing.T) {
 	}
 }
 
-func TestSanitizeStringJudgesPiecesOutsideTheUrl(t *testing.T) {
-	apiKey := "sk-proj-" + strings.Repeat("A", 20)
-	value := apiKey + "\n-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\nhttps://example.test/" + strings.Repeat("p", 250)
-	assert.NotContains(t, sanitizeString(value), apiKey)
-	assert.NotContains(t, sanitizeFreeText(value), apiKey)
+// A PEM block holds spaces, so the words on either side of it were never one
+// word, and redacting the block must not glue them into one.
+func TestSanitizeStringJudgesTheWordsBesideAPEMBlock(t *testing.T) {
+	apiKey := "sk-proj-" + strings.Repeat("Ab1", 12)
+	pem := "-----BEGIN PRIVATE KEY-----\\nbody\\n-----END PRIVATE KEY-----"
+	tail := "\n-----BEGIN PRIVATE KEY-----\nbody\n-----END PRIVATE KEY-----\n" + strings.Repeat("x", 250)
+	for _, test := range []struct {
+		name, value string
+	}{
+		{"url after the block", apiKey + "\n-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\nhttps://example.test/" + strings.Repeat("p", 250)},
+		{"colon-prefixed key", "api:" + apiKey + tail},
+		{"header-prefixed key", "x-api-key:" + apiKey + tail},
+		{"url with a plain query value", "https://example.test/?q=" + apiKey + tail},
+		{"compact json with a timestamp", `{"k":"` + apiKey + `","pem":"` + pem + `","ts":"2026-11-30T12:00:00Z","pad":"` + strings.Repeat("x", 200) + `"}`},
+		{"compact json with a url", `{"k":"` + apiKey + `","pem":"` + pem + `","url":"https://example.test/` + strings.Repeat("p", 200) + `"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			assert.NotContains(t, sanitizeString(test.value), apiKey)
+			assert.NotContains(t, sanitizeFreeText(test.value), apiKey)
+		})
+	}
+}
+
+// A response's text blocks are sanitized twice, and both passes must leave
+// JSON text valid.
+func TestCaptureToolCallKeepsJSONResponseTextValid(t *testing.T) {
+	for _, test := range []struct {
+		name, text, want string
+	}{
+		{"footerless PEM under a sensitive key", `{"private_key":"-----BEGIN PRIVATE KEY-----\nMIIEv","user":"alice"}`, `{"private_key":"[redacted]","user":"alice"}`},
+		{"footerless PEM in a plain string", `{"error":"truncated key -----BEGIN PRIVATE KEY-----\nMIIEv","code":500}`, `{"error":"truncated key [redacted]","code":500}`},
+		{"nested sensitive member, footer in a later string", `{"a":{"private_key":"-----BEGIN PRIVATE KEY-----"},"b":"-----END PRIVATE KEY-----"}`, `{"a":{"private_key":"[redacted]"},"b":"-----END PRIVATE KEY-----"}`},
+		{"nested sensitive array, footer in a later string", `{"a":{"token":["hunter2","-----BEGIN PRIVATE KEY-----"]},"b":"-----END PRIVATE KEY-----"}`, `{"a":{"token":"[redacted]"},"b":"-----END PRIVATE KEY-----"}`},
+		{"long compact json with a sensitive member and a sk- slug", `{"summary":"` + strings.Repeat("a", 180) + `","password":"hunter2","tool":"task-create-recurring-reminder"}`, `{"summary":"` + strings.Repeat("a", 180) + `","password":"[redacted]","tool":"task-create-recurring-reminder"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := &fakeEnqueueClient{}
+			require.NoError(t, New(client).CaptureToolCall(context.Background(), ToolCall{
+				ToolName:   "get_key",
+				DistinctID: "user_1",
+				Response:   map[string]any{"content": []any{map[string]any{"type": "text", "text": test.text}}},
+			}))
+			response := requireCapture(t, client.messages[0]).Properties[propertyResponse].(map[string]any)
+			assert.Equal(t, test.want, response["content"].([]any)[0].(map[string]any)["text"])
+		})
+	}
 }
 
 func TestIsBinaryBlobJudgesTheFirstAndLastSamples(t *testing.T) {
@@ -461,12 +502,12 @@ func TestSanitizeStringRedactsSensitiveJSONMembers(t *testing.T) {
 		{"escaped key", `{"pass\u0077ord":"hunter2"}`, `{"pass\u0077ord":"[redacted]"}`},
 		{"key only contains a sensitive word", `{"password_hint":"pet"}`, `{"password_hint":"pet"}`},
 		{"null", `{"token":null}`, `{"token":null}`},
-		{"array whose items hold a PEM header", `{"token":["hunter2","-----BEGIN PRIVATE KEY-----"],"note":"-----END PRIVATE KEY-----"}`, `{"token":"[redacted]"}`},
-		{"PEM opens in an earlier string than the member", `{"note":"-----BEGIN PRIVATE KEY-----","token":"x-----END PRIVATE KEY-----"}`, `{"note":"[redacted]"}`},
-		{"PEM header in an array, footer in a later member", `{"note":["-----BEGIN PRIVATE KEY-----"],"token":"x-----END PRIVATE KEY-----"}`, `{"note":["[redacted]"]}`},
-		{"PEM header in an array, footer in a later plain string", `{"note":["-----BEGIN PRIVATE KEY-----"],"other":"-----END PRIVATE KEY-----"}`, `{"note":["[redacted]"]}`},
-		{"another PEM inside the string that closes the first", `{"note":["-----BEGIN PRIVATE KEY-----"],"other":"-----END PRIVATE KEY-----x-----BEGIN PRIVATE KEY-----body-----END PRIVATE KEY-----"}`, `{"note":["[redacted]"]}`},
-		{"PEM header in a nested object, footer outside it", `{"a":{"note":"-----BEGIN PRIVATE KEY-----"},"b":"-----END PRIVATE KEY-----"}`, `{"a":{"note":"[redacted]"}}`},
+		{"array whose items hold a PEM header", `{"token":["hunter2","-----BEGIN PRIVATE KEY-----"],"note":"-----END PRIVATE KEY-----"}`, `{"token":"[redacted]","note":"-----END PRIVATE KEY-----"}`},
+		{"PEM opens in an earlier string than the member", `{"note":"-----BEGIN PRIVATE KEY-----","token":"x-----END PRIVATE KEY-----"}`, `{"note":"[redacted]","token":"[redacted]"}`},
+		{"PEM header in an array, footer in a later member", `{"note":["-----BEGIN PRIVATE KEY-----"],"token":"x-----END PRIVATE KEY-----"}`, `{"note":["[redacted]"],"token":"[redacted]"}`},
+		{"PEM header in an array, footer in a later plain string", `{"note":["-----BEGIN PRIVATE KEY-----"],"other":"-----END PRIVATE KEY-----"}`, `{"note":["[redacted]"],"other":"-----END PRIVATE KEY-----"}`},
+		{"another PEM inside the string that closes the first", `{"note":["-----BEGIN PRIVATE KEY-----"],"other":"-----END PRIVATE KEY-----x-----BEGIN PRIVATE KEY-----body-----END PRIVATE KEY-----"}`, `{"note":["[redacted]"],"other":"-----END PRIVATE KEY-----x[redacted]"}`},
+		{"PEM header in a nested object, footer outside it", `{"a":{"note":"-----BEGIN PRIVATE KEY-----"},"b":"-----END PRIVATE KEY-----"}`, `{"a":{"note":"[redacted]"},"b":"-----END PRIVATE KEY-----"}`},
 		{"out of scope: nested object", `{"secret":{"v":"x"}}`, `{"secret":{"v":"x"}}`},
 		{"out of scope: JSON inside a JSON string", `{"body":"{\"password\":\"x\"}"}`, `{"body":"{\"password\":\"x\"}"}`},
 	} {
@@ -533,7 +574,7 @@ func TestSanitizeFreeText(t *testing.T) {
 		{
 			name:  "vendor key glued to a pem block",
 			value: "sk-proj-" + strings.Repeat("Ab1", 12) + "\n-----BEGIN PRIVATE KEY-----\nbody\n-----END PRIVATE KEY-----\n" + strings.Repeat("x", 250),
-			want:  "[redacted]\n[redacted]\n" + strings.Repeat("x", 250),
+			want:  "[redacted][redacted]\n" + strings.Repeat("x", 250),
 		},
 		{
 			name:  "secret word split by a redaction marker",
@@ -549,6 +590,16 @@ func TestSanitizeFreeText(t *testing.T) {
 			name:  "pem block on its own lines under a credential key",
 			value: "\"private_key\": \"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkq\n-----END PRIVATE KEY-----\"",
 			want:  `"private_key": "[redacted]"`,
+		},
+		{
+			name:  "pem block holding quotes in plain text",
+			value: `Error loading key: -----BEGIN PRIVATE KEY----- "bad ]" -----END PRIVATE KEY----- retry with rotated cert`,
+			want:  "Error loading key: [redacted] retry with rotated cert",
+		},
+		{
+			name:  "pgp block with a quoted armor header",
+			value: "Failed to import key:\n-----BEGIN PGP PRIVATE KEY BLOCK-----\nComment: \"prod signing key\"\n\nlQOYBFtest\n-----END PGP PRIVATE KEY BLOCK-----\nPlease retry with a public key.",
+			want:  "Failed to import key:\n[redacted]\nPlease retry with a public key.",
 		},
 		{
 			name:  "pgp private key block",
