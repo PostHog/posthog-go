@@ -41,7 +41,8 @@ var (
 
 // Emails sends transactional email, such as a password reset or a receipt, to
 // one recipient per call, and reads the status of an email it sent. Every v2
-// release takes every field. On v1, Emails needs 1.40.0 or later,
+// release takes every field except CodeEmail.Headers and CodeEmail.Tags,
+// which need 2.9.0 or later and are not on v1. On v1, Emails needs 1.40.0 or later,
 // CodeEmail.Sensitive and CodeEmail.Tracking need 1.43.0, and CodeEmail.Cc,
 // CodeEmail.Bcc and CodeEmail.Attachments need 1.44.0. Every v1 release and
 // v2 releases before 2.1.1 call /api/projects/@current/messaging/, which is
@@ -172,17 +173,19 @@ type CodeEmail struct {
 	CaptureEngagement *bool
 	// Headers are header names and values that PostHog puts on the email
 	// itself, not on the HTTP request, such as
-	// {"X-Entity-Ref-ID": "order-1234"}. At most 8. PostHog takes
-	// In-Reply-To, References, List-Unsubscribe, List-Unsubscribe-Post,
-	// List-Id and any X- header, except X-PostHog- and X-SES- headers. A
-	// value is at most 870 ASCII characters, with no line breaks. Only an X-
-	// header takes non-ASCII text, at most 200 UTF-8 bytes. A header that
-	// PostHog sets itself, such as List-Unsubscribe on marketing email, keeps
-	// PostHog's value. PostHog refuses other headers with the code
-	// invalid_header. The client sends Headers as given and leaves out an
-	// empty map. TemplateEmail takes no headers, and the test sender refuses
-	// them with sandbox_fields_unsupported. A PostHog that doesn't take
-	// headers yet refuses them with field_not_accepted. Needs 2.9.0.
+	// {"X-Entity-Ref-ID": "order-1234"}. At most 8, each name once, ignoring
+	// case. A name is at most 77 letters, digits and hyphens: In-Reply-To,
+	// References, List-Unsubscribe, List-Unsubscribe-Post, List-Id, or an X-
+	// header other than X-PostHog- and X-SES- headers. A value is 1 to 870
+	// ASCII characters with no control characters, such as line breaks or
+	// tabs. Only an X- header takes non-ASCII text, at most 200 UTF-8 bytes.
+	// A header that PostHog sets itself, such as List-Unsubscribe on
+	// marketing email, keeps PostHog's value. PostHog refuses other headers
+	// with the code invalid_header. The client sends Headers as given and
+	// leaves out an empty map. TemplateEmail takes no headers, and the test
+	// sender refuses them with sandbox_fields_unsupported. Until PostHog
+	// turns headers on for the project, it refuses them with
+	// field_not_accepted. Added in posthog-go 2.9.0.
 	Headers map[string]string
 	// Tags label the email's events, such as {"plan": "pro"}. At most 10. A
 	// name is 1 to 64 letters, digits, underscores (_) and hyphens (-), and
@@ -193,8 +196,9 @@ type CodeEmail struct {
 	// properties.$email_tags.plan. PostHog refuses other tags with the code
 	// invalid_tag. The client sends Tags as given and leaves out an empty
 	// map. TemplateEmail takes no tags, and the test sender refuses them with
-	// sandbox_fields_unsupported. A PostHog that doesn't take tags yet
-	// refuses them with field_not_accepted. Needs 2.9.0.
+	// sandbox_fields_unsupported. Until PostHog turns tags on for the
+	// project, it refuses them with field_not_accepted. Added in posthog-go
+	// 2.9.0.
 	Tags map[string]string
 	// DistinctID is the recipient's distinct ID in your product. The email's
 	// events go to this person. Without it, they go to a person whose distinct
