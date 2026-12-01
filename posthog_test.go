@@ -3273,7 +3273,7 @@ func TestFeatureFlagQuotaLimits(t *testing.T) {
 				w.Write([]byte(`{
 					"featureFlags": {"test-flag": true},
 					"featureFlagPayloads": {"test-flag": "test-payload"},
-					"quota_limited": ["feature_flags"]
+					"quotaLimited": ["feature_flags"]
 				}`))
 			}
 		}))
