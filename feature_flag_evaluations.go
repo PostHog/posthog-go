@@ -179,7 +179,7 @@ func (e *FeatureFlagEvaluations) OnlyAccessed() *FeatureFlagEvaluations {
 	for k := range e.accessed {
 		if flag, ok := e.flags[k]; ok {
 			filtered[k] = flag
-		} else if flag, ok := e.failedFlags[k]; ok {
+		} else if flag, ok := e.filterableFailedFlag(k); ok {
 			filteredFailed[k] = flag
 		}
 	}
@@ -201,7 +201,7 @@ func (e *FeatureFlagEvaluations) Only(keys []string) *FeatureFlagEvaluations {
 	for _, k := range keys {
 		if flag, ok := e.flags[k]; ok {
 			filtered[k] = flag
-		} else if flag, ok := e.failedFlags[k]; ok {
+		} else if flag, ok := e.filterableFailedFlag(k); ok {
 			filteredFailed[k] = flag
 		} else {
 			missing = append(missing, k)
@@ -211,6 +211,16 @@ func (e *FeatureFlagEvaluations) Only(keys []string) *FeatureFlagEvaluations {
 		e.host.logger.Warnf("FeatureFlagEvaluations.Only() was called with flag keys that are not in the evaluation set and will be dropped: %s", strings.Join(missing, ", "))
 	}
 	return e.cloneWith(filtered, filteredFailed)
+}
+
+// filterableFailedFlag returns the failed record a filter may keep. A key that
+// is also unresolved is absent to the filters, like any other unresolved key.
+func (e *FeatureFlagEvaluations) filterableFailedFlag(key string) (evaluatedFlagRecord, bool) {
+	if _, unresolved := e.unresolved[key]; unresolved {
+		return evaluatedFlagRecord{}, false
+	}
+	flag, ok := e.failedFlags[key]
+	return flag, ok
 }
 
 // eventProperties returns the $feature/<key> and $active_feature_flags

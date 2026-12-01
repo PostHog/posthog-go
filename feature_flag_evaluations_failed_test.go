@@ -1,6 +1,7 @@
 package posthog
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -124,6 +125,27 @@ func TestEvaluateFlags_OnlyAccessedRetainsFailedRemoteRecordDiagnostics(t *testi
 	require.NotContains(t, filtered.eventProperties(), "$feature/remote-only")
 	filtered.Only([]string{"remote-only"})
 	requireNoOnlyWarning(t, logger)
+}
+
+func TestEvaluateFlags_FiltersTreatUnresolvedFailedKeyAsAbsent(t *testing.T) {
+	t.Parallel()
+	cli, capture, snapshot := evaluateFlagsWithFailedRecords(t)
+	logger := cli.(*client).Logger.(*captureLogger)
+
+	filtered := snapshot.Only([]string{"checkout", "remote-only"})
+
+	require.Contains(t, strings.Join(logger.snapshot(), "\n"), "will be dropped: %s|\"checkout\"")
+	require.NotContains(t, filtered.failedFlags, "checkout")
+	require.Contains(t, filtered.failedFlags, "remote-only")
+
+	snapshot.GetFlag("checkout")
+	require.NotContains(t, snapshot.OnlyAccessed().failedFlags, "checkout")
+	require.Contains(t, snapshot.UnresolvedFlags(), "checkout")
+
+	events := flushAndWaitForEvents(t, cli, capture)
+	event := findEvent(events, "$feature_flag_called", "checkout")
+	require.NotNil(t, event)
+	require.Contains(t, event.Properties["$feature_flag_error"], FeatureFlagErrorLocalEvaluationInconclusive)
 }
 
 func TestEvaluateFlags_FailedRemoteRecordKeepsExperimentAndMinimalShape(t *testing.T) {
