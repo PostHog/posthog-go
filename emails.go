@@ -40,7 +40,10 @@ var (
 )
 
 // Emails sends transactional email, such as a password reset or a receipt, to
-// one recipient per call, and reads the status of an email it sent.
+// one recipient per call, and reads the status of an email it sent. Every v2
+// release takes every field. On v1, Emails needs 1.40.0 or later,
+// CodeEmail.Sensitive and CodeEmail.Tracking need 1.43.0, and CodeEmail.Cc,
+// CodeEmail.Bcc and CodeEmail.Attachments need 1.44.0.
 //
 // It needs Config.SecretKey, a project secret API key (phs_...) with the
 // transactional_email:write scope, the "Send transactional email" preset in
@@ -48,19 +51,29 @@ var (
 // statuses but not send. Keys made with hog_flow:write still work. Requests go
 // to Config.AppHost, or to the PostHog Cloud app host of Config.Endpoint.
 //
-// Every error is an *EmailError. Network errors, rate limits, an idempotency
-// key in flight and an unavailable service are retried up to
-// Config.EmailRequestMaxRetries times, with the same idempotency key.
+// Every error is an *EmailError. The client retries a network error or
+// timeout, a 409 with the code idempotency_key_in_flight, a 429 other than
+// a quota error, a 503, and an attachment upload that file storage throttled
+// or could not serve. It retries up to Config.EmailRequestMaxRetries times, 2
+// by default. Before retry n, counting from 0, it waits about 2^n seconds
+// with 20% jitter, at most 30 seconds, or the Retry-After that PostHog sent
+// when that is longer. A Retry-After over 30 seconds returns the error at
+// once. Every attempt of a send carries the same idempotency key, so a retry
+// never queues a second email.
 type Emails interface {
 	// Send queues one email, from a TemplateEmail made in PostHog or from a
 	// CodeEmail your code rendered. A result means PostHog queued the email,
-	// not that it was delivered.
+	// not that it was delivered. An argument the client checks, such as a
+	// TemplateID that isn't a UUID, fails before any request. A network_error
+	// or a 503 doesn't mean that PostHog didn't queue the email: retry with
+	// the same IdempotencyKey.
 	Send(ctx context.Context, email Email) (*SendEmailResult, error)
 
 	// Get reads the status of an email that Send queued, for 30 days after the
 	// send. The error code is "not_found" when no email of the project has the
 	// ID, when the email is older than 30 days, or for a few seconds after the
-	// send.
+	// send. The client doesn't retry not_found, so right after a send, try
+	// again after a short wait before you treat the email as missing.
 	Get(ctx context.Context, messageID string) (*EmailStatus, error)
 }
 
@@ -87,10 +100,12 @@ type TemplateEmail struct {
 	// that PostHog already accepted queues nothing and returns the first send's
 	// result. Without it, the client makes a UUID that covers its own retries.
 	// Pass a key derived from what the email is for, such as
-	// "welcome:user_123", to cover retries outside this call too.
+	// "welcome:user_123", to cover retries outside this call too. PostHog
+	// keeps a key for 7 days after it queues the email, so finish every retry
+	// within 7 days, or a later one can send the email twice.
 	IdempotencyKey string
-	// MaxRetries overrides Config.EmailRequestMaxRetries for this send.
-	// Ptr(0) turns retries off.
+	// MaxRetries overrides Config.EmailRequestMaxRetries for this send, 0 to
+	// 9. Ptr(0) turns retries off.
 	MaxRetries *int
 }
 
@@ -158,8 +173,8 @@ type CodeEmail struct {
 	// IdempotencyKey is 1 to 255 visible ASCII characters. See
 	// TemplateEmail.IdempotencyKey.
 	IdempotencyKey string
-	// MaxRetries overrides Config.EmailRequestMaxRetries for this send.
-	// Ptr(0) turns retries off.
+	// MaxRetries overrides Config.EmailRequestMaxRetries for this send and its
+	// attachment uploads, 0 to 9. Ptr(0) turns retries off.
 	MaxRetries *int
 }
 

@@ -65,7 +65,9 @@ type Config struct {
 	// also use definitions from FlagDefinitionCacheProvider without this key.
 	// Without either, feature flag methods fall back to the /flags endpoint unless
 	// the method requires local-only behavior. When both SecretKey and PersonalApiKey
-	// are set, SecretKey takes precedence.
+	// are set, SecretKey takes precedence. Client.Emails sends with it too, which
+	// needs a Project Secret API Key with the transactional_email:write scope.
+	// Whenever it is set, the client polls flag definitions with it.
 	// See https://posthog.com/docs/api/overview for how to create these keys.
 	SecretKey string
 
@@ -289,10 +291,12 @@ type Config struct {
 	// PostHog Cloud Endpoint maps to its region's app host, us.posthog.com or
 	// eu.posthog.com. Any other Endpoint may be a reverse proxy for ingestion,
 	// so email requests never go there: without AppHost, they fail with the
-	// code missing_app_host. It must use https unless AllowInsecureAppHost is
+	// code missing_app_host. Set it when Endpoint is a reverse proxy or a
+	// self-hosted PostHog. It must use https unless AllowInsecureAppHost is
 	// set. When AppHost is set, every request that carries SecretKey goes to
 	// it: email requests, flag definitions for local evaluation, and remote
-	// config payloads. Without AppHost, flag requests use Endpoint.
+	// config payloads, so a proxy at Endpoint never sees SecretKey. Without
+	// AppHost, flag requests use Endpoint.
 	AppHost string
 
 	// AllowInsecureAppHost lets Client.Emails send to an http AppHost, such as
@@ -302,7 +306,8 @@ type Config struct {
 	AllowInsecureAppHost bool
 
 	// EmailRequestTimeout is the timeout of each Client.Emails request to
-	// PostHog. If zero, it defaults to DefaultEmailRequestTimeout. Uploading
+	// PostHog. If zero, it defaults to DefaultEmailRequestTimeout, 15 seconds.
+	// Each retry gets its own timeout. Uploading
 	// an attachment to file storage isn't such a request: each upload may take
 	// up to 15 minutes, the life of its upload URL. Bound a whole Send with
 	// its context.
@@ -310,7 +315,7 @@ type Config struct {
 
 	// EmailRequestMaxRetries is the number of retries of a Client.Emails
 	// request after its first attempt, and of each attachment upload, 0 to 9.
-	// If nil, it defaults to DefaultEmailRequestMaxRetries. Set Ptr(0) when a
+	// If nil, it defaults to DefaultEmailRequestMaxRetries, 2. Set Ptr(0) when a
 	// job runner already retries the send, and pass an IdempotencyKey that
 	// names the email.
 	EmailRequestMaxRetries *int
