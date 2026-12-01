@@ -286,6 +286,9 @@ func resolveConversation(session server.ClientSession, arguments toolArguments, 
 	return conversation{id: uuid.Must(uuid.NewV7()).String(), minted: true}
 }
 
+// requestClient is the client req identifies: from its _meta, its
+// Mcp-Protocol-Version header, a replayed session token, or the initialize of a
+// session that made it, which mcp-go binds to one client.
 func (in *instrumentation) requestClient(session server.ClientSession, header http.Header, meta map[string]any) posthogmcp.Client {
 	token, _ := posthogmcp.ReadSessionToken(header.Get("Mcp-Session-Id"))
 	initialize := posthogmcp.Client{ProtocolVersion: in.protocols.of(session)}

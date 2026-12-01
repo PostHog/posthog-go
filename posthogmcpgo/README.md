@@ -24,7 +24,7 @@ you already pass to `server.NewMCPServer`. It installs three things:
 
 - A tool filter, which adds the analytics arguments to listed tools.
 - A tool handler middleware, which removes those arguments before the handler
-  sees the call.
+  sees the call and appends a conversation handle to a stateless result.
 - Call hooks, which capture each call with the response the client receives.
 
 ## Option order
@@ -183,7 +183,7 @@ both sources off with `WithCaptureModel(false)`.
 
 ## Conversation anchoring
 
-A stateless streamable HTTP request carries no session, so without help every
+A stateless streamable HTTP request usually carries no session, so without help every
 call of one agent conversation lands in its own `$session_id`. The adapter
 adds an optional `conversation_id` string to every tool's input schema. When a
 call arrives with neither a transport session nor a valid handle, it appends
