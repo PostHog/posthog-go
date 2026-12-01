@@ -65,8 +65,9 @@ type Config struct {
 	// also use definitions from FlagDefinitionCacheProvider without this key.
 	// Without either, feature flag methods fall back to the /flags endpoint unless
 	// the method requires local-only behavior. When both SecretKey and PersonalApiKey
-	// are set, SecretKey takes precedence. Client.Emails sends with it too, which
-	// needs a Project Secret API Key with the transactional_email:write scope.
+	// are set, SecretKey takes precedence. Client.Emails uses it too, which needs
+	// a Project Secret API Key with the transactional_email:write scope to send,
+	// and transactional_email:read or transactional_email:write for Get.
 	// Whenever it is set, the client polls flag definitions with it, so give
 	// the key the feature flag read scope too, or each poll logs an error.
 	// See https://posthog.com/docs/api/overview for how to create these keys.
@@ -293,7 +294,8 @@ type Config struct {
 	// eu.posthog.com. Any other Endpoint may be a reverse proxy for ingestion,
 	// so email requests never go there: without AppHost, they fail with the
 	// code missing_app_host. Set it when Endpoint is a reverse proxy or a
-	// self-hosted PostHog. It must use https unless AllowInsecureAppHost is
+	// self-hosted PostHog; a self-hosted PostHog needs a version from
+	// 2026-11-18 or later. It must use https unless AllowInsecureAppHost is
 	// set. When AppHost is set, every request that carries SecretKey goes to
 	// it: email requests, flag definitions for local evaluation, and remote
 	// config payloads, so a proxy at Endpoint never sees SecretKey. Without

@@ -43,7 +43,10 @@ var (
 // one recipient per call, and reads the status of an email it sent. Every v2
 // release takes every field. On v1, Emails needs 1.40.0 or later,
 // CodeEmail.Sensitive and CodeEmail.Tracking need 1.43.0, and CodeEmail.Cc,
-// CodeEmail.Bcc and CodeEmail.Attachments need 1.44.0.
+// CodeEmail.Bcc and CodeEmail.Attachments need 1.44.0. Every v1 release and
+// v2 releases before 2.1.1 call /api/projects/@current/messaging/, which is
+// going away; update to 2.1.1 or later. From 2.1.1, a self-hosted PostHog
+// older than 2026-11-18 answers with a 404.
 //
 // It needs Config.SecretKey, a project secret API key (phs_...) with the
 // transactional_email:write scope, the "Send transactional email" preset in
