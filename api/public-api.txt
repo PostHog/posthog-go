@@ -325,6 +325,8 @@ type CodeEmail struct {
 	Sensitive *bool
 	Tracking *EmailTracking
 	CaptureEngagement *bool
+	Headers map[string]string
+	Tags map[string]string
 	DistinctID string
 	IdempotencyKey string
 	MaxRetries *int

@@ -151,6 +151,32 @@ type CodeEmail struct {
 	//
 	// Deprecated: Use Tracking with EmailTrackingOptions.Engagement.
 	CaptureEngagement *bool
+	// Headers are header names and values that PostHog puts on the email
+	// itself, not on the HTTP request, such as
+	// {"X-Entity-Ref-ID": "order-1234"}. At most 8. PostHog takes
+	// In-Reply-To, References, List-Unsubscribe, List-Unsubscribe-Post,
+	// List-Id and any X- header, except X-PostHog- and X-SES- headers. A
+	// value is at most 870 ASCII characters, with no line breaks. Only an X-
+	// header takes non-ASCII text, at most 200 UTF-8 bytes. A header that
+	// PostHog sets itself, such as List-Unsubscribe on marketing email, keeps
+	// PostHog's value. PostHog refuses other headers with the code
+	// invalid_header. The client sends Headers as given and leaves out an
+	// empty map. TemplateEmail takes no headers, and the test sender refuses
+	// them with sandbox_fields_unsupported. A PostHog that doesn't take
+	// headers yet refuses them with field_not_accepted. Needs 2.9.0.
+	Headers map[string]string
+	// Tags label the email's events, such as {"plan": "pro"}. At most 10. A
+	// name is 1 to 64 letters, digits, underscores (_) and hyphens (-), and
+	// starts with a letter or digit. A value is 1 to 256 of the same
+	// characters. PostHog adds them as $email_tags to the email's sent,
+	// delivered, opened, clicked and bounced events, such as
+	// $workflows_email_sent, so you can break them down by
+	// properties.$email_tags.plan. PostHog refuses other tags with the code
+	// invalid_tag. The client sends Tags as given and leaves out an empty
+	// map. TemplateEmail takes no tags, and the test sender refuses them with
+	// sandbox_fields_unsupported. A PostHog that doesn't take tags yet
+	// refuses them with field_not_accepted. Needs 2.9.0.
+	Tags map[string]string
 	// DistinctID is the recipient's distinct ID in your product. The email's
 	// events go to this person. Without it, they go to a person whose distinct
 	// ID is the email address.
@@ -281,20 +307,22 @@ type templateEmailBody struct {
 }
 
 type codeEmailBody struct {
-	To                string         `json:"to"`
-	TemplateKey       string         `json:"template_key"`
-	Subject           string         `json:"subject"`
-	HTML              string         `json:"html,omitempty"`
-	Text              string         `json:"text,omitempty"`
-	From              string         `json:"from,omitempty"`
-	ReplyTo           []string       `json:"reply_to,omitempty"`
-	Cc                []string       `json:"cc,omitempty"`
-	Bcc               []string       `json:"bcc,omitempty"`
-	Attachments       []attachment   `json:"attachments,omitempty"`
-	Sensitive         *bool          `json:"sensitive,omitempty"`
-	Tracking          *EmailTracking `json:"tracking,omitempty"`
-	CaptureEngagement *bool          `json:"capture_engagement,omitempty"`
-	DistinctID        string         `json:"distinct_id,omitempty"`
+	To                string            `json:"to"`
+	TemplateKey       string            `json:"template_key"`
+	Subject           string            `json:"subject"`
+	HTML              string            `json:"html,omitempty"`
+	Text              string            `json:"text,omitempty"`
+	From              string            `json:"from,omitempty"`
+	ReplyTo           []string          `json:"reply_to,omitempty"`
+	Cc                []string          `json:"cc,omitempty"`
+	Bcc               []string          `json:"bcc,omitempty"`
+	Attachments       []attachment      `json:"attachments,omitempty"`
+	Sensitive         *bool             `json:"sensitive,omitempty"`
+	Tracking          *EmailTracking    `json:"tracking,omitempty"`
+	CaptureEngagement *bool             `json:"capture_engagement,omitempty"`
+	Headers           map[string]string `json:"headers,omitempty"`
+	Tags              map[string]string `json:"tags,omitempty"`
+	DistinctID        string            `json:"distinct_id,omitempty"`
 }
 
 func (e TemplateEmail) prepare() (emailSend, *EmailError) {
@@ -365,6 +393,8 @@ func (e CodeEmail) prepare() (emailSend, *EmailError) {
 		Sensitive:         e.Sensitive,
 		Tracking:          e.Tracking,
 		CaptureEngagement: e.CaptureEngagement,
+		Headers:           e.Headers,
+		Tags:              e.Tags,
 		DistinctID:        e.DistinctID,
 	})
 	if err != nil {
