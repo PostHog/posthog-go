@@ -1198,7 +1198,7 @@ const (
 ```
 
 ```go
-const Version = "2.7.0"
+const Version = "2.7.1"
 ```
 
 Version of the client.
@@ -1704,7 +1704,7 @@ CodeEmail sends content your code rendered, named by a key. PostHog sends the su
 ```go
 type CommonResponseFields struct {
 	// QuotaLimited lists quota-limited resources returned by the API.
-	QuotaLimited []string `json:"quota_limited"`
+	QuotaLimited []string `json:"quotaLimited"`
 	// RequestId is the API request identifier for tracing flag evaluation.
 	RequestId string `json:"requestId"`
 	// EvaluatedAt is the server evaluation timestamp, when returned.
