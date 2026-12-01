@@ -103,7 +103,7 @@ func TestGetAllFlagsRemoteFallbackSkipsValuesWhenQuotaLimited(t *testing.T) {
 		{"key": "local-flag", "active": true, "filters": {"groups": [{"properties": [], "rollout_percentage": 100}]}},
 		{"key": "remote-flag", "active": true, "ensure_experience_continuity": true, "filters": {"groups": [{"properties": [], "rollout_percentage": 100}]}}
 	]}`
-	const quotaLimitedResponse = `{"featureFlags": {"local-flag": false, "remote-flag": true}, "quota_limited": ["feature_flags"]}`
+	const quotaLimitedResponse = `{"featureFlags": {"local-flag": false, "remote-flag": true}, "quotaLimited": ["feature_flags"]}`
 
 	server, flagsRequests := getAllFlagsFallbackServer(t, respondWith(definitions), respondWith(quotaLimitedResponse))
 
@@ -126,7 +126,7 @@ func TestGetAllFlagsRemoteFallbackSkipsValuesWhenQuotaLimited(t *testing.T) {
 
 func TestGetAllFlagsColdStartFallbackReturnsNoValuesWhenQuotaLimited(t *testing.T) {
 	server, flagsRequests := getAllFlagsFallbackServer(t, respondInternalServerError,
-		respondWith(`{"featureFlags": {"beta-ui": true}, "quota_limited": ["feature_flags"]}`))
+		respondWith(`{"featureFlags": {"beta-ui": true}, "quotaLimited": ["feature_flags"]}`))
 
 	logger := &captureLogger{}
 	client, err := NewWithConfig("test-api-key", Config{
