@@ -3,6 +3,7 @@ package posthogmcpsdk
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -374,22 +375,34 @@ func TestATransportSessionTokenGivesItsSessionUnchanged(t *testing.T) {
 	assert.Equal(t, "transport", properties["$mcp_session_source"])
 }
 
-func connectStatelessWithSessionHeader(t *testing.T, server *mcpsdk.Server, sessionHeader string) *mcpsdk.ClientSession {
+// postStatelessToolCall sends one raw stateless tools/call so the test controls
+// exactly which headers and _meta reach the server, whatever the go-sdk client
+// would add for the protocol version it negotiated.
+func postStatelessToolCall(t *testing.T, server *mcpsdk.Server, header http.Header, params string) string {
 	t.Helper()
 	httpServer := httptest.NewServer(mcpsdk.NewStreamableHTTPHandler(
 		func(*http.Request) *mcpsdk.Server { return server },
 		&mcpsdk.StreamableHTTPOptions{Stateless: true},
 	))
 	t.Cleanup(httpServer.Close)
-	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "http-client", Version: "1.0.0"}, nil)
-	session, err := client.Connect(t.Context(), &mcpsdk.StreamableClientTransport{
-		Endpoint:   httpServer.URL,
-		HTTPClient: &http.Client{Transport: headerTransport{http.Header{"Mcp-Session-Id": {sessionHeader}}}},
-	}, nil)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, httpServer.URL, strings.NewReader(
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":`+params+`}`))
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = session.Close() })
-	return session
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	for name, values := range header {
+		request.Header[name] = values
+	}
+	response, err := http.DefaultClient.Do(request)
+	require.NoError(t, err)
+	body, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, response.StatusCode, string(body))
+	return string(body)
 }
+
+const weatherParams = `{"name":"weather","arguments":{"city":"Melbourne"}}`
 
 func TestAReplayedSessionIdKeepsItsSessionOnAStatelessServer(t *testing.T) {
 	const fullToken = "eyJzaWQiOiAic2VzX2Z1bGwiLCAiY24iOiAidG9rZW4tY2xpZW50IiwgImN2IjogIjIuMC4wIiwgInB2IjogIjIwMjUtMDYtMTgifQ"
@@ -407,10 +420,8 @@ func TestAReplayedSessionIdKeepsItsSessionOnAStatelessServer(t *testing.T) {
 			server := newSessionlessServer()
 			Instrument(server, posthogmcp.New(queue), WithConversationID(false))
 			addWeatherTool(server, nil)
-			session := connectStatelessWithSessionHeader(t, server, test.header)
+			postStatelessToolCall(t, server, http.Header{"Mcp-Session-Id": {test.header}}, weatherParams)
 
-			_, err := session.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "weather", Arguments: map[string]any{"city": "Melbourne"}})
-			require.NoError(t, err)
 			properties := queue.onlyToolCall(t)
 			assert.Equal(t, test.session, properties["$session_id"])
 			assert.Equal(t, "transport", properties["$mcp_session_source"])
@@ -425,18 +436,19 @@ func TestATokenCarriesItsClientOnAStatelessServerWithConversationsOn(t *testing.
 	server := newSessionlessServer()
 	Instrument(server, posthogmcp.New(queue))
 	addWeatherTool(server, nil)
-	session := connectStatelessWithSessionHeader(t, server, fullToken)
+	body := postStatelessToolCall(t, server, http.Header{
+		"Mcp-Session-Id":       {fullToken},
+		"Mcp-Protocol-Version": {"2025-11-25"},
+	}, weatherParams)
 
-	result, err := session.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "weather", Arguments: map[string]any{"city": "Melbourne"}})
-	require.NoError(t, err)
-	assert.Len(t, result.Content, 1, "no conversation handle is appended")
+	assert.NotContains(t, body, "conversation_id", "no conversation handle is appended")
 	properties := queue.onlyToolCall(t)
 	assert.Equal(t, "ses_full", properties["$session_id"])
 	assert.Equal(t, "transport", properties["$mcp_session_source"])
 	assert.NotContains(t, properties, "$mcp_conversation_id")
 	assert.Equal(t, "token-client", properties["$mcp_client_name"])
 	assert.Equal(t, "2.0.0", properties["$mcp_client_version"])
-	assert.Equal(t, "2025-11-25", properties["$mcp_protocol_version"], "the client's Mcp-Protocol-Version header outranks the token's pv")
+	assert.Equal(t, "2025-11-25", properties["$mcp_protocol_version"], "the Mcp-Protocol-Version header outranks the token's pv")
 }
 
 func TestARequestsMetaClientIsCapturedEndToEnd(t *testing.T) {
@@ -444,21 +456,20 @@ func TestARequestsMetaClientIsCapturedEndToEnd(t *testing.T) {
 	server := newSessionlessServer()
 	Instrument(server, posthogmcp.New(queue), WithConversationID(false))
 	addWeatherTool(server, nil)
-	session := connectStatelessWithSessionHeader(t, server, "session-123")
+	// go-sdk >= v1.8.0 requires the _meta protocolVersion to equal the
+	// Mcp-Protocol-Version header (SEP-2575), and every version rejects a header
+	// version it does not support, so both carry the same supported version.
+	postStatelessToolCall(t, server, http.Header{
+		"Mcp-Session-Id":       {"session-123"},
+		"Mcp-Protocol-Version": {"2025-11-25"},
+	}, `{"name":"weather","arguments":{"city":"Melbourne"},"_meta":{`+
+		`"io.modelcontextprotocol/clientInfo":{"name":"meta-client","version":"3.1.0"},`+
+		`"io.modelcontextprotocol/protocolVersion":"2025-11-25"}}`)
 
-	_, err := session.CallTool(t.Context(), &mcpsdk.CallToolParams{
-		Name:      "weather",
-		Arguments: map[string]any{"city": "Melbourne"},
-		Meta: mcpsdk.Meta{
-			"io.modelcontextprotocol/clientInfo":      map[string]any{"name": "meta-client", "version": "3.1.0"},
-			"io.modelcontextprotocol/protocolVersion": "2026-01-01",
-		},
-	})
-	require.NoError(t, err)
 	properties := queue.onlyToolCall(t)
 	assert.Equal(t, "meta-client", properties["$mcp_client_name"])
 	assert.Equal(t, "3.1.0", properties["$mcp_client_version"])
-	assert.Equal(t, "2026-01-01", properties["$mcp_protocol_version"])
+	assert.Equal(t, "2025-11-25", properties["$mcp_protocol_version"])
 }
 
 func TestAStatelessCallWithNoHandshakeCapturesNoProtocolVersion(t *testing.T) {
@@ -466,20 +477,7 @@ func TestAStatelessCallWithNoHandshakeCapturesNoProtocolVersion(t *testing.T) {
 	server := newSessionlessServer()
 	Instrument(server, posthogmcp.New(queue), WithConversationID(false))
 	addWeatherTool(server, nil)
-	httpServer := httptest.NewServer(mcpsdk.NewStreamableHTTPHandler(
-		func(*http.Request) *mcpsdk.Server { return server },
-		&mcpsdk.StreamableHTTPOptions{Stateless: true},
-	))
-	t.Cleanup(httpServer.Close)
-
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, httpServer.URL, strings.NewReader(
-		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"weather","arguments":{"city":"Melbourne"}}}`))
-	require.NoError(t, err)
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Accept", "application/json, text/event-stream")
-	response, err := http.DefaultClient.Do(request)
-	require.NoError(t, err)
-	_ = response.Body.Close()
+	postStatelessToolCall(t, server, nil, weatherParams)
 
 	properties := queue.onlyToolCall(t)
 	assert.NotContains(t, properties, "$mcp_protocol_version")

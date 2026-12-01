@@ -18,11 +18,12 @@ const (
 )
 
 // sessionResolver picks the $session_id of a tool call. A transport session id
-// (streamable HTTP or SSE) becomes the id every PostHog MCP SDK derives from
-// it. A stateless streamable HTTP request, which mcp-go gives an empty session
-// id, gets a fresh id per call. A stdio or in-process session is a one-client
-// connection: it gets a generated id that rotates after
-// [sessionInactivityTimeout] without a tool call.
+// (streamable HTTP, including one a stateless client replays, or SSE) becomes
+// [posthogmcp.TransportSessionID]: a PostHog session token's sid unchanged,
+// else the id every PostHog MCP SDK derives. A stateless request with no
+// Mcp-Session-Id gets a fresh id per call. A stdio or in-process session is a
+// one-client connection: its generated id rotates when a call arrives
+// [sessionInactivityTimeout] or more after its last call ended.
 type sessionResolver struct {
 	mu        sync.Mutex
 	generated map[server.ClientSession]generatedSession
