@@ -1529,8 +1529,6 @@ func TestEvaluateFlags_EachInconclusiveCauseReportsItsReason(t *testing.T) {
 	checkout := func(properties ...string) string {
 		return `{"key": "checkout", "active": true, "ensure_experience_continuity": false, "filters": {"groups": [{"properties": [` + strings.Join(properties, ",") + `], "rollout_percentage": 100}]}}`
 	}
-	// The device-bucketed row of the spec does not apply: without a device id this SDK
-	// buckets device-bucketed flags by the distinct id, so they resolve locally.
 	tests := []struct {
 		name       string
 		definition string
@@ -1538,6 +1536,7 @@ func TestEvaluateFlags_EachInconclusiveCauseReportsItsReason(t *testing.T) {
 		want       UnresolvedFlagReason
 	}{
 		{"missing person property", checkout(planIsPro), nil, UnresolvedFlagReasonMissingContext},
+		{"missing device id", `{"key": "checkout", "active": true, "bucketing_identifier": "device_id", "filters": {"groups": [{"properties": [], "rollout_percentage": 50}]}}`, nil, UnresolvedFlagReasonMissingContext},
 		{"unknown operator", checkout(`{"key": "plan", "type": "person", "operator": "is_on_the_moon", "value": "pro"}`), NewProperties().Set("plan", "enterprise"), UnresolvedFlagReasonUnsupportedDefinition},
 		{"static cohort", checkout(staticCohort), nil, UnresolvedFlagReasonUnsupportedDefinition},
 		{"static cohort and missing person property", checkout(staticCohort, planIsPro), nil, UnresolvedFlagReasonUnsupportedDefinition},

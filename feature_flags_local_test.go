@@ -4639,6 +4639,53 @@ func TestFeatureFlagDeviceIDBucketingLocalEvaluation(t *testing.T) {
 	require.Equal(t, expectedDevice, enabled)
 }
 
+func TestFeatureFlagDeviceIDBucketingWithoutDeviceIDFallsBackToRemote(t *testing.T) {
+	var remoteCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveCaptureOK(w, r) {
+			return
+		}
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/flags/definitions"):
+			w.Write([]byte(fixture("feature_flag/test-device-id-bucketing.json")))
+		case strings.HasPrefix(r.URL.Path, "/flags"):
+			remoteCalls.Add(1)
+			w.Write([]byte(`{"flags": {"device-bucket-flag": {"key": "device-bucket-flag", "enabled": false}}}`))
+		default:
+			t.Errorf("Unknown request made by library: %s", r.URL.String())
+		}
+	}))
+	defer server.Close()
+
+	client, _ := NewWithConfig("Csyjlnlun3OzyNJAafdlv", Config{
+		SecretKey: "some very secret key",
+		Endpoint:  server.URL,
+	})
+	defer client.Close()
+
+	// "distinct-123" hashes inside the 50% rollout, so bucketing on it would return true.
+	require.True(t, checkIfSimpleFlagEnabled("device-bucket-flag", "distinct-123", 50))
+
+	for name, deviceId := range map[string]*string{"nil": nil, "empty": Ptr("")} {
+		t.Run(name, func(t *testing.T) {
+			payload := FeatureFlagPayload{Key: "device-bucket-flag", DistinctId: "distinct-123", DeviceId: deviceId}
+
+			payload.OnlyEvaluateLocally = true
+			_, err := client.GetFeatureFlag(payload)
+			var inconclusive *InconclusiveMatchError
+			require.ErrorAs(t, err, &inconclusive)
+			require.Equal(t, UnresolvedFlagReasonMissingContext, inconclusive.Reason)
+			calls := remoteCalls.Load()
+
+			payload.OnlyEvaluateLocally = false
+			enabled, err := client.GetFeatureFlag(payload)
+			require.NoError(t, err)
+			require.Equal(t, false, enabled)
+			require.Equal(t, calls+1, remoteCalls.Load())
+		})
+	}
+}
+
 func TestFeatureFlagWithFalseVariant(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveCaptureOK(w, r) {
