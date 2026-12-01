@@ -699,7 +699,12 @@ func (e *FeatureFlagEvaluations) GetFlag(key string) interface{}
 
 func (e *FeatureFlagEvaluations) GetFlagPayload(key string) string
 
+func (e *FeatureFlagEvaluations) GetFlagWithOptions(key string, options GetFlagOptions) interface{}
+
 func (e *FeatureFlagEvaluations) IsEnabled(key string) bool
+
+func (e *FeatureFlagEvaluations) IsEnabledWithOptions(key string, options IsEnabledOptions) bool
+
 
 func (e *FeatureFlagEvaluations) Keys() []string
 
@@ -882,6 +887,10 @@ type FlagsResponse struct {
 
 func (r *FlagsResponse) UnmarshalJSON(data []byte) error
 
+type GetFlagOptions struct {
+	SendFeatureFlagEvents *bool
+}
+
 type GroupIdentify struct {
 	Type string
 	Key string
@@ -960,6 +969,10 @@ type InconclusiveMatchError struct {
 }
 
 func (e *InconclusiveMatchError) Error() string
+
+type IsEnabledOptions struct {
+	SendFeatureFlagEvents *bool
+}
 
 type Logger interface {
 	Debugf(format string, args ...interface{})
