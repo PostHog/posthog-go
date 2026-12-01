@@ -1,5 +1,11 @@
 ## Unreleased
 
+## 2.8.0
+
+### Minor Changes
+
+- dc289bb: Add `FeatureFlagEvaluations.IsEnabledWithOptions` and `GetFlagWithOptions`, which read a flag from an `EvaluateFlags` snapshot and let one read skip its `$feature_flag_called` event with `SendFeatureFlagEvents: posthog.Ptr(false)`. `IsEnabled` and `GetFlag` are unchanged.
+
 ## 2.7.1
 
 ### Patch Changes
