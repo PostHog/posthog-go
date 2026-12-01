@@ -2,6 +2,8 @@ package posthogmcpgo
 
 import (
 	"context"
+	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -312,17 +314,31 @@ func TestASessionTokenGivesItsSessionAndClient(t *testing.T) {
 }
 
 func TestAReplayedTokenKeepsItsClientOnAStatelessServer(t *testing.T) {
-	const token = "eyJzaWQiOiJzZXNfeCIsImNuIjoiQ29kZXgiLCJjdiI6IjAuNTAuMCIsInB2IjoiMjAyNS0xMS0yNSJ9"
+	// {"sid":"ses_x","cn":"Codex","cv":"0.50.0","pv":"2025-06-18"}, with no Mcp-Protocol-Version
+	// header to stand in for the token's protocol version.
+	const token = "eyJzaWQiOiJzZXNfeCIsImNuIjoiQ29kZXgiLCJjdiI6IjAuNTAuMCIsInB2IjoiMjAyNS0wNi0xOCJ9"
 	queue := &fakeQueue{}
 	s := newInstrumentedServer(queue, weatherTool(), &weatherHandler{})
-	c := connectHTTPAs(t, s, "example-client/1.0", "", server.WithStateLess(true), server.WithSessionIdManager(tokenSessions{token}))
-	require.NoError(t, callWithMeta(t, c, nil))
+	httpServer := server.NewTestStreamableHTTPServer(s, server.WithStateLess(true))
+	t.Cleanup(httpServer.Close)
+
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, httpServer.URL+"/mcp", strings.NewReader(
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"weather","arguments":{"city":"Melbourne"}}}`))
+	require.NoError(t, err)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	request.Header.Set("Mcp-Session-Id", token)
+	response, err := http.DefaultClient.Do(request)
+	require.NoError(t, err)
+	_ = response.Body.Close()
+	require.Equal(t, http.StatusOK, response.StatusCode)
 
 	properties := queue.onlyToolCall(t)
 	assert.Equal(t, "ses_x", properties["$session_id"])
+	assert.Equal(t, "transport", properties["$mcp_session_source"])
 	assert.Equal(t, "Codex", properties["$mcp_client_name"])
 	assert.Equal(t, "0.50.0", properties["$mcp_client_version"])
-	assert.Equal(t, "2025-11-25", properties["$mcp_protocol_version"])
+	assert.Equal(t, "2025-06-18", properties["$mcp_protocol_version"])
 }
 
 func TestTheRequestsOwnClientInfoIdentifiesTheClient(t *testing.T) {

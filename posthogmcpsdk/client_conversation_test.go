@@ -409,13 +409,12 @@ func TestAReplayedSessionIdKeepsItsSessionOnAStatelessServer(t *testing.T) {
 			addWeatherTool(server, nil)
 			session := connectStatelessWithSessionHeader(t, server, test.header)
 
-			result, err := session.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "weather", Arguments: map[string]any{"city": "Melbourne"}})
+			_, err := session.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "weather", Arguments: map[string]any{"city": "Melbourne"}})
 			require.NoError(t, err)
 			properties := queue.onlyToolCall(t)
 			assert.Equal(t, test.session, properties["$session_id"])
 			assert.Equal(t, "transport", properties["$mcp_session_source"])
 			assert.Equal(t, test.clientName, properties["$mcp_client_name"])
-			assert.Len(t, result.Content, 1, "no conversation handle is appended")
 		})
 	}
 }
@@ -428,13 +427,16 @@ func TestATokenCarriesItsClientOnAStatelessServerWithConversationsOn(t *testing.
 	addWeatherTool(server, nil)
 	session := connectStatelessWithSessionHeader(t, server, fullToken)
 
-	_, err := session.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "weather", Arguments: map[string]any{"city": "Melbourne"}})
+	result, err := session.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "weather", Arguments: map[string]any{"city": "Melbourne"}})
 	require.NoError(t, err)
+	assert.Len(t, result.Content, 1, "no conversation handle is appended")
 	properties := queue.onlyToolCall(t)
 	assert.Equal(t, "ses_full", properties["$session_id"])
+	assert.Equal(t, "transport", properties["$mcp_session_source"])
+	assert.NotContains(t, properties, "$mcp_conversation_id")
 	assert.Equal(t, "token-client", properties["$mcp_client_name"])
 	assert.Equal(t, "2.0.0", properties["$mcp_client_version"])
-	assert.NotEmpty(t, properties["$mcp_protocol_version"])
+	assert.Equal(t, "2025-11-25", properties["$mcp_protocol_version"], "the client's Mcp-Protocol-Version header outranks the token's pv")
 }
 
 func TestARequestsMetaClientIsCapturedEndToEnd(t *testing.T) {
