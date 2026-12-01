@@ -331,7 +331,7 @@ type CodeEmail struct {
 }
 
 type CommonResponseFields struct {
-	QuotaLimited []string `json:"quota_limited"`
+	QuotaLimited []string `json:"quotaLimited"`
 	RequestId string `json:"requestId"`
 	EvaluatedAt *int64 `json:"evaluatedAt"`
 	ErrorsWhileComputingFlags bool `json:"errorsWhileComputingFlags"`
@@ -701,7 +701,12 @@ func (e *FeatureFlagEvaluations) GetFlag(key string) interface{}
 
 func (e *FeatureFlagEvaluations) GetFlagPayload(key string) string
 
+func (e *FeatureFlagEvaluations) GetFlagWithOptions(key string, options GetFlagOptions) interface{}
+
 func (e *FeatureFlagEvaluations) IsEnabled(key string) bool
+
+func (e *FeatureFlagEvaluations) IsEnabledWithOptions(key string, options IsEnabledOptions) bool
+
 
 func (e *FeatureFlagEvaluations) Keys() []string
 
@@ -891,6 +896,10 @@ type FlagsResponse struct {
 
 func (r *FlagsResponse) UnmarshalJSON(data []byte) error
 
+type GetFlagOptions struct {
+	SendFeatureFlagEvents *bool
+}
+
 type GroupIdentify struct {
 	Type string
 	Key string
@@ -969,6 +978,10 @@ type InconclusiveMatchError struct {
 }
 
 func (e *InconclusiveMatchError) Error() string
+
+type IsEnabledOptions struct {
+	SendFeatureFlagEvents *bool
+}
 
 type Logger interface {
 	Debugf(format string, args ...interface{})
@@ -1273,6 +1286,9 @@ type Composition struct {
 type CompositionInput struct {
 	Alias           string `json:"alias"`
 	ScorerVersionID string `json:"scorer_version_id"`
+	Statistic       string `json:"statistic,omitempty"`
+	VersionPolicy   string `json:"version_policy,omitempty"`
+	Category        string `json:"category,omitempty"`
 }
 
 type Config struct {
@@ -1285,10 +1301,12 @@ type Config struct {
 }
 
 type CreateScorerOptions struct {
-	Calculation string
-	Composition *Composition
-	Description Optional[string]
-	Tags        []string
+	Calculation      string
+	Composition      *Composition
+	Description      Optional[string]
+	Tags             []string
+	Scope            string
+	ApplyToSuiteKeys []string
 }
 
 func (o CreateScorerOptions) MarshalJSON() ([]byte, error)
@@ -1298,6 +1316,7 @@ type CreateVersionOptions struct {
 	Name        *string
 	Description Optional[string]
 	Composition *Composition
+	ApplyToSuiteKeys []string
 }
 
 func (o CreateVersionOptions) MarshalJSON() ([]byte, error)
@@ -1566,6 +1585,7 @@ type Scorer struct {
 	CreatedBy               Fields        `json:"created_by"`
 	InputScorers            []ScorerInput `json:"input_scorers"`
 	DependentCompositeCount int           `json:"dependent_composite_count"`
+	AssignedSuiteKeys       []string      `json:"assigned_suite_keys"`
 }
 
 type ScorerConfig interface {
@@ -1587,7 +1607,7 @@ type ScorerInput struct {
 
 type ScorerListOptions struct {
 	ListOptions
-	Kind, Calculation, InputDefinitionID string
+	Kind, Calculation, InputDefinitionID, Scope string
 }
 
 type ScorerVersion struct {
@@ -1624,8 +1644,12 @@ func (s Scorers) Update(ctx context.Context, id string, fields Fields) (Scorer, 
 
 func (s Scorers) ValidateComposition(ctx context.Context, kind string, composition Composition, config ScorerConfig) (bool, error)
 
+func (s Scorers) ValidateCompositionWithScope(ctx context.Context, scope, kind string, composition Composition, config ScorerConfig) (bool, error)
+
 type Scoring struct {
 	Kind        string       `json:"kind"`
+	Scope       string       `json:"scope"`
+	SuiteKeys   []string     `json:"suite_keys"`
 	Config      ScorerConfig `json:"config"`
 	Calculation string       `json:"calculation"`
 	Composition *Composition `json:"composition"`
@@ -1669,6 +1693,11 @@ properties can set either one, key by key like other properties, so set both
 together. A $lib that is not a non-empty string gets the MCP pair. BeforeSend
 can change either.
 
+FUNCTIONS
+
+func WithCallContext(ctx context.Context, sessionID string, source SessionSource, distinctID string) context.Context
+
+
 TYPES
 
 type Analytics struct {
@@ -1685,9 +1714,17 @@ func (a *Analytics) CaptureToolCall(ctx context.Context, call ToolCall) error
 
 func (a *Analytics) CaptureUnknownTool(ctx context.Context, event UnknownTool) error
 
+type ClientConversation struct {
+	SessionID string
+	HandleFree bool
+}
+
+func ReadClientConversation(userAgent, clientName string, meta map[string]any) ClientConversation
+
 type EventContext struct {
 	DistinctID string
 	SessionID string
+	SessionSource SessionSource
 	Groups posthog.Groups
 	SetProperties posthog.Properties
 
@@ -1738,6 +1775,15 @@ func WithCaptureErrorMessages(enabled bool) Option
 
 func WithExceptionAutocapture(enabled bool) Option
 
+type SessionSource string
+
+const (
+	SessionSourceHost SessionSource = "host"
+	SessionSourceClientMetadata SessionSource = "client_metadata"
+	SessionSourceConversation SessionSource = "conversation"
+	SessionSourceTransport SessionSource = "transport"
+	SessionSourceGenerated SessionSource = "generated"
+)
 type ToolCall struct {
 	ToolName string
 	ToolDescription string
@@ -1745,6 +1791,7 @@ type ToolCall struct {
 
 	DistinctID string
 	SessionID string
+	SessionSource SessionSource
 	Groups posthog.Groups
 	SetProperties posthog.Properties
 

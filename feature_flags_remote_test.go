@@ -135,7 +135,7 @@ func TestGetFeatureFlagFromRemote(t *testing.T) {
 						"enabled": true
 					}
 				},
-				"quota_limited": ["feature_flags"],
+				"quotaLimited": ["feature_flags"],
 				"requestId": "req-quota"
 			}`))
 		}))

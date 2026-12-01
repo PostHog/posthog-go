@@ -1198,7 +1198,7 @@ const (
 ```
 
 ```go
-const Version = "2.3.1"
+const Version = "2.8.0"
 ```
 
 Version of the client.
@@ -1267,7 +1267,7 @@ type FeatureFlagEvaluations struct {
 
 FeatureFlagEvaluations is a snapshot of feature-flag evaluations for a single distinct\_id, returned by Client.EvaluateFlags. It is the recommended way to evaluate many flags for a single user with a single network request: the snapshot can power any number of IsEnabled / GetFlag checks and can be attached to a Capture event via Capture.Flags so the event carries the exact values the application branched on, with no additional /flags call.
 
-Calls to IsEnabled and GetFlag fire $feature\_flag\_called (deduped per (distinct\_id, key, device\_id)). GetFlagPayload does not fire an event.
+Calls to IsEnabled and GetFlag fire $feature\_flag\_called (deduped per (distinct\_id, key, device\_id)). GetFlagPayload does not fire an event. IsEnabledWithOptions and GetFlagWithOptions make the same reads and let a single read skip the event.
 
 ### `FeatureFlagEvaluations.GetFlag`
 
@@ -1285,6 +1285,14 @@ func (e *FeatureFlagEvaluations) GetFlagPayload(key string) string
 
 GetFlagPayload returns the raw JSON payload string for the flag, or "" if no payload is configured or the flag is unknown. Unlike IsEnabled and GetFlag, it does not record an access and does not fire an event.
 
+### `FeatureFlagEvaluations.GetFlagWithOptions`
+
+```go
+func (e *FeatureFlagEvaluations) GetFlagWithOptions(key string, options GetFlagOptions) interface{}
+```
+
+GetFlagWithOptions is GetFlag with per-read options. Use it to read a flag value without sending $feature\_flag\_called.
+
 ### `FeatureFlagEvaluations.IsEnabled`
 
 ```go
@@ -1292,6 +1300,20 @@ func (e *FeatureFlagEvaluations) IsEnabled(key string) bool
 ```
 
 IsEnabled reports whether the flag is enabled for this snapshot's user. Unknown flags return false. The first call for a given key fires $feature\_flag\_called with full evaluation metadata; subsequent calls with the same response are deduped against the client's per-distinct\_id cache.
+
+### `FeatureFlagEvaluations.IsEnabledWithOptions`
+
+```go
+func (e *FeatureFlagEvaluations) IsEnabledWithOptions(key string, options IsEnabledOptions) bool
+```
+
+IsEnabledWithOptions is IsEnabled with per-read options. Use it to read a flag without sending $feature\_flag\_called:
+
+```go
+flags.IsEnabledWithOptions("new-dashboard", posthog.IsEnabledOptions{
+	SendFeatureFlagEvents: posthog.Ptr(false),
+})
+```
 
 ### `FeatureFlagEvaluations.Keys`
 
@@ -1317,7 +1339,7 @@ The returned snapshot tracks access independently from the receiver.
 func (e *FeatureFlagEvaluations) OnlyAccessed() *FeatureFlagEvaluations
 ```
 
-OnlyAccessed returns a filtered copy of this snapshot containing only the flags that were accessed via IsEnabled or GetFlag before this call.
+OnlyAccessed returns a filtered copy of this snapshot containing only the flags that were accessed via IsEnabled or GetFlag before this call, including reads that sent no $feature\_flag\_called event.
 
 The method honors its name: if nothing has been accessed yet, the returned snapshot is empty. Pre-access the flags you want to attach before calling.
 
@@ -1704,7 +1726,7 @@ CodeEmail sends content your code rendered, named by a key. PostHog sends the su
 ```go
 type CommonResponseFields struct {
 	// QuotaLimited lists quota-limited resources returned by the API.
-	QuotaLimited []string `json:"quota_limited"`
+	QuotaLimited []string `json:"quotaLimited"`
 	// RequestId is the API request identifier for tracing flag evaluation.
 	RequestId string `json:"requestId"`
 	// EvaluatedAt is the server evaluation timestamp, when returned.
@@ -2788,6 +2810,21 @@ func (r *FlagsResponse) UnmarshalJSON(data []byte) error
 
 UnmarshalJSON implements custom unmarshaling to handle both v3 and v4 formats
 
+### `GetFlagOptions`
+
+```go
+type GetFlagOptions struct {
+	// SendFeatureFlagEvents controls whether this read sends
+	// $feature_flag_called. Nil sends it, as GetFlag does. When false the
+	// read sends nothing and leaves the event dedupe untouched, so a later
+	// read that sends events still reports the flag. The flag still counts as
+	// accessed for OnlyAccessed.
+	SendFeatureFlagEvents *bool
+}
+```
+
+GetFlagOptions are the per-read options of FeatureFlagEvaluations.GetFlagWithOptions.
+
 ### `GroupIdentifyInApi`
 
 ```go
@@ -2904,6 +2941,21 @@ func (e *InconclusiveMatchError) Error() string
 ```
 
 Error returns the inconclusive match message.
+
+### `IsEnabledOptions`
+
+```go
+type IsEnabledOptions struct {
+	// SendFeatureFlagEvents controls whether this read sends
+	// $feature_flag_called. Nil sends it, as IsEnabled does. When false the
+	// read sends nothing and leaves the event dedupe untouched, so a later
+	// read that sends events still reports the flag. The flag still counts as
+	// accessed for OnlyAccessed.
+	SendFeatureFlagEvents *bool
+}
+```
+
+IsEnabledOptions are the per-read options of FeatureFlagEvaluations.IsEnabledWithOptions.
 
 ### `Logger`
 

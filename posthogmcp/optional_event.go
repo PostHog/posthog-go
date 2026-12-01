@@ -19,6 +19,8 @@ type EventContext struct {
 	DistinctID string
 	// SessionID is captured as $session_id. A valid ConversationID replaces it.
 	SessionID string
+	// SessionSource is captured as $mcp_session_source, as ToolCall.SessionSource.
+	SessionSource SessionSource
 	// Groups is captured as $groups.
 	Groups posthog.Groups
 	// SetProperties is captured as $set, and needs an explicit DistinctID.
@@ -51,6 +53,7 @@ func (c EventContext) toolCall(toolName string) ToolCall {
 		ToolName:        toolName,
 		DistinctID:      c.DistinctID,
 		SessionID:       c.SessionID,
+		SessionSource:   c.SessionSource,
 		Groups:          c.Groups,
 		SetProperties:   c.SetProperties,
 		ServerName:      c.ServerName,
@@ -111,7 +114,7 @@ type MissingCapability struct {
 // $mcp_tool_call or $exception.
 func (a *Analytics) CaptureUnknownTool(ctx context.Context, event UnknownTool) error {
 	return a.captureOptional(ctx, event.toolCall(event.ToolName), func(p preparedToolCall) (posthog.Capture, error) {
-		p.toolName = truncateUTF8(sanitizeFreeText(truncateUTF8(event.ToolName, 2*maxResourceNameBytes)), maxResourceNameBytes)
+		p.toolName = boundedFreeText(event.ToolName, maxResourceNameBytes)
 		return p.buildOptionalEvent(eventUnknownTool, posthog.NewProperties().Set(propertyToolName, p.toolName))
 	})
 }
