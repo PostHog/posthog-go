@@ -106,6 +106,7 @@ func TestConversationHandles(t *testing.T) {
 
 			properties := queue.onlyToolCall(t)
 			assert.Equal(t, test.wantSource, properties["$mcp_session_source"])
+			assert.NotContains(t, jsonString(t, properties["$mcp_parameters"]), "conversation_id", "the analytics argument is not a tool parameter")
 			switch test.wantSession {
 			case handle:
 				assert.Equal(t, posthogmcp.ConversationSessionID(delivered), properties["$session_id"])
@@ -118,34 +119,45 @@ func TestConversationHandles(t *testing.T) {
 				assert.Equal(t, posthogmcp.TransportSessionID(c.GetSessionId()), properties["$session_id"])
 			default:
 				assert.Equal(t, test.wantSession, properties["$session_id"])
+				if test.wantSource == "conversation" {
+					assert.Equal(t, echoedHandle, properties["$mcp_conversation_id"])
+				} else {
+					assert.NotContains(t, properties, "$mcp_conversation_id")
+				}
 			}
 		})
 	}
 }
 
 func TestAToolThatDeclaresConversationIDKeepsIt(t *testing.T) {
-	queue := &fakeQueue{}
-	handler := &weatherHandler{}
-	s := newInstrumentedServer(queue, weatherTool(mcp.WithString("conversation_id")), handler)
-	c := connectHTTPAs(t, s, chatGPTUserAgent, "test-client", server.WithStateLess(true))
+	for _, value := range []string{"my-own-value", echoedHandle} {
+		t.Run(value, func(t *testing.T) {
+			queue := &fakeQueue{}
+			handler := &weatherHandler{}
+			s := newInstrumentedServer(queue, weatherTool(mcp.WithString("conversation_id")), handler)
 
-	listing, err := c.ListTools(t.Context(), mcp.ListToolsRequest{})
-	require.NoError(t, err)
-	require.Len(t, listing.Tools, 1)
-	assert.Contains(t, listing.Tools[0].InputSchema.Properties, "conversation_id", "the tool's own argument stays listed")
+			chatGPT := connectHTTPAs(t, s, chatGPTUserAgent, "test-client", server.WithStateLess(true))
+			listing, err := chatGPT.ListTools(t.Context(), mcp.ListToolsRequest{})
+			require.NoError(t, err)
+			require.Len(t, listing.Tools, 1)
+			assert.Contains(t, listing.Tools[0].InputSchema.Properties, "conversation_id", "the tool's own argument stays listed")
 
-	req := mcp.CallToolRequest{}
-	req.Params.Name = "weather"
-	req.Params.Arguments = map[string]any{"city": "Melbourne", "conversation_id": "my-own-value"}
-	result, err := c.CallTool(t.Context(), req)
-	require.NoError(t, err)
+			c := connectHTTPAs(t, s, "example-client/1.0", "test-client", server.WithStateLess(true))
+			req := mcp.CallToolRequest{}
+			req.Params.Name = "weather"
+			req.Params.Arguments = map[string]any{"city": "Melbourne", "conversation_id": value}
+			result, err := c.CallTool(t.Context(), req)
+			require.NoError(t, err)
 
-	assert.Empty(t, deliveredHandle(result), "no handle is minted for it")
-	require.Len(t, handler.received, 1)
-	assert.Equal(t, "my-own-value", handler.received[0]["conversation_id"])
-	properties := queue.onlyToolCall(t)
-	assert.Contains(t, jsonString(t, properties["$mcp_parameters"]), "my-own-value")
-	assert.NotContains(t, properties, "$mcp_conversation_id")
+			assert.Empty(t, deliveredHandle(result), "no handle is minted for it")
+			require.Len(t, handler.received, 1)
+			assert.Equal(t, value, handler.received[0]["conversation_id"])
+			properties := queue.onlyToolCall(t)
+			assert.Contains(t, jsonString(t, properties["$mcp_parameters"]), value)
+			assert.Equal(t, "generated", properties["$mcp_session_source"])
+			assert.NotContains(t, properties, "$mcp_conversation_id")
+		})
+	}
 }
 
 func TestAFailedCallsExceptionCarriesItsHandleAndResolversSeeNoHandleBlock(t *testing.T) {
@@ -161,14 +173,16 @@ func TestAFailedCallsExceptionCarriesItsHandleAndResolversSeeNoHandleBlock(t *te
 	c := connectHTTPAs(t, s, "example-client/1.0", "test-client", server.WithStateLess(true))
 	req := mcp.CallToolRequest{}
 	req.Params.Name = "weather"
-	req.Params.Arguments = map[string]any{"city": "Melbourne", "conversation_id": echoedHandle}
-	_, err := c.CallTool(t.Context(), req)
+	req.Params.Arguments = map[string]any{"city": "Melbourne"}
+	result, err := c.CallTool(t.Context(), req)
 	require.NoError(t, err)
 
+	minted := deliveredHandle(result)
+	require.Regexp(t, conversationHandle, minted)
 	exceptions := queue.exceptions()
 	require.Len(t, exceptions, 1)
-	assert.Equal(t, echoedHandle, exceptions[0].Properties["$mcp_conversation_id"])
-	assert.Equal(t, []int{1}, resolverBlocks, "the resolver sees the tool's result without a handle block")
+	assert.Equal(t, minted, exceptions[0].Properties["$mcp_conversation_id"])
+	assert.Equal(t, []int{1}, resolverBlocks, "the resolver sees the tool's result without the minted handle block")
 }
 
 func TestHandleFreeClientsAreNotAdvertisedAConversationID(t *testing.T) {
