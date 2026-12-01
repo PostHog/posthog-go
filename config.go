@@ -67,7 +67,8 @@ type Config struct {
 	// the method requires local-only behavior. When both SecretKey and PersonalApiKey
 	// are set, SecretKey takes precedence. Client.Emails sends with it too, which
 	// needs a Project Secret API Key with the transactional_email:write scope.
-	// Whenever it is set, the client polls flag definitions with it.
+	// Whenever it is set, the client polls flag definitions with it, so give
+	// the key the feature flag read scope too, or each poll logs an error.
 	// See https://posthog.com/docs/api/overview for how to create these keys.
 	SecretKey string
 

@@ -66,7 +66,8 @@ type Emails interface {
 	// not that it was delivered. An argument the client checks, such as a
 	// TemplateID that isn't a UUID, fails before any request. A network_error
 	// or a 503 doesn't mean that PostHog didn't queue the email: retry with
-	// the same IdempotencyKey.
+	// the same IdempotencyKey. Only a key you set can be reused; without one,
+	// each Send makes a new key, so a second Send can queue the email twice.
 	Send(ctx context.Context, email Email) (*SendEmailResult, error)
 
 	// Get reads the status of an email that Send queued, for 30 days after the
