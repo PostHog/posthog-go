@@ -321,3 +321,27 @@ func TestGroupFlagHoldoutWithoutGroupKeyIsMissingContext(t *testing.T) {
 		require.Zero(t, remoteCalls.Load())
 	})
 }
+
+// A 304 with a new ETag keeps the person conditions decoded from the 200.
+func TestFetchNewFeatureFlags_304PreservesPersonConditions(t *testing.T) {
+	t.Parallel()
+	var requestCount int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestCount++
+		w.Header().Set("ETag", `"etag-`+strconv.Itoa(requestCount)+`"`)
+		if requestCount == 1 {
+			w.Write([]byte(companyFlagWithConditions("", explicitPersonConditionPlanPro)))
+			return
+		}
+		w.WriteHeader(http.StatusNotModified)
+	}))
+	t.Cleanup(server.Close)
+
+	poller := newTestPoller(t, server.URL)
+	for fetch := 1; fetch <= 2; fetch++ {
+		require.NoError(t, poller.fetchNewFeatureFlags())
+		state := poller.state.Load()
+		require.Equal(t, `"etag-`+strconv.Itoa(fetch)+`"`, state.flagsEtag)
+		require.Nil(t, state.conditionAggregation(state.flagsByKey["checkout"], 0), "fetch %d", fetch)
+	}
+}

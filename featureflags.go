@@ -1439,17 +1439,9 @@ func (poller *FeatureFlagsPoller) fetchFlagDefinitions(publish bool) error {
 		// Update ETag if server returned one (preserve existing if not)
 		if newEtag := res.Header.Get("ETag"); newEtag != "" && currentState != nil {
 			// Atomically swap with updated ETag
-			newState := &flagsState{
-				featureFlags:            currentState.featureFlags,
-				flagsByKey:              currentState.flagsByKey,
-				cohorts:                 currentState.cohorts,
-				groups:                  currentState.groups,
-				flagsEtag:               newEtag,
-				minimalFlagCalledEvents: currentState.minimalFlagCalledEvents,
-				propertyMatchingVersion: currentState.propertyMatchingVersion,
-				definitions:             currentState.definitions,
-			}
-			poller.state.Store(newState)
+			newState := *currentState
+			newState.flagsEtag = newEtag
+			poller.state.Store(&newState)
 		}
 		// Republished so that a cache entry with a TTL does not expire while the
 		// definitions keep coming back unchanged.
