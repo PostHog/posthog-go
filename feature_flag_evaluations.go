@@ -117,7 +117,8 @@ func (e *FeatureFlagEvaluations) GetFlag(key string) interface{} {
 }
 
 // GetFlagPayload returns the raw JSON payload string for the flag, or "" if
-// no payload is configured or the flag is unknown. Unlike IsEnabled and
+// no payload is configured, the flag is unknown, or the server could not
+// evaluate it. Unlike IsEnabled and
 // GetFlag, it does not record an access and does not fire an event.
 func (e *FeatureFlagEvaluations) GetFlagPayload(key string) string {
 	if e == nil {

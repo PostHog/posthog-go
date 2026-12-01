@@ -1451,6 +1451,7 @@ func (c *client) evaluateFlagsWithContext(ctx context.Context, payload EvaluateF
 					}
 					record := recordFromFlagDetail(detail, flagsResponse.MinimalFlagCalledEvents)
 					if flagDetailFailed(detail) {
+						// TODO: move this strip into recordFromFlagDetail once #463 lands.
 						record.Payload = nil
 						failedRecords[key] = record
 						continue
