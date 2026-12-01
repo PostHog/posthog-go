@@ -331,7 +331,7 @@ type CodeEmail struct {
 }
 
 type CommonResponseFields struct {
-	QuotaLimited []string `json:"quota_limited"`
+	QuotaLimited []string `json:"quotaLimited"`
 	RequestId string `json:"requestId"`
 	EvaluatedAt *int64 `json:"evaluatedAt"`
 	ErrorsWhileComputingFlags bool `json:"errorsWhileComputingFlags"`

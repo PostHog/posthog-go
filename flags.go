@@ -161,7 +161,7 @@ type FlagsResponse struct {
 // CommonResponseFields contains fields common to all flags response versions.
 type CommonResponseFields struct {
 	// QuotaLimited lists quota-limited resources returned by the API.
-	QuotaLimited []string `json:"quota_limited"`
+	QuotaLimited []string `json:"quotaLimited"`
 	// RequestId is the API request identifier for tracing flag evaluation.
 	RequestId string `json:"requestId"`
 	// EvaluatedAt is the server evaluation timestamp, when returned.
