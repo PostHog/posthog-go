@@ -108,7 +108,7 @@ func (h *SlogCaptureHandler) WithGroup(name string) slog.Handler {
 
 // SlogAttrsAsProperties is a convenience implementation of the fn passed to
 // WithPropertiesFn. It copies every slog.Record attribute into a Properties
-// map, so log fields flow onto the captured exception event verbatim.
+// map, resolving LogValuer values and converting groups to nested maps.
 //
 // Usage: posthog.WithPropertiesFn(posthog.SlogAttrsAsProperties)
 //
@@ -117,10 +117,35 @@ func (h *SlogCaptureHandler) WithGroup(name string) slog.Handler {
 func SlogAttrsAsProperties(_ context.Context, r slog.Record) Properties {
 	props := NewProperties()
 	r.Attrs(func(a slog.Attr) bool {
-		props.Set(a.Key, a.Value.Any())
+		addSlogProperty(props, a)
 		return true
 	})
 	return props
+}
+
+func addSlogProperty(props Properties, attr slog.Attr) {
+	attr.Value = attr.Value.Resolve()
+	if attr.Equal(slog.Attr{}) {
+		return
+	}
+	if attr.Value.Kind() != slog.KindGroup {
+		props.Set(attr.Key, attr.Value.Any())
+		return
+	}
+	if attr.Key == "" {
+		// slog inlines the attributes of an unnamed group.
+		for _, child := range attr.Value.Group() {
+			addSlogProperty(props, child)
+		}
+		return
+	}
+	group := NewProperties()
+	for _, child := range attr.Value.Group() {
+		addSlogProperty(group, child)
+	}
+	if len(group) > 0 {
+		props.Set(attr.Key, group)
+	}
 }
 
 // DescriptionExtractor defines the interface for extracting a human-readable
