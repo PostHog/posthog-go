@@ -148,6 +148,23 @@ func TestEvaluateFlags_FiltersTreatUnresolvedFailedKeyAsAbsent(t *testing.T) {
 	require.Contains(t, event.Properties["$feature_flag_error"], FeatureFlagErrorLocalEvaluationInconclusive)
 }
 
+func TestEvaluateFlags_SilentReadOfFailedRemoteRecordSendsNoEvent(t *testing.T) {
+	t.Parallel()
+	cli, capture, snapshot := evaluateFlagsWithFailedRecords(t)
+
+	silent := GetFlagOptions{SendFeatureFlagEvents: Ptr(false)}
+	require.Nil(t, snapshot.GetFlagWithOptions("remote-only", silent))
+	require.Contains(t, snapshot.OnlyAccessed().failedFlags, "remote-only")
+	require.Empty(t, flagCalledEvents(t, cli, capture))
+
+	require.Nil(t, snapshot.GetFlag("remote-only"))
+	events := flagCalledEvents(t, cli, capture)
+	require.Len(t, events, 1)
+	require.Equal(t,
+		FeatureFlagErrorErrorsWhileComputing+","+FeatureFlagErrorEvaluationFailed,
+		events[0].Properties["$feature_flag_error"])
+}
+
 func TestEvaluateFlags_FailedRemoteRecordKeepsExperimentAndMinimalShape(t *testing.T) {
 	t.Parallel()
 	server := newMinimalEventsRemoteServer(t, `{"minimalFlagCalledEvents":true,"flags":{
