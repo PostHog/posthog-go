@@ -1398,6 +1398,7 @@ func (c *client) evaluateFlagsWithContext(ctx context.Context, payload EvaluateF
 	}
 
 	records := make(map[string]evaluatedFlagRecord)
+	failedRecords := make(map[string]evaluatedFlagRecord)
 	locallyEvaluated := make(map[string]struct{})
 	unresolved := make(map[string]UnresolvedFlagReason)
 	fallbackToRemote := true
@@ -1448,7 +1449,14 @@ func (c *client) evaluateFlagsWithContext(ctx context.Context, payload EvaluateF
 					if _, alreadyLocal := locallyEvaluated[key]; alreadyLocal {
 						continue
 					}
-					records[key] = recordFromFlagDetail(detail, flagsResponse.MinimalFlagCalledEvents)
+					record := recordFromFlagDetail(detail, flagsResponse.MinimalFlagCalledEvents)
+					if flagDetailFailed(detail) {
+						// TODO: move this strip into recordFromFlagDetail once #463 lands.
+						record.Payload = nil
+						failedRecords[key] = record
+						continue
+					}
+					records[key] = record
 				}
 			}
 		}
@@ -1467,6 +1475,7 @@ func (c *client) evaluateFlagsWithContext(ctx context.Context, payload EvaluateF
 		deviceId:             payload.DeviceId,
 		groups:               payload.Groups,
 		flags:                records,
+		failedFlags:          failedRecords,
 		unresolved:           unresolved,
 		requestId:            requestId,
 		evaluatedAt:          evaluatedAt,
