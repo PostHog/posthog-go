@@ -843,17 +843,40 @@ type CodeEmail struct {
 	//
 	// Deprecated: Use Tracking with EmailTrackingOptions.Engagement.
 	CaptureEngagement *bool
-	// Category is the key of one of the project's message categories, such
-	// as "newsletter". A marketing category skips recipients who opted out of
-	// it or of all marketing email, fills {{ unsubscribe_url }} with the
-	// recipient's preferences link, and adds List-Unsubscribe headers. A
-	// marketing email can't have Cc or Bcc. PostHog refuses a send with the
-	// error code "category_not_found" when the project has no category with
-	// this key, and "marketing_copies_unsupported" when a marketing email has
-	// Cc or Bcc. It refuses a marketing email with Attachments with
-	// "workflow_can_wait", and a marketing email from a project without a
-	// verified sending domain, which would go out from the PostHog test
-	// sender, with "sandbox_fields_unsupported".
+	// Headers are header names and values that PostHog puts on the email
+	// itself, not on the HTTP request, such as
+	// {"X-Entity-Ref-ID": "order-1234"}. At most 8, each name once, ignoring
+	// case. A name is at most 77 letters, digits and hyphens: In-Reply-To,
+	// References, List-Unsubscribe, List-Unsubscribe-Post, List-Id, or an X-
+	// header other than X-PostHog- and X-SES- headers. A value is 1 to 870
+	// ASCII characters with no control characters, such as line breaks or
+	// tabs. Only an X- header takes non-ASCII text, at most 200 UTF-8 bytes.
+	// A header that PostHog sets itself keeps PostHog's value. PostHog refuses
+	// other headers with the code invalid_header. The client sends Headers as
+	// given and leaves out an empty map. TemplateEmail takes no headers, and
+	// the test sender refuses them with sandbox_fields_unsupported. Until
+	// PostHog turns headers on for the project, it refuses them with
+	// field_not_accepted. Added in posthog-go 2.11.0.
+	Headers map[string]string
+	// Tags label the email's events, such as {"plan": "pro"}. At most 10. A
+	// name is 1 to 64 letters, digits, underscores (_) and hyphens (-), and
+	// starts with a letter or digit. A value is 1 to 256 of the same
+	// characters. PostHog adds them as $email_tags to the email's sent,
+	// delivered, opened, clicked and bounced events, such as
+	// $workflows_email_sent, so you can break them down by
+	// properties.$email_tags.plan. PostHog refuses other tags with the code
+	// invalid_tag. The client sends Tags as given and leaves out an empty
+	// map. TemplateEmail takes no tags, and the test sender refuses them with
+	// sandbox_fields_unsupported. Until PostHog turns tags on for the
+	// project, it refuses them with field_not_accepted. Added in posthog-go
+	// 2.11.0.
+	Tags map[string]string
+	// Category is refused: code-sent emails are transactional only, so Send
+	// returns an EmailError with the code "invalid_form" and the field
+	// "Category" before any other check or request, and sends no email. Send
+	// marketing email through a PostHog workflow.
+	//
+	// Deprecated: Leave Category empty.
 	Category string
 	// DistinctID is the recipient's distinct ID in your product. The email's
 	// events go to this person. Without it, they go to a person whose distinct
@@ -868,7 +891,7 @@ type CodeEmail struct {
 }
 ```
 
-CodeEmail sends content your code rendered, named by a key. PostHog sends the subject and bodies as is and never stores them; it keeps attachments, as Attachments says. To send a React email, render it to HTML in your app and pass the HTML. PostHog refuses a send whose TemplateKey names a template in a marketing category with the error code "marketing\_template".
+CodeEmail sends content your code rendered, named by a key. PostHog sends the subject and bodies as is and never stores them; it keeps attachments, as Attachments says. To send a React email, render it to HTML in your app and pass the HTML.
 
 ### `Email`
 
@@ -924,7 +947,7 @@ type EmailError struct {
 
 EmailError reports that PostHog did not queue the email or return its status, or that the client could not tell whether it did. Every error that Emails returns is an \*EmailError; read it with errors.As.
 
-Branch on Code, PostHog's stable error code such as "recipient\_suppressed" or "category\_not\_found", or an SDK code such as "network\_error" or "missing\_app\_host". Name is its coarse category. The error never holds the secret key or the request body.
+Branch on Code, PostHog's stable error code such as "recipient\_suppressed", or an SDK code such as "network\_error" or "missing\_app\_host". Name is its coarse category. The error never holds the secret key or the request body.
 
 #### `EmailError.Error`
 
@@ -1000,10 +1023,9 @@ type EmailStatus struct {
 	CreatedAt time.Time
 	// StatusAt is when the email reached its current status.
 	StatusAt time.Time
-	// Reason says why a failed email was not sent, such as "provider_error",
-	// "recipient_suppressed" or "recipient_opted_out", or gives the bounce
-	// type of a bounced email: "hard", "soft" or "unknown". It is empty
-	// otherwise.
+	// Reason says why a failed email was not sent, such as "provider_error" or
+	// "recipient_suppressed", or gives the bounce type of a bounced email:
+	// "hard", "soft" or "unknown". It is empty otherwise.
 	Reason string
 }
 ```
@@ -1108,7 +1130,7 @@ type Emails interface {
 }
 ```
 
-Emails sends transactional email, such as a password reset or a receipt, and marketing email in one of the project's message categories, to one recipient per call, and reads the status of an email it sent. CodeEmail.Category needs the first release whose CHANGELOG.md lists it; every other field works on every v2 release. On v1, Emails needs 1.40.0 or later, CodeEmail.Sensitive and CodeEmail.Tracking need 1.43.0, and CodeEmail.Cc, CodeEmail.Bcc and CodeEmail.Attachments need 1.44.0. Every v1 release and v2 releases before 2.1.1 call /api/projects/@current/messaging/, which is going away; update to 2.1.1 or later. From 2.1.1, a self-hosted PostHog older than 2026-11-18 answers with a 404.
+Emails sends transactional email, such as a password reset or a receipt, to one recipient per call, and reads the status of an email it sent. CodeEmail.Headers and CodeEmail.Tags need 2.11.0 and are not on v1, and CodeEmail.Category was added in 2.9.0, sent by releases before the one whose CHANGELOG.md deprecates it, and refused by that release and later ones; every other field works on every v2 release. On v1, Emails needs 1.40.0 or later, CodeEmail.Sensitive and CodeEmail.Tracking need 1.43.0, and CodeEmail.Cc, CodeEmail.Bcc and CodeEmail.Attachments need 1.44.0. Every v1 release and v2 releases before 2.1.1 call /api/projects/@current/messaging/, which is going away; update to 2.1.1 or later. From 2.1.1, a self-hosted PostHog older than 2026-11-18 answers with a 404.
 
 It needs Config.SecretKey, a project secret API key (phs\_...) with the transactional\_email:write scope, the "Send transactional email" preset in your project settings. A key with only transactional\_email:read can read statuses but not send. Keys made with hog\_flow:write still work. Requests go to Config.AppHost, or to the PostHog Cloud app host of Config.Endpoint.
 
@@ -1196,7 +1218,7 @@ GetFeatureFlag evaluates one feature flag for a user. It returns a variant strin
 GetFeatureFlagPayload(FeatureFlagPayload) (string, error)
 ```
 
-GetFeatureFlagPayload returns the payload for the matching flag value, or an empty string when no payload is configured or the flag is missing/disabled. Deprecated: Use GetFeatureFlagResult instead, which returns both the flag value and payload while properly tracking feature flag usage.
+GetFeatureFlagPayload returns the payload for the matching flag value, or an empty string when no payload is configured, the configured payload is not valid JSON, or the flag is missing/disabled. Deprecated: Use GetFeatureFlagResult instead, which returns both the flag value and payload while properly tracking feature flag usage.
 
 ## Get feature flag result
 
@@ -1245,6 +1267,13 @@ type EvaluateFlagsPayload struct {
 	PersonProperties Properties
 	// GroupProperties overrides group properties used during flag evaluation, keyed by group type.
 	GroupProperties map[string]Properties
+	// PersonPropertyKeysKnownAbsent lists person property keys known to be absent.
+	// See FeatureFlagPayload.PersonPropertyKeysKnownAbsent; an invalid list makes
+	// EvaluateFlags return a ConfigError without evaluating flags.
+	PersonPropertyKeysKnownAbsent []string
+	// GroupPropertyKeysKnownAbsent lists, per group type, group property keys known to be absent.
+	// See FeatureFlagPayload.GroupPropertyKeysKnownAbsent.
+	GroupPropertyKeysKnownAbsent map[string][]string
 	// OnlyEvaluateLocally prevents fallback to remote /flags requests. Flags
 	// that cannot be resolved from loaded local definitions are omitted, and
 	// FeatureFlagEvaluations.UnresolvedFlags lists them with a reason.
@@ -1579,7 +1608,7 @@ const (
 ```
 
 ```go
-const Version = "2.9.1"
+const Version = "2.11.0"
 ```
 
 Version of the client.
@@ -1664,7 +1693,7 @@ GetFlag returns the value of the flag: a string for multivariate flags, true or 
 func (e *FeatureFlagEvaluations) GetFlagPayload(key string) string
 ```
 
-GetFlagPayload returns the raw JSON payload string for the flag, or "" if no payload is configured, the flag is unknown, or the server could not evaluate it. Unlike IsEnabled and GetFlag, it does not record an access and does not fire an event.
+GetFlagPayload returns the raw JSON payload string for the flag, or "" if no payload is configured, the configured payload is not valid JSON, the flag is unknown, or the server could not evaluate it. Unlike IsEnabled and GetFlag, it does not record an access and does not fire an event.
 
 ### `FeatureFlagEvaluations.GetFlagWithOptions`
 
@@ -2455,6 +2484,21 @@ type FeatureFlagPayload struct {
 	PersonProperties Properties
 	// GroupProperties overrides group properties used during flag evaluation, keyed by group type.
 	GroupProperties map[string]Properties
+	// PersonPropertyKeysKnownAbsent lists person property keys the caller knows the person
+	// does not have. Local evaluation treats a listed key as absent even when
+	// PersonProperties has a value for it. For a supported operator, is_not_set and the
+	// negated operators (is_not, not_icontains, not_starts_with, not_ends_with, not_regex)
+	// match, and every other operator does not, without a remote fallback and without
+	// reading the condition value. An unsupported operator, or an omitted or null
+	// condition value, stays unresolved and can still fall back to /flags.
+	// Keys starting with __posthog_person_metadata__ are ignored. Remote /flags requests
+	// send the list as person_property_keys_known_absent. At most 1000 keys, counting duplicates;
+	// a longer list fails validation with a ConfigError and nothing is evaluated.
+	PersonPropertyKeysKnownAbsent []string
+	// GroupPropertyKeysKnownAbsent lists, per group type, group property keys the caller
+	// knows the group does not have. A key applies only to its own group type and
+	// otherwise follows PersonPropertyKeysKnownAbsent. At most 1000 keys per group type.
+	GroupPropertyKeysKnownAbsent map[string][]string
 	// OnlyEvaluateLocally prevents fallback to remote /flags requests.
 	OnlyEvaluateLocally bool
 	// SendFeatureFlagEvents controls whether $feature_flag_called is captured.
@@ -2479,6 +2523,21 @@ type FeatureFlagPayloadNoKey struct {
 	PersonProperties Properties
 	// GroupProperties overrides group properties used during flag evaluation, keyed by group type.
 	GroupProperties map[string]Properties
+	// PersonPropertyKeysKnownAbsent lists person property keys the caller knows the person
+	// does not have. Local evaluation treats a listed key as absent even when
+	// PersonProperties has a value for it. For a supported operator, is_not_set and the
+	// negated operators (is_not, not_icontains, not_starts_with, not_ends_with, not_regex)
+	// match, and every other operator does not, without a remote fallback and without
+	// reading the condition value. An unsupported operator, or an omitted or null
+	// condition value, stays unresolved and can still fall back to /flags.
+	// Keys starting with __posthog_person_metadata__ are ignored. Remote /flags requests
+	// send the list as person_property_keys_known_absent. At most 1000 keys, counting duplicates;
+	// a longer list fails validation with a ConfigError and nothing is evaluated.
+	PersonPropertyKeysKnownAbsent []string
+	// GroupPropertyKeysKnownAbsent lists, per group type, group property keys the caller
+	// knows the group does not have. A key applies only to its own group type and
+	// otherwise follows PersonPropertyKeysKnownAbsent. At most 1000 keys per group type.
+	GroupPropertyKeysKnownAbsent map[string][]string
 	// OnlyEvaluateLocally prevents fallback to remote /flags requests.
 	OnlyEvaluateLocally bool
 	// SendFeatureFlagEvents is reserved for parity with single-flag payloads.
@@ -2501,7 +2560,8 @@ type FeatureFlagResult struct {
 	Enabled bool
 
 	// RawPayload is the serialized JSON payload associated with the flag variant.
-	// Nil if no payload is configured.
+	// Nil if no payload is configured, or if the configured payload is not valid
+	// JSON, in which case the SDK logs a warning and reports no payload.
 	// Use GetPayloadAs to unmarshal the payload into a specific type.
 	RawPayload *string
 
@@ -2761,6 +2821,9 @@ type FlagProperty struct {
 	Negation bool `json:"negation"`
 	// DependencyChain tracks feature flag dependencies while evaluating nested flag properties.
 	DependencyChain []string `json:"dependency_chain"`
+	// GroupTypeIndex is the group type a "group" filter reads. When nil, the filter
+	// reads the group type its condition aggregates on.
+	GroupTypeIndex *int `json:"group_type_index,omitempty"`
 }
 ```
 
@@ -2850,6 +2913,10 @@ type FlagsRequestData struct {
 	DisableGeoIP bool `json:"geoip_disable,omitempty"`
 	// FlagKeysToEvaluate asks the server to evaluate only these flag keys when non-empty.
 	FlagKeysToEvaluate []string `json:"flag_keys_to_evaluate,omitempty"`
+	// PersonPropertyKeysKnownAbsent lists person property keys the caller knows are absent.
+	PersonPropertyKeysKnownAbsent []string `json:"person_property_keys_known_absent,omitempty"`
+	// GroupPropertyKeysKnownAbsent lists, per group type, group property keys the caller knows are absent.
+	GroupPropertyKeysKnownAbsent map[string][]string `json:"group_property_keys_known_absent,omitempty"`
 }
 ```
 
@@ -3350,6 +3417,15 @@ type SendFeatureFlagsOptions struct {
 	PersonProperties Properties
 	// GroupProperties provides explicit group properties for flag evaluation.
 	GroupProperties map[string]Properties
+	// PersonPropertyKeysKnownAbsent lists person property keys known to be absent.
+	// See FeatureFlagPayload.PersonPropertyKeysKnownAbsent. A list over the limit is
+	// logged as an error, and the event is sent without $feature/<key> properties
+	// and with an empty $active_feature_flags.
+	PersonPropertyKeysKnownAbsent []string
+	// GroupPropertyKeysKnownAbsent lists, per group type, group property keys known to be absent.
+	// See FeatureFlagPayload.GroupPropertyKeysKnownAbsent. An over-limit list is handled
+	// like PersonPropertyKeysKnownAbsent.
+	GroupPropertyKeysKnownAbsent map[string][]string
 }
 ```
 

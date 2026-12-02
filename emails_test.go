@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -205,6 +206,49 @@ func TestEmailsSendCodeLeavesOutUnsetFields(t *testing.T) {
 		"subject":      "Your digest",
 		"text":         "Plain text only",
 	}, server.received()[0].Body)
+}
+
+func TestEmailsSendCodeHeadersAndTags(t *testing.T) {
+	server := newEmailServer(t, accepted("msg_1"))
+	client := newEmailClient(t, server)
+
+	_, err := client.Emails().Send(context.Background(), CodeEmail{
+		To:          "user@example.com",
+		TemplateKey: "order-shipped",
+		Subject:     "Your order shipped",
+		Text:        "On its way",
+		Headers:     map[string]string{"X-Entity-Ref-ID": "order-1234"},
+		Tags:        map[string]string{"plan": "pro", "flow": "order-shipped"},
+	})
+
+	require.NoError(t, err)
+	body := server.received()[0].Body
+	require.Equal(t, map[string]interface{}{"X-Entity-Ref-ID": "order-1234"}, body["headers"])
+	require.Equal(t, map[string]interface{}{"plan": "pro", "flow": "order-shipped"}, body["tags"])
+}
+
+func TestEmailsSendCodeLeavesOutEmptyHeadersAndTags(t *testing.T) {
+	server := newEmailServer(t, accepted("msg_1"))
+	client := newEmailClient(t, server)
+
+	_, err := client.Emails().Send(context.Background(), CodeEmail{
+		To: "user@example.com", TemplateKey: "digest", Subject: "Your digest", Text: "Plain text only",
+		Headers: map[string]string{},
+		Tags:    map[string]string{},
+	})
+
+	require.NoError(t, err)
+	require.NotContains(t, server.received()[0].Body, "headers")
+	require.NotContains(t, server.received()[0].Body, "tags")
+}
+
+func TestEmailsTemplateEmailTakesNoHeadersOrTags(t *testing.T) {
+	// The spec refuses headers and tags on a template send; Go refuses them at
+	// compile time, as long as TemplateEmail has no such fields.
+	for _, field := range []string{"Headers", "Tags"} {
+		_, ok := reflect.TypeOf(TemplateEmail{}).FieldByName(field)
+		require.False(t, ok, "TemplateEmail must not take %s", field)
+	}
 }
 
 func TestEmailsSendCodeCopies(t *testing.T) {

@@ -40,14 +40,16 @@ var (
 )
 
 // Emails sends transactional email, such as a password reset or a receipt, to
-// one recipient per call, and reads the status of an email it sent. Every v2
-// release takes every field except CodeEmail.Category, which 2.9.0 added:
-// 2.9.0 and 2.9.1 send it, and later releases refuse it. On v1, Emails needs 1.40.0 or later,
-// CodeEmail.Sensitive and CodeEmail.Tracking need 1.43.0, and CodeEmail.Cc,
-// CodeEmail.Bcc and CodeEmail.Attachments need 1.44.0. Every v1 release and
-// v2 releases before 2.1.1 call /api/projects/@current/messaging/, which is
-// going away; update to 2.1.1 or later. From 2.1.1, a self-hosted PostHog
-// older than 2026-11-18 answers with a 404.
+// one recipient per call, and reads the status of an email it sent.
+// CodeEmail.Headers and CodeEmail.Tags need 2.11.0 and are not on v1, and
+// CodeEmail.Category was added in 2.9.0, sent by releases before the one whose
+// CHANGELOG.md deprecates it, and refused by that release and later ones;
+// every other field works on every v2 release. On v1, Emails needs 1.40.0 or
+// later, CodeEmail.Sensitive and CodeEmail.Tracking need 1.43.0, and
+// CodeEmail.Cc, CodeEmail.Bcc and CodeEmail.Attachments need 1.44.0. Every v1
+// release and v2 releases before 2.1.1 call /api/projects/@current/messaging/,
+// which is going away; update to 2.1.1 or later. From 2.1.1, a self-hosted
+// PostHog older than 2026-11-18 answers with a 404.
 //
 // It needs Config.SecretKey, a project secret API key (phs_...) with the
 // transactional_email:write scope, the "Send transactional email" preset in
@@ -173,10 +175,38 @@ type CodeEmail struct {
 	//
 	// Deprecated: Use Tracking with EmailTrackingOptions.Engagement.
 	CaptureEngagement *bool
+	// Headers are header names and values that PostHog puts on the email
+	// itself, not on the HTTP request, such as
+	// {"X-Entity-Ref-ID": "order-1234"}. At most 8, each name once, ignoring
+	// case. A name is at most 77 letters, digits and hyphens: In-Reply-To,
+	// References, List-Unsubscribe, List-Unsubscribe-Post, List-Id, or an X-
+	// header other than X-PostHog- and X-SES- headers. A value is 1 to 870
+	// ASCII characters with no control characters, such as line breaks or
+	// tabs. Only an X- header takes non-ASCII text, at most 200 UTF-8 bytes.
+	// A header that PostHog sets itself keeps PostHog's value. PostHog refuses
+	// other headers with the code invalid_header. The client sends Headers as
+	// given and leaves out an empty map. TemplateEmail takes no headers, and
+	// the test sender refuses them with sandbox_fields_unsupported. Until
+	// PostHog turns headers on for the project, it refuses them with
+	// field_not_accepted. Added in posthog-go 2.11.0.
+	Headers map[string]string
+	// Tags label the email's events, such as {"plan": "pro"}. At most 10. A
+	// name is 1 to 64 letters, digits, underscores (_) and hyphens (-), and
+	// starts with a letter or digit. A value is 1 to 256 of the same
+	// characters. PostHog adds them as $email_tags to the email's sent,
+	// delivered, opened, clicked and bounced events, such as
+	// $workflows_email_sent, so you can break them down by
+	// properties.$email_tags.plan. PostHog refuses other tags with the code
+	// invalid_tag. The client sends Tags as given and leaves out an empty
+	// map. TemplateEmail takes no tags, and the test sender refuses them with
+	// sandbox_fields_unsupported. Until PostHog turns tags on for the
+	// project, it refuses them with field_not_accepted. Added in posthog-go
+	// 2.11.0.
+	Tags map[string]string
 	// Category is refused: code-sent emails are transactional only, so Send
 	// returns an EmailError with the code "invalid_form" and the field
-	// "Category" before any other check or request, and sends no email. Send marketing email
-	// through a PostHog workflow.
+	// "Category" before any other check or request, and sends no email. Send
+	// marketing email through a PostHog workflow.
 	//
 	// Deprecated: Leave Category empty.
 	Category string
@@ -310,20 +340,22 @@ type templateEmailBody struct {
 }
 
 type codeEmailBody struct {
-	To                string         `json:"to"`
-	TemplateKey       string         `json:"template_key"`
-	Subject           string         `json:"subject"`
-	HTML              string         `json:"html,omitempty"`
-	Text              string         `json:"text,omitempty"`
-	From              string         `json:"from,omitempty"`
-	ReplyTo           []string       `json:"reply_to,omitempty"`
-	Cc                []string       `json:"cc,omitempty"`
-	Bcc               []string       `json:"bcc,omitempty"`
-	Attachments       []attachment   `json:"attachments,omitempty"`
-	Sensitive         *bool          `json:"sensitive,omitempty"`
-	Tracking          *EmailTracking `json:"tracking,omitempty"`
-	CaptureEngagement *bool          `json:"capture_engagement,omitempty"`
-	DistinctID        string         `json:"distinct_id,omitempty"`
+	To                string            `json:"to"`
+	TemplateKey       string            `json:"template_key"`
+	Subject           string            `json:"subject"`
+	HTML              string            `json:"html,omitempty"`
+	Text              string            `json:"text,omitempty"`
+	From              string            `json:"from,omitempty"`
+	ReplyTo           []string          `json:"reply_to,omitempty"`
+	Cc                []string          `json:"cc,omitempty"`
+	Bcc               []string          `json:"bcc,omitempty"`
+	Attachments       []attachment      `json:"attachments,omitempty"`
+	Sensitive         *bool             `json:"sensitive,omitempty"`
+	Tracking          *EmailTracking    `json:"tracking,omitempty"`
+	CaptureEngagement *bool             `json:"capture_engagement,omitempty"`
+	Headers           map[string]string `json:"headers,omitempty"`
+	Tags              map[string]string `json:"tags,omitempty"`
+	DistinctID        string            `json:"distinct_id,omitempty"`
 }
 
 func (e TemplateEmail) prepare() (emailSend, *EmailError) {
@@ -400,6 +432,8 @@ func (e CodeEmail) prepare() (emailSend, *EmailError) {
 		Sensitive:         e.Sensitive,
 		Tracking:          e.Tracking,
 		CaptureEngagement: e.CaptureEngagement,
+		Headers:           e.Headers,
+		Tags:              e.Tags,
 		DistinctID:        e.DistinctID,
 	})
 	if err != nil {
