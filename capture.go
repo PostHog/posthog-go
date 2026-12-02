@@ -192,9 +192,10 @@ type CaptureInApi struct {
 
 // minimalFlagCalledEventAllowlist lists the only event properties kept on a
 // minimal $feature_flag_called event, per the cross-SDK contract. Everything
-// else — Config.DefaultEventProperties and request-context properties
-// included — is stripped before BeforeSend, so the hook sees the minimal shape
-// and the properties it adds are sent.
+// else is stripped before BeforeSend, including Config.DefaultEventProperties
+// and the request properties $current_url, $request_method, $request_path,
+// and $user_agent. The hook sees the minimal shape, and the properties it adds
+// are sent.
 // $geoip_disable is kept because, like $process_person_profile, it is a
 // processing-control sentinel: stripping it would silently re-enable GeoIP
 // enrichment for events from clients that disabled it. $session_id,
@@ -226,6 +227,17 @@ var minimalFlagCalledEventAllowlist = []string{
 	propertyIgnoreSentAt,
 	propertyProductTourId,
 	propertyGeoipDisable,
+	// Ingestion inputs stay without a cookieless-mode check, because cookieless
+	// mode can also come from an option or from BeforeSend. Ingestion fills $ip
+	// from the capture request only when the event has none, and that request
+	// comes from the app's server, not the visitor. In cookieless mode,
+	// ingestion hashes these values into the distinct id and session id and
+	// drops an event that lacks $raw_user_agent, $ip, or $host.
+	propertyIP,
+	"$raw_user_agent",
+	"$host",
+	"$timezone",
+	"$cookieless_extra",
 	propertyIsServer,
 	propertySessionID,
 	propertyWindowID,

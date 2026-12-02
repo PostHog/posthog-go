@@ -1,6 +1,7 @@
 package posthog
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -199,36 +200,9 @@ func TestGetFeatureFlag_Remote_GatedNoExperiment_SendsMinimalEvent(t *testing.T)
 // options, so it must keep those properties for the options to reach the wire.
 func TestMinimalFlagCalledEvent_TrimRunsBeforeBeforeSend(t *testing.T) {
 	t.Parallel()
-	type wireEvent struct {
-		Event      string                 `json:"event"`
-		Properties map[string]interface{} `json:"properties"`
-		Options    map[string]interface{} `json:"options"`
-	}
 	var mu sync.Mutex
-	var sent []wireEvent
 	var hookSaw Properties
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, capturePath) {
-			w.Write([]byte(minimalEventsFlagsResponse(true)))
-			return
-		}
-		raw, _ := io.ReadAll(r.Body)
-		body, err := decodeCaptureRequest(r.Header.Get("Content-Encoding"), raw)
-		if err != nil {
-			t.Errorf("decode capture body: %v", err)
-		}
-		var batch struct {
-			Batch []wireEvent `json:"batch"`
-		}
-		if err := json.Unmarshal(body, &batch); err != nil {
-			t.Errorf("unmarshal capture body: %v", err)
-		}
-		mu.Lock()
-		sent = append(sent, batch.Batch...)
-		mu.Unlock()
-		writeCaptureOK(w, body)
-	}))
-	t.Cleanup(server.Close)
+	server, sentEvents := newMinimalEventsWireServer(t)
 	client, capture, _ := newEvalClient(t, server, func(c *Config) {
 		c.DefaultEventProperties = NewProperties().
 			Set("app_version", "1.2.3").
@@ -253,6 +227,7 @@ func TestMinimalFlagCalledEvent_TrimRunsBeforeBeforeSend(t *testing.T) {
 		t.Fatalf("GetFeatureFlag error: %v", err)
 	}
 	waitForEventCount(capture, 1, 5*time.Second)
+	sent := sentEvents()
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -510,6 +485,7 @@ func TestMinimalFlagCalledEventProperties_KeepsExactlyAllowlist(t *testing.T) {
 		propertyCookielessMode, propertyIgnoreSentAt, propertyProductTourId, propertyGeoipDisable,
 		propertyIsServer, propertySessionID, propertyWindowID, "$device_id",
 		propertyLib, propertyLibVersion,
+		propertyIP, "$raw_user_agent", "$host", "$timezone", "$cookieless_extra",
 	}
 	props := NewProperties()
 	for _, key := range want {
@@ -649,4 +625,142 @@ func TestFetchNewFeatureFlags_304PreservesMinimalGate(t *testing.T) {
 	if !poller.getMinimalFlagCalledEvents() {
 		t.Error("expected a 304 refresh to preserve the minimal gate")
 	}
+}
+
+// ingestionInputProperties returns the ingestion inputs, other than
+// $cookieless_mode, that a minimal event keeps without a cookieless-mode check.
+func ingestionInputProperties() Properties {
+	return NewProperties().
+		Set(propertyIP, "203.0.113.7").
+		Set("$raw_user_agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)").
+		Set("$host", "app.example.com").
+		Set("$timezone", "Europe/London").
+		Set("$cookieless_extra", "tenant-7")
+}
+
+func assertHasProperties(t *testing.T, props map[string]interface{}, want Properties) {
+	t.Helper()
+	for key, value := range want {
+		if got, ok := props[key]; !ok || got != value {
+			t.Errorf("expected %s=%v, got %v (present=%v)", key, value, got, ok)
+		}
+	}
+}
+
+func assertLacksProperties(t *testing.T, props map[string]interface{}, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		if value, ok := props[key]; ok {
+			t.Errorf("expected %s to be stripped, got %v", key, value)
+		}
+	}
+}
+
+type minimalWireEvent struct {
+	Event      string                 `json:"event"`
+	Properties map[string]interface{} `json:"properties"`
+	Options    map[string]interface{} `json:"options"`
+}
+
+// newMinimalEventsWireServer serves a gated /flags response and records the
+// events that reach the capture endpoint, options included.
+func newMinimalEventsWireServer(t *testing.T) (*httptest.Server, func() []minimalWireEvent) {
+	t.Helper()
+	var mu sync.Mutex
+	var sent []minimalWireEvent
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, capturePath) {
+			w.Write([]byte(minimalEventsFlagsResponse(true)))
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		body, err := decodeCaptureRequest(r.Header.Get("Content-Encoding"), raw)
+		if err != nil {
+			t.Errorf("decode capture body: %v", err)
+		}
+		var batch struct {
+			Batch []minimalWireEvent `json:"batch"`
+		}
+		if err := json.Unmarshal(body, &batch); err != nil {
+			t.Errorf("unmarshal capture body: %v", err)
+		}
+		mu.Lock()
+		sent = append(sent, batch.Batch...)
+		mu.Unlock()
+		writeCaptureOK(w, body)
+	}))
+	t.Cleanup(server.Close)
+	return server, func() []minimalWireEvent {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]minimalWireEvent(nil), sent...)
+	}
+}
+
+func TestGetFeatureFlag_MinimalEventKeepsIngestionInputs(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name             string
+		cookielessOption bool
+	}{
+		{name: "outside cookieless mode", cookielessOption: false},
+		{name: "cookieless mode set as a default option", cookielessOption: true},
+	}
+	for _, test := range tests {
+		test := test
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			server, sent := newMinimalEventsWireServer(t)
+			client, capture, _ := newEvalClient(t, server, func(c *Config) {
+				c.DefaultEventProperties = NewProperties().
+					Merge(ingestionInputProperties()).
+					Set(propertyCurrentURL, "https://api.example.com/api/checkout").
+					Set("$browser", "Chrome").
+					Set("app_version", "1.2.3")
+				if test.cookielessOption {
+					c.DefaultEventOptions = NewOptions().Set("cookieless_mode", true)
+				}
+			})
+
+			if _, err := client.GetFeatureFlag(FeatureFlagPayload{Key: "plain-flag", DistinctId: "user-1"}); err != nil {
+				t.Fatalf("GetFeatureFlag error: %v", err)
+			}
+			waitForEventCount(capture, 1, 5*time.Second)
+
+			events := sent()
+			if len(events) != 1 || events[0].Event != "$feature_flag_called" {
+				t.Fatalf("expected one $feature_flag_called on the wire, got %+v", events)
+			}
+			event := events[0]
+			assertHasProperties(t, event.Properties, ingestionInputProperties())
+			assertLacksProperties(t, event.Properties, propertyCurrentURL, "$browser", "app_version")
+			if test.cookielessOption && event.Options["cookieless_mode"] != true {
+				t.Errorf("expected options.cookieless_mode=true, got %v", event.Options)
+			}
+		})
+	}
+}
+
+func TestEvaluateFlagsWithContext_MinimalEventKeepsRequestIPAndStripsRequestURL(t *testing.T) {
+	t.Parallel()
+	server := newMinimalEventsRemoteServer(t, minimalEventsFlagsResponse(true))
+	client, capture, _ := newEvalClient(t, server)
+
+	req := httptest.NewRequest(http.MethodGet, "https://api.example.com/api/checkout", nil)
+	req.RemoteAddr = "203.0.113.7:4321"
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)")
+	ctx := WithRequestContext(context.Background(), ExtractRequestContext(req, false))
+
+	snap, err := EvaluateFlagsWithContext(ctx, client, EvaluateFlagsPayload{DistinctId: "user-1"})
+	if err != nil {
+		t.Fatalf("EvaluateFlagsWithContext error: %v", err)
+	}
+	snap.IsEnabled("plain-flag")
+
+	event := findEvent(waitForEventCount(capture, 1, 5*time.Second), "$feature_flag_called", "plain-flag")
+	if event == nil {
+		t.Fatal("expected $feature_flag_called for plain-flag")
+	}
+	assertHasProperties(t, event.Properties, NewProperties().Set(propertyIP, "203.0.113.7"))
+	assertLacksProperties(t, event.Properties, propertyCurrentURL, propertyRequestMethod, propertyRequestPath, propertyUserAgent)
 }
