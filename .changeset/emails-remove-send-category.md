@@ -2,4 +2,4 @@
 "posthog-go": patch
 ---
 
-Remove `Category` from `CodeEmail`. Code-sent emails are staying strictly transactional, so message category support on code sends is reverted. `v2.9.0` shipped it shortly before this decision while the server feature flag was disabled.
+Deprecate `CodeEmail.Category`. Code-sent emails are staying strictly transactional, and the server feature flag for categories on code sends is off. A `CodeEmail` that sets `Category` is now refused with `invalid_form` before any request and never sends the field; send marketing email through a PostHog workflow. Sends without `Category` are unchanged.
