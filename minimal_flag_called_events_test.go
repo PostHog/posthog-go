@@ -485,7 +485,7 @@ func TestMinimalFlagCalledEventProperties_KeepsExactlyAllowlist(t *testing.T) {
 		propertyCookielessMode, propertyIgnoreSentAt, propertyProductTourId, propertyGeoipDisable,
 		propertyIsServer, propertySessionID, propertyWindowID, "$device_id",
 		propertyLib, propertyLibVersion,
-		propertyIP, "$raw_user_agent", "$host", "$timezone", "$cookieless_extra",
+		propertyIP, propertyRawUserAgent, propertyHost, propertyTimezone, propertyCookielessExtra,
 	}
 	props := NewProperties()
 	for _, key := range want {
@@ -632,10 +632,10 @@ func TestFetchNewFeatureFlags_304PreservesMinimalGate(t *testing.T) {
 func ingestionInputProperties() Properties {
 	return NewProperties().
 		Set(propertyIP, "203.0.113.7").
-		Set("$raw_user_agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)").
-		Set("$host", "app.example.com").
-		Set("$timezone", "Europe/London").
-		Set("$cookieless_extra", "tenant-7")
+		Set(propertyRawUserAgent, "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)").
+		Set(propertyHost, "app.example.com").
+		Set(propertyTimezone, "Europe/London").
+		Set(propertyCookielessExtra, "tenant-7")
 }
 
 func assertHasProperties(t *testing.T, props map[string]interface{}, want Properties) {
@@ -674,10 +674,7 @@ func newMinimalEventsWireServer(t *testing.T) (*httptest.Server, func() []minima
 			return
 		}
 		raw, _ := io.ReadAll(r.Body)
-		body, err := decodeCaptureRequest(r.Header.Get("Content-Encoding"), raw)
-		if err != nil {
-			t.Errorf("decode capture body: %v", err)
-		}
+		body := decodeCaptureBody(t, r.Header.Get("Content-Encoding"), raw)
 		var batch struct {
 			Batch []minimalWireEvent `json:"batch"`
 		}
