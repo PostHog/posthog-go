@@ -2012,10 +2012,36 @@ func isDeviceBucketed(flag FeatureFlag) bool {
 }
 
 func getBucketingID(flag FeatureFlag, distinctId string, deviceId *string) string {
-	if isDeviceBucketed(flag) && deviceId != nil {
+	if isDeviceBucketed(flag) && deviceId != nil && *deviceId != "" {
 		return *deviceId
 	}
 	return distinctId
+}
+
+func isMissingDeviceID(flag FeatureFlag, deviceId *string) bool {
+	return isDeviceBucketed(flag) && (deviceId == nil || *deviceId == "")
+}
+
+// conditionNeedsBucketingHash mirrors condition_needs_bucketing_hash in
+// rust/feature-flags/src/flags/flag_operations.rs: a single reachable variant
+// still needs the hash, since hashes past its share map to no variant.
+func conditionNeedsBucketingHash(flag FeatureFlag, condition FeatureFlagCondition) bool {
+	if condition.RolloutPercentage != nil && *condition.RolloutPercentage < 100 {
+		return true
+	}
+	multivariate := flag.Filters.Multivariate
+	if multivariate == nil {
+		return false
+	}
+	if condition.Variant != nil && containsVariant(multivariate.Variants, *condition.Variant) {
+		return false
+	}
+	for _, variant := range multivariate.Variants {
+		if variant.RolloutPercentage != nil && *variant.RolloutPercentage > 0 {
+			return *variant.RolloutPercentage < 100
+		}
+	}
+	return false
 }
 
 func getVariantLookupTable(flag FeatureFlag) []FlagVariantMeta {
@@ -2067,6 +2093,7 @@ func (poller *FeatureFlagsPoller) matchFeatureFlagProperties(
 		return holdoutVariant, nil
 	}
 	bucketingId := getBucketingID(flag, distinctId, deviceId)
+	missingDeviceID := isMissingDeviceID(flag, inputs.deviceId)
 
 	flagAggregation := flag.Filters.AggregationGroupTypeIndex
 	groupTypeMapping := state.groups
@@ -2134,6 +2161,14 @@ func (poller *FeatureFlagsPoller) matchFeatureFlagProperties(
 			default:
 				return nil, err
 			}
+		}
+
+		// Without the device id, a person condition whose outcome depends on the hash
+		// can't be bucketed locally; the flags service skips it rather than hash the
+		// distinct id.
+		if err == nil && matchResult != conditionNoMatch && conditionAggregation == nil && missingDeviceID && conditionNeedsBucketingHash(flag, condition) {
+			inconclusiveReason = pickUnresolvedReason(inconclusiveReason, UnresolvedFlagReasonMissingContext)
+			continue
 		}
 
 		switch matchResult {
@@ -3587,7 +3622,7 @@ func getHoldoutVariant(flag FeatureFlag, distinctId string, deviceId *string) (v
 
 	percentage := math.Min(math.Max(*holdout.ExclusionPercentage, 0), 100)
 	if percentage != 100 {
-		if flag.Filters.AggregationGroupTypeIndex == nil && isDeviceBucketed(flag) && (deviceId == nil || *deviceId == "") {
+		if flag.Filters.AggregationGroupTypeIndex == nil && isMissingDeviceID(flag, deviceId) {
 			return "", false, errHoldoutMissingDeviceID.withReason(UnresolvedFlagReasonMissingContext)
 		}
 		if holdoutHash(getBucketingID(flag, distinctId, deviceId)) > percentage/100 {

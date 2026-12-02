@@ -228,6 +228,46 @@ func TestGroupFlagWithoutGroupKeyEvaluatesPersonConditions(t *testing.T) {
 	}
 }
 
+// On a group flag, a person condition buckets on the supplied device id rather than being
+// skipped as if the device id were missing.
+func TestDeviceBucketedGroupFlagPersonConditionUsesSuppliedDeviceID(t *testing.T) {
+	t.Parallel()
+	deviceCheckout := func(earlyExit bool, conditions ...string) string {
+		return `{"flags": [{"key": "checkout", "active": true, "bucketing_identifier": "device_id", "filters": {"aggregation_group_type_index": 0, "early_exit": ` +
+			strconv.FormatBool(earlyExit) + `, "groups": [` + strings.Join(conditions, ",") + `]}}], "group_type_mapping": {"0": "company"}, "cohorts": {}}`
+	}
+	personCondition := func(rollout int) string {
+		return `{"aggregation_group_type_index": null, "properties": [], "rollout_percentage": ` + strconv.Itoa(rollout) + `}`
+	}
+	tests := map[string]struct {
+		definitions string
+		deviceId    string
+		want        interface{}
+	}{
+		// "device-1" hashes inside a 50% rollout of "checkout"; "user-123" and "device-4" hash outside it.
+		"excluded by an early-exit person condition": {deviceCheckout(true, personCondition(0), companyConditionForEveryone), "device-1", false},
+		"device id inside the rollout":               {deviceCheckout(false, personCondition(50)), "device-1", true},
+		"device id outside the rollout":              {deviceCheckout(false, personCondition(50)), "device-4", false},
+	}
+	for name, tt := range tests {
+		tt := tt
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client, _, remoteCalls := newUnresolvedFlagsClient(t, tt.definitions, remoteNoFlags)
+			value, err := client.GetFeatureFlag(FeatureFlagPayload{
+				Key:                 "checkout",
+				DistinctId:          "user-123",
+				DeviceId:            stringPtr(tt.deviceId),
+				Groups:              Groups{"company": "acme"},
+				OnlyEvaluateLocally: true,
+			})
+			require.NoError(t, err)
+			require.Equal(t, tt.want, value)
+			require.Zero(t, remoteCalls.Load())
+		})
+	}
+}
+
 // With a usable group key, a person condition on a group flag still reads person properties.
 func TestGroupFlagWithGroupKeyEvaluatesPersonConditionOnPersonProperties(t *testing.T) {
 	t.Parallel()

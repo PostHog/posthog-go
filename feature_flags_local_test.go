@@ -4639,6 +4639,129 @@ func TestFeatureFlagDeviceIDBucketingLocalEvaluation(t *testing.T) {
 	require.Equal(t, expectedDevice, enabled)
 }
 
+func TestDeviceBucketedConditionWithoutDeviceID(t *testing.T) {
+	poller := &FeatureFlagsPoller{}
+	deviceFlag := func(condition FeatureFlagCondition, multivariate *Variants) FeatureFlag {
+		return FeatureFlag{
+			Key:                 "device-flag",
+			Active:              true,
+			BucketingIdentifier: stringPtr(bucketingIdentifierDevice),
+			Filters:             Filter{Groups: []FeatureFlagCondition{condition}, Multivariate: multivariate},
+		}
+	}
+	splitVariants := &Variants{Variants: []FlagVariant{
+		{Key: "control", RolloutPercentage: floatPtr(50)},
+		{Key: "test", RolloutPercentage: floatPtr(50)},
+	}}
+
+	for name, flag := range map[string]FeatureFlag{
+		"partial rollout":     deviceFlag(FeatureFlagCondition{RolloutPercentage: floatPtr(50)}, nil),
+		"multivariate split":  deviceFlag(FeatureFlagCondition{RolloutPercentage: floatPtr(100)}, splitVariants),
+		"single variant":      deviceFlag(FeatureFlagCondition{RolloutPercentage: floatPtr(100)}, &Variants{Variants: []FlagVariant{{Key: "control", RolloutPercentage: floatPtr(60)}}}),
+		"invalid variant pin": deviceFlag(FeatureFlagCondition{RolloutPercentage: floatPtr(100), Variant: stringPtr("missing")}, splitVariants),
+	} {
+		// "user-1" hashes inside the 50% rollout and "user-2" outside it, so bucketing
+		// on the distinct id would give a definitive true or false.
+		for _, distinctId := range []string{"user-1", "user-2"} {
+			for deviceName, deviceId := range map[string]*string{"nil": nil, "empty": stringPtr("")} {
+				t.Run(name+"/"+distinctId+"/"+deviceName, func(t *testing.T) {
+					value, err := poller.computeFlagLocally(flag, distinctId, deviceId, nil, nil, nil, nil, nil)
+					var inconclusive *InconclusiveMatchError
+					require.ErrorAs(t, err, &inconclusive)
+					require.Equal(t, UnresolvedFlagReasonMissingContext, inconclusive.Reason)
+					require.Equal(t, false, value)
+				})
+			}
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		flag FeatureFlag
+		want interface{}
+	}{
+		"full rollout":        {deviceFlag(FeatureFlagCondition{RolloutPercentage: floatPtr(100)}, nil), true},
+		"no rollout":          {deviceFlag(FeatureFlagCondition{}, nil), true},
+		"pinned variant":      {deviceFlag(FeatureFlagCondition{RolloutPercentage: floatPtr(100), Variant: stringPtr("test")}, splitVariants), "test"},
+		"full single variant": {deviceFlag(FeatureFlagCondition{RolloutPercentage: floatPtr(100)}, &Variants{Variants: []FlagVariant{{Key: "control", RolloutPercentage: floatPtr(0)}, {Key: "test", RolloutPercentage: floatPtr(100)}}}), "test"},
+		"properties don't match": {deviceFlag(FeatureFlagCondition{
+			RolloutPercentage: floatPtr(50),
+			Properties:        []FlagProperty{{Key: "plan", Type: "person", Operator: "exact", Value: "pro"}},
+		}, nil), false},
+	} {
+		t.Run("hash independent/"+name, func(t *testing.T) {
+			value, err := poller.computeFlagLocally(tc.flag, "user-1", nil, nil, Properties{"plan": "free"}, nil, nil, nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, value)
+		})
+	}
+
+	t.Run("group condition still matches", func(t *testing.T) {
+		groupTypeIndex := uint8(0)
+		flag := deviceFlag(FeatureFlagCondition{RolloutPercentage: floatPtr(50)}, nil)
+		flag.Filters.Groups = append(flag.Filters.Groups, FeatureFlagCondition{
+			RolloutPercentage:         floatPtr(100),
+			AggregationGroupTypeIndex: &groupTypeIndex,
+		})
+		state := &flagsState{
+			flagsByKey: map[string]FeatureFlag{flag.Key: flag},
+			groups:     map[string]string{"0": "organization"},
+		}
+		value, err := poller.computeFlagLocally(
+			flag, "user-1", nil, Groups{"organization": "acme"}, nil,
+			map[string]Properties{"organization": {}}, nil, nil, state,
+		)
+		require.NoError(t, err)
+		require.Equal(t, true, value)
+	})
+}
+
+func TestFeatureFlagDeviceIDBucketingWithoutDeviceIDFallsBackToRemote(t *testing.T) {
+	var remoteCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveCaptureOK(w, r) {
+			return
+		}
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/flags/definitions"):
+			w.Write([]byte(fixture("feature_flag/test-device-id-bucketing.json")))
+		case strings.HasPrefix(r.URL.Path, "/flags"):
+			remoteCalls.Add(1)
+			w.Write([]byte(`{"flags": {"device-bucket-flag": {"key": "device-bucket-flag", "enabled": false}}}`))
+		default:
+			t.Errorf("Unknown request made by library: %s", r.URL.String())
+		}
+	}))
+	defer server.Close()
+
+	client, _ := NewWithConfig("Csyjlnlun3OzyNJAafdlv", Config{
+		SecretKey: "some very secret key",
+		Endpoint:  server.URL,
+	})
+	defer client.Close()
+
+	// "distinct-123" hashes inside the 50% rollout, so bucketing on it would return true.
+	require.True(t, checkIfSimpleFlagEnabled("device-bucket-flag", "distinct-123", 50))
+
+	for name, deviceId := range map[string]*string{"nil": nil, "empty": Ptr("")} {
+		t.Run(name, func(t *testing.T) {
+			payload := FeatureFlagPayload{Key: "device-bucket-flag", DistinctId: "distinct-123", DeviceId: deviceId}
+
+			payload.OnlyEvaluateLocally = true
+			_, err := client.GetFeatureFlag(payload)
+			var inconclusive *InconclusiveMatchError
+			require.ErrorAs(t, err, &inconclusive)
+			require.Equal(t, UnresolvedFlagReasonMissingContext, inconclusive.Reason)
+			calls := remoteCalls.Load()
+
+			payload.OnlyEvaluateLocally = false
+			enabled, err := client.GetFeatureFlag(payload)
+			require.NoError(t, err)
+			require.Equal(t, false, enabled)
+			require.Equal(t, calls+1, remoteCalls.Load())
+		})
+	}
+}
+
 func TestFeatureFlagWithFalseVariant(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveCaptureOK(w, r) {
