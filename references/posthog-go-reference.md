@@ -843,6 +843,18 @@ type CodeEmail struct {
 	//
 	// Deprecated: Use Tracking with EmailTrackingOptions.Engagement.
 	CaptureEngagement *bool
+	// Category is the key of one of the project's message categories, such
+	// as "newsletter". A marketing category skips recipients who opted out of
+	// it or of all marketing email, fills {{ unsubscribe_url }} with the
+	// recipient's preferences link, and adds List-Unsubscribe headers. A
+	// marketing email can't have Cc or Bcc. PostHog refuses a send with the
+	// error code "category_not_found" when the project has no category with
+	// this key, and "marketing_copies_unsupported" when a marketing email has
+	// Cc or Bcc. It refuses a marketing email with Attachments with
+	// "workflow_can_wait", and a marketing email from a project without a
+	// verified sending domain, which would go out from the PostHog test
+	// sender, with "sandbox_fields_unsupported".
+	Category string
 	// DistinctID is the recipient's distinct ID in your product. The email's
 	// events go to this person. Without it, they go to a person whose distinct
 	// ID is the email address.
@@ -856,7 +868,7 @@ type CodeEmail struct {
 }
 ```
 
-CodeEmail sends content your code rendered, named by a key. PostHog sends the subject and bodies as is and never stores them; it keeps attachments, as Attachments says. To send a React email, render it to HTML in your app and pass the HTML.
+CodeEmail sends content your code rendered, named by a key. PostHog sends the subject and bodies as is and never stores them; it keeps attachments, as Attachments says. To send a React email, render it to HTML in your app and pass the HTML. PostHog refuses a send whose TemplateKey names a template in a marketing category with the error code "marketing\_template".
 
 ### `Email`
 
@@ -912,7 +924,7 @@ type EmailError struct {
 
 EmailError reports that PostHog did not queue the email or return its status, or that the client could not tell whether it did. Every error that Emails returns is an \*EmailError; read it with errors.As.
 
-Branch on Code, PostHog's stable error code such as "recipient\_suppressed", or an SDK code such as "network\_error" or "missing\_app\_host". Name is its coarse category. The error never holds the secret key or the request body.
+Branch on Code, PostHog's stable error code such as "recipient\_suppressed" or "category\_not\_found", or an SDK code such as "network\_error" or "missing\_app\_host". Name is its coarse category. The error never holds the secret key or the request body.
 
 #### `EmailError.Error`
 
@@ -988,9 +1000,10 @@ type EmailStatus struct {
 	CreatedAt time.Time
 	// StatusAt is when the email reached its current status.
 	StatusAt time.Time
-	// Reason says why a failed email was not sent, such as "provider_error" or
-	// "recipient_suppressed", or gives the bounce type of a bounced email:
-	// "hard", "soft" or "unknown". It is empty otherwise.
+	// Reason says why a failed email was not sent, such as "provider_error",
+	// "recipient_suppressed" or "recipient_opted_out", or gives the bounce
+	// type of a bounced email: "hard", "soft" or "unknown". It is empty
+	// otherwise.
 	Reason string
 }
 ```
@@ -1095,7 +1108,7 @@ type Emails interface {
 }
 ```
 
-Emails sends transactional email, such as a password reset or a receipt, to one recipient per call, and reads the status of an email it sent. Every v2 release takes every field. On v1, Emails needs 1.40.0 or later, CodeEmail.Sensitive and CodeEmail.Tracking need 1.43.0, and CodeEmail.Cc, CodeEmail.Bcc and CodeEmail.Attachments need 1.44.0. Every v1 release and v2 releases before 2.1.1 call /api/projects/@current/messaging/, which is going away; update to 2.1.1 or later. From 2.1.1, a self-hosted PostHog older than 2026-11-18 answers with a 404.
+Emails sends transactional email, such as a password reset or a receipt, and marketing email in one of the project's message categories, to one recipient per call, and reads the status of an email it sent. CodeEmail.Category needs the first release whose CHANGELOG.md lists it; every other field works on every v2 release. On v1, Emails needs 1.40.0 or later, CodeEmail.Sensitive and CodeEmail.Tracking need 1.43.0, and CodeEmail.Cc, CodeEmail.Bcc and CodeEmail.Attachments need 1.44.0. Every v1 release and v2 releases before 2.1.1 call /api/projects/@current/messaging/, which is going away; update to 2.1.1 or later. From 2.1.1, a self-hosted PostHog older than 2026-11-18 answers with a 404.
 
 It needs Config.SecretKey, a project secret API key (phs\_...) with the transactional\_email:write scope, the "Send transactional email" preset in your project settings. A key with only transactional\_email:read can read statuses but not send. Keys made with hog\_flow:write still work. Requests go to Config.AppHost, or to the PostHog Cloud app host of Config.Endpoint.
 
@@ -1145,7 +1158,7 @@ type TemplateEmail struct {
 }
 ```
 
-TemplateEmail sends an email template made transactional in PostHog, by its ID. The template sets its own sender, subject and content, and follows the project's engagement setting.
+TemplateEmail sends an email template made transactional in PostHog, by its ID. The template sets its own sender, subject and content, and follows the project's engagement setting. A template made in PostHog sends transactional email only: PostHog refuses a send of a template in a marketing category with the error code "marketing\_template".
 
 ## Flush
 
@@ -1566,7 +1579,7 @@ const (
 ```
 
 ```go
-const Version = "2.8.0"
+const Version = "2.9.0"
 ```
 
 Version of the client.
@@ -1643,7 +1656,7 @@ Calls to IsEnabled and GetFlag fire $feature\_flag\_called (deduped per (distinc
 func (e *FeatureFlagEvaluations) GetFlag(key string) interface{}
 ```
 
-GetFlag returns the value of the flag: a string for multivariate flags, true or false for boolean flags, or nil for unknown flags. The first call for a given key fires $feature\_flag\_called with full evaluation metadata; subsequent calls with the same response are deduped.
+GetFlag returns the value of the flag: a string for multivariate flags, true or false for boolean flags, or nil for unknown flags and flags the server could not evaluate. The first call for a given key fires $feature\_flag\_called with full evaluation metadata; subsequent calls with the same response are deduped.
 
 ### `FeatureFlagEvaluations.GetFlagPayload`
 
@@ -1651,7 +1664,7 @@ GetFlag returns the value of the flag: a string for multivariate flags, true or 
 func (e *FeatureFlagEvaluations) GetFlagPayload(key string) string
 ```
 
-GetFlagPayload returns the raw JSON payload string for the flag, or "" if no payload is configured or the flag is unknown. Unlike IsEnabled and GetFlag, it does not record an access and does not fire an event.
+GetFlagPayload returns the raw JSON payload string for the flag, or "" if no payload is configured, the flag is unknown, or the server could not evaluate it. Unlike IsEnabled and GetFlag, it does not record an access and does not fire an event.
 
 ### `FeatureFlagEvaluations.GetFlagWithOptions`
 
