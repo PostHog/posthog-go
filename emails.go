@@ -131,14 +131,16 @@ type CodeEmail struct {
 	// logs and status group under it in PostHog. Letters, digits, hyphens and
 	// underscores, at most 400.
 	TemplateKey string
-	Subject     string
+	// Subject is the email subject line.
+	Subject string
 	// HTML is the HTML body. Set HTML, Text or both.
 	HTML string
 	// Text is the plain-text body. Without it, PostHog derives it from HTML.
 	Text string
 	// From is a verified sender, such as "Acme <security@example.com>".
 	// Without it, PostHog sends from the project's default sender.
-	From    string
+	From string
+	// ReplyTo lists addresses that receive replies to the email.
 	ReplyTo []string
 	// Cc are bare addresses, such as "finance@example.com", that get a copy
 	// the other recipients see. At most 10.
@@ -310,9 +312,12 @@ type SendEmailResult struct {
 
 // EmailWarning is a warning PostHog returned with a queued email.
 type EmailWarning struct {
-	Code    string
+	// Code is PostHog's machine-readable warning code.
+	Code string
+	// Message describes the warning.
 	Message string
-	Fix     string
+	// Fix suggests how to address the warning, when present.
+	Fix string
 }
 
 // EmailStatus is what happened to an email that Emails.Send queued.

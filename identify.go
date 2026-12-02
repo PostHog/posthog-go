@@ -7,8 +7,22 @@ import (
 var _ Message = (*Identify)(nil)
 
 // Identify represents an identify call that sets person properties for a user.
-// Enqueue validates that DistinctId is set, fills Type, Uuid, Timestamp, and
-// DisableGeoIP, then sends the message as a $identify event.
+// Enqueue validates that DistinctId is non-blank, fills Type, Uuid, Timestamp,
+// and DisableGeoIP, then sends the message as a $identify event.
+//
+// Use the same DistinctId your frontend passes to posthog.identify() so server
+// events, session replays, error tracking, and flags link to one person. Prefer
+// $set or $set_once on Capture when you only need to update person properties.
+//
+// Properties is sent directly as $set. Put event-level keys such as
+// $anon_distinct_id or $set_once in EventProperties instead.
+//
+//	_ = client.Enqueue(posthog.Identify{
+//		DistinctId: "user_123",
+//		Properties: posthog.NewProperties().
+//			Set("email", "john@example.com").
+//			Set("plan", "pro"),
+//	})
 type Identify struct {
 	// Type is reserved for SDK serialization and is overwritten by Enqueue.
 	// Deprecated: this field is ignored by PostHog ingestion and is kept for backwards compatibility.
