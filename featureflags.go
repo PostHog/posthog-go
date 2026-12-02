@@ -1537,6 +1537,7 @@ func (poller *FeatureFlagsPoller) GetFeatureFlag(flagConfig FeatureFlagPayload) 
 
 	if err != nil {
 		poller.Logger.Warnf("Unable to compute flag locally (%s) - %s", flagConfig.Key, err)
+		result = nil
 	}
 
 	if (err != nil || result == nil) && !flagConfig.OnlyEvaluateLocally {
@@ -1639,6 +1640,8 @@ func (poller *FeatureFlagsPoller) GetFeatureFlagWithPayload(flagConfig FeatureFl
 
 	if err != nil {
 		poller.Logger.Warnf("Unable to compute flag locally (%s) - %s", flagConfig.Key, err)
+		// An inconclusive match can come back with false, which is not an evaluated value.
+		result = nil
 	}
 
 	// Try to resolve payload from local evaluation result using pre-decoded payloads

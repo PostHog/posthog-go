@@ -1885,3 +1885,37 @@ func TestFailedRemoteFlagIsNotADecision(t *testing.T) {
 	require.Equal(t, true, capturedFlags["beta-ui"])
 	require.NotContains(t, capturedFlags, "checkout")
 }
+
+func TestGetFeatureFlagResult_InconclusiveLocalOnlyReturnsNoResult(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		definition string
+		want       UnresolvedFlagReason
+	}{
+		{"missing person property", `{"key": "checkout", "active": true, "filters": {"groups": [{"properties": [{"key": "plan", "type": "person", "operator": "exact", "value": "pro"}], "rollout_percentage": 100}]}}`, UnresolvedFlagReasonMissingContext},
+		{"experience continuity", `{"key": "checkout", "active": true, "ensure_experience_continuity": true, "filters": {"groups": [{"properties": [], "rollout_percentage": 100}]}}`, UnresolvedFlagReasonExperienceContinuity},
+	}
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cli, capture, remoteCalls := newUnresolvedFlagsClient(t, localDefinitions(tt.definition), remoteNoFlags)
+
+			result, err := cli.GetFeatureFlagResult(FeatureFlagPayload{Key: "checkout", DistinctId: "user-123", OnlyEvaluateLocally: true})
+			var inconclusive *InconclusiveMatchError
+			require.ErrorAs(t, err, &inconclusive)
+			require.Equal(t, tt.want, inconclusive.Reason)
+			require.Nil(t, result)
+			require.Zero(t, remoteCalls.Load())
+
+			value, _, err := cli.(*client).featureFlagsPoller.GetFeatureFlag(FeatureFlagPayload{Key: "checkout", DistinctId: "user-123", OnlyEvaluateLocally: true})
+			require.ErrorAs(t, err, &inconclusive)
+			require.Nil(t, value)
+
+			event := findEvent(flushAndWaitForEvents(t, cli, capture), "$feature_flag_called", "checkout")
+			require.NotNil(t, event)
+			require.Nil(t, event.Properties["$feature_flag_response"])
+		})
+	}
+}
