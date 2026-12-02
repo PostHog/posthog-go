@@ -195,3 +195,44 @@ func TestDisabledEnqueueAIDoesNotStartTheAILane(t *testing.T) {
 	require.ErrorIs(t, c.EnqueueAI(Capture{DistinctId: "user-123", Event: "$ai_generation"}), ErrSDKDisabled)
 	require.Nil(t, c.(*client).ai.Load())
 }
+
+func TestEnableReloadsFlagDefinitionsWhenAPollWasSkipped(t *testing.T) {
+	var polls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/flags/definitions" {
+			polls.Add(1)
+		}
+		_, _ = w.Write([]byte(`{"flags": []}`))
+	}))
+	defer server.Close()
+
+	var tick atomic.Int64
+	tick.Store(int64(5 * time.Millisecond))
+	client, err := NewWithConfig("test-api-key", Config{
+		Endpoint:                    server.URL,
+		SecretKey:                   "phs_test",
+		Logger:                      testLogger{},
+		NextFeatureFlagsPollingTick: func() time.Duration { return time.Duration(tick.Load()) },
+	})
+	require.NoError(t, err)
+	defer client.Close()
+	require.Eventually(t, func() bool { return polls.Load() > 0 }, time.Second, time.Millisecond)
+
+	client.(Disabler).Disable()
+	// Let ticks be skipped while disabled, then push the next tick far away.
+	time.Sleep(50 * time.Millisecond)
+	tick.Store(int64(time.Hour))
+	time.Sleep(50 * time.Millisecond)
+	paused := polls.Load()
+
+	client.(Disabler).Enable()
+	require.Eventually(t, func() bool { return polls.Load() > paused }, time.Second, time.Millisecond,
+		"Enable reloads definitions when a poll was skipped")
+
+	// With no skipped poll, a Disable/Enable cycle does not fetch.
+	reloaded := polls.Load()
+	client.(Disabler).Disable()
+	client.(Disabler).Enable()
+	time.Sleep(50 * time.Millisecond)
+	require.Equal(t, reloaded, polls.Load())
+}

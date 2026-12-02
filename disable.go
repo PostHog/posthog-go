@@ -14,9 +14,12 @@ type Disabler interface {
 	// call are still delivered by Flush, Close and the regular flush interval.
 	Disable()
 
-	// Enable lets a client disabled with Disable send data again. It does
-	// nothing on a client built disabled, with Config.Disabled or without a
-	// valid project API key.
+	// Enable lets a client disabled with Disable send data again. If a
+	// scheduled poll for local feature flag definitions was skipped while
+	// disabled, Enable starts a reload in the background without waiting for
+	// it; call ReloadFeatureFlagsWithContext to wait for fresh definitions.
+	// Enable does nothing on a client built disabled, with Config.Disabled or
+	// without a valid project API key.
 	Enable()
 
 	// IsEnabled reports whether the client can send data. It returns false
@@ -35,7 +38,7 @@ func (c *client) Disable() {
 	defer c.disableMu.Unlock()
 	c.disabled.Store(true)
 	if c.featureFlagsPoller != nil {
-		c.featureFlagsPoller.paused.Store(true)
+		c.featureFlagsPoller.setPaused(true)
 	}
 }
 
@@ -45,7 +48,7 @@ func (c *client) Enable() {
 	defer c.disableMu.Unlock()
 	c.disabled.Store(false)
 	if c.featureFlagsPoller != nil {
-		c.featureFlagsPoller.paused.Store(false)
+		c.featureFlagsPoller.setPaused(false)
 	}
 }
 

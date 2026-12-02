@@ -279,8 +279,11 @@ type FeatureFlagsPoller struct {
 	shutdown                        chan bool
 	shutdownDone                    chan bool
 	forceReload                     chan reloadRequest
-	// paused skips scheduled polls while the client is disabled.
-	paused atomic.Bool
+	// paused skips scheduled polls while the client is disabled. skippedPoll
+	// records a skipped poll so resume can catch up once the client is enabled.
+	paused      atomic.Bool
+	skippedPoll atomic.Bool
+	resume      chan struct{}
 
 	// ctx covers polling work; cancel aborts it when shutdown outlives its deadline.
 	ctx    context.Context
@@ -865,6 +868,7 @@ func newFeatureFlagsPoller(
 		shutdown:                        make(chan bool),
 		shutdownDone:                    make(chan bool),
 		forceReload:                     make(chan reloadRequest),
+		resume:                          make(chan struct{}, 1),
 		ctx:                             ctx,
 		cancel:                          cancel,
 		personalApiKey:                  personalApiKey,
@@ -890,8 +894,11 @@ func (poller *FeatureFlagsPoller) run() {
 	_ = poller.fetchNewFeatureFlags()
 	close(poller.firstFeatureFlagRequestFinished)
 
+	var timer *time.Timer
 	for {
-		timer := time.NewTimer(poller.nextPollTick())
+		if timer == nil {
+			timer = time.NewTimer(poller.nextPollTick())
+		}
 		select {
 		case <-poller.shutdown:
 			timer.Stop()
@@ -899,9 +906,21 @@ func (poller *FeatureFlagsPoller) run() {
 			return
 		case req := <-poller.forceReload:
 			timer.Stop()
+			timer = nil
 			req.finish(poller.fetchNewFeatureFlags())
+		case <-poller.resume:
+			// Keep the running timer unless a poll was skipped, so frequent
+			// Disable/Enable calls cannot keep postponing the next poll.
+			if !poller.paused.Load() && poller.skippedPoll.Swap(false) {
+				timer.Stop()
+				timer = nil
+				_ = poller.fetchNewFeatureFlags()
+			}
 		case <-timer.C:
-			if !poller.paused.Load() {
+			timer = nil
+			if poller.paused.Load() {
+				poller.skippedPoll.Store(true)
+			} else {
 				_ = poller.fetchNewFeatureFlags()
 			}
 		}
@@ -3432,6 +3451,19 @@ func (poller *FeatureFlagsPoller) ForceReload() {
 	select {
 	case <-poller.shutdown:
 	case poller.forceReload <- reloadRequest{}:
+	}
+}
+
+// setPaused pauses or resumes scheduled polls. Resuming after a skipped poll
+// reloads definitions on the polling goroutine without blocking the caller.
+func (poller *FeatureFlagsPoller) setPaused(paused bool) {
+	poller.paused.Store(paused)
+	if paused {
+		return
+	}
+	select {
+	case poller.resume <- struct{}{}:
+	default:
 	}
 }
 
