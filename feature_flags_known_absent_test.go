@@ -1182,3 +1182,30 @@ func TestCohortLeavesReadPersonProperties(t *testing.T) {
 		}
 	}
 }
+
+// Adding distinct_id to the person properties copies them, so cohort filters share one copy
+// per evaluation instead of making one each.
+func TestCohortFiltersShareThePersonPropertiesWithDistinctID(t *testing.T) {
+	cohortFilter := `{"key": "id", "type": "cohort", "value": 1}`
+	allocations := func(filters int, personProperties Properties) float64 {
+		properties := make([]string, filters)
+		for i := range properties {
+			properties[i] = cohortFilter
+		}
+		definitions := `{"flags": [` + flagDefinition("cohort-flag", flagCondition(100, properties...)) + `], "group_type_mapping": {}, ` +
+			`"cohorts": {"1": {"type": "AND", "values": [{"key": "plan", "type": "person", "operator": "exact", "value": "pro"}]}}}`
+		poller := newDefinitionsPoller(t, definitions)
+		state := poller.state.Load()
+		flag := state.flagsByKey["cohort-flag"]
+		return testing.AllocsPerRun(100, func() {
+			got, err := poller.computeFlagLocally(flag, "user-123", nil, nil, personProperties, nil, nil, state.cohorts, state)
+			if err != nil || got != true {
+				t.Fatalf("got %v, %v", got, err)
+			}
+		})
+	}
+	withoutID := Properties{"plan": "pro", "email": "user@example.com"}
+	withID := Properties{"plan": "pro", "email": "user@example.com", "distinct_id": "user-123"}
+	// The allocations for adding distinct_id don't depend on the number of cohort filters.
+	require.Equal(t, allocations(1, withoutID)-allocations(1, withID), allocations(4, withoutID)-allocations(4, withID))
+}

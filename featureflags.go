@@ -1758,6 +1758,9 @@ type flagEvaluationInputs struct {
 	groupProperties  map[string]Properties
 	knownAbsent      *knownAbsentPropertyKeys
 	cohorts          map[string]PropertyGroup
+	// personPropertiesWithID caches personPropertiesWithDistinctId, which copies the
+	// person properties when they lack distinct_id. Evaluation only reads it.
+	personPropertiesWithID Properties
 	// dependencyDepth counts the nested flag dependency evaluations in progress, so
 	// recursion stops at maxFlagDependencyDepth.
 	dependencyDepth int
@@ -1882,18 +1885,19 @@ func (poller *FeatureFlagsPoller) computeFlagFromInputs(
 // personPropertiesWithDistinctId returns the person properties with distinct_id added
 // when the caller didn't pass it.
 func (inputs *flagEvaluationInputs) personPropertiesWithDistinctId() Properties {
+	if inputs.personPropertiesWithID != nil {
+		return inputs.personPropertiesWithID
+	}
 	personProperties := inputs.personProperties
 	if _, ok := personProperties["distinct_id"]; ok {
 		return personProperties
-	}
-	if personProperties == nil {
-		return Properties{"distinct_id": inputs.distinctId}
 	}
 	localPersonProperties := make(Properties, len(personProperties)+1)
 	localPersonProperties["distinct_id"] = inputs.distinctId
 	for k, v := range personProperties {
 		localPersonProperties[k] = v
 	}
+	inputs.personPropertiesWithID = localPersonProperties
 	return localPersonProperties
 }
 
