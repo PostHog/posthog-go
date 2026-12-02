@@ -159,6 +159,28 @@ func ExampleEmails_tracking() {
 	}
 }
 
+// Thread an email under an order and label its events so you can break them
+// down by properties.$email_tags.plan.
+func ExampleEmails_headersAndTags() {
+	client, err := posthog.NewWithConfig("phc_...", posthog.Config{SecretKey: "phs_..."})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer client.Close()
+
+	_, err = client.Emails().Send(context.Background(), posthog.CodeEmail{
+		To:          "user@example.com",
+		TemplateKey: "order-shipped",
+		Subject:     "Your order shipped",
+		HTML:        "<p>On its way</p>",
+		Headers:     map[string]string{"X-Entity-Ref-ID": "order-1234"},
+		Tags:        map[string]string{"plan": "pro"},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
 // Read what happened to a sent email, for 30 days after the send.
 func ExampleEmails_Get() {
 	client, err := posthog.NewWithConfig("phc_...", posthog.Config{SecretKey: "phs_..."})

@@ -843,6 +843,35 @@ type CodeEmail struct {
 	//
 	// Deprecated: Use Tracking with EmailTrackingOptions.Engagement.
 	CaptureEngagement *bool
+	// Headers are header names and values that PostHog puts on the email
+	// itself, not on the HTTP request, such as
+	// {"X-Entity-Ref-ID": "order-1234"}. At most 8, each name once, ignoring
+	// case. A name is at most 77 letters, digits and hyphens: In-Reply-To,
+	// References, List-Unsubscribe, List-Unsubscribe-Post, List-Id, or an X-
+	// header other than X-PostHog- and X-SES- headers. A value is 1 to 870
+	// ASCII characters with no control characters, such as line breaks or
+	// tabs. Only an X- header takes non-ASCII text, at most 200 UTF-8 bytes.
+	// A header that PostHog sets itself, such as List-Unsubscribe on
+	// marketing email, keeps PostHog's value. PostHog refuses other headers
+	// with the code invalid_header. The client sends Headers as given and
+	// leaves out an empty map. TemplateEmail takes no headers, and the test
+	// sender refuses them with sandbox_fields_unsupported. Until PostHog
+	// turns headers on for the project, it refuses them with
+	// field_not_accepted. Added in posthog-go 2.11.0.
+	Headers map[string]string
+	// Tags label the email's events, such as {"plan": "pro"}. At most 10. A
+	// name is 1 to 64 letters, digits, underscores (_) and hyphens (-), and
+	// starts with a letter or digit. A value is 1 to 256 of the same
+	// characters. PostHog adds them as $email_tags to the email's sent,
+	// delivered, opened, clicked and bounced events, such as
+	// $workflows_email_sent, so you can break them down by
+	// properties.$email_tags.plan. PostHog refuses other tags with the code
+	// invalid_tag. The client sends Tags as given and leaves out an empty
+	// map. TemplateEmail takes no tags, and the test sender refuses them with
+	// sandbox_fields_unsupported. Until PostHog turns tags on for the
+	// project, it refuses them with field_not_accepted. Added in posthog-go
+	// 2.11.0.
+	Tags map[string]string
 	// Category is the key of one of the project's message categories, such
 	// as "newsletter". A marketing category skips recipients who opted out of
 	// it or of all marketing email, fills {{ unsubscribe_url }} with the
@@ -1108,7 +1137,7 @@ type Emails interface {
 }
 ```
 
-Emails sends transactional email, such as a password reset or a receipt, and marketing email in one of the project's message categories, to one recipient per call, and reads the status of an email it sent. CodeEmail.Category needs the first release whose CHANGELOG.md lists it; every other field works on every v2 release. On v1, Emails needs 1.40.0 or later, CodeEmail.Sensitive and CodeEmail.Tracking need 1.43.0, and CodeEmail.Cc, CodeEmail.Bcc and CodeEmail.Attachments need 1.44.0. Every v1 release and v2 releases before 2.1.1 call /api/projects/@current/messaging/, which is going away; update to 2.1.1 or later. From 2.1.1, a self-hosted PostHog older than 2026-11-18 answers with a 404.
+Emails sends transactional email, such as a password reset or a receipt, and marketing email in one of the project's message categories, to one recipient per call, and reads the status of an email it sent. CodeEmail.Category needs the first release whose CHANGELOG.md lists it, and CodeEmail.Headers and CodeEmail.Tags need 2.11.0 and are not on v1; every other field works on every v2 release. On v1, Emails needs 1.40.0 or later, CodeEmail.Sensitive and CodeEmail.Tracking need 1.43.0, and CodeEmail.Cc, CodeEmail.Bcc and CodeEmail.Attachments need 1.44.0. Every v1 release and v2 releases before 2.1.1 call /api/projects/@current/messaging/, which is going away; update to 2.1.1 or later. From 2.1.1, a self-hosted PostHog older than 2026-11-18 answers with a 404.
 
 It needs Config.SecretKey, a project secret API key (phs\_...) with the transactional\_email:write scope, the "Send transactional email" preset in your project settings. A key with only transactional\_email:read can read statuses but not send. Keys made with hog\_flow:write still work. Requests go to Config.AppHost, or to the PostHog Cloud app host of Config.Endpoint.
 
