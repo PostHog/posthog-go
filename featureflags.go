@@ -1757,7 +1757,8 @@ func isMissingDeviceID(flag FeatureFlag, deviceId *string) bool {
 	return isDeviceBucketed(flag) && (deviceId == nil || *deviceId == "")
 }
 
-// conditionNeedsBucketingHash mirrors the flags service: a single reachable variant
+// conditionNeedsBucketingHash mirrors condition_needs_bucketing_hash in
+// rust/feature-flags/src/flags/flag_operations.rs: a single reachable variant
 // still needs the hash, since hashes past its share map to no variant.
 func conditionNeedsBucketingHash(flag FeatureFlag, condition FeatureFlagCondition) bool {
 	if condition.RolloutPercentage != nil && *condition.RolloutPercentage < 100 {
