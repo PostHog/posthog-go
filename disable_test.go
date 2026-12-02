@@ -2,8 +2,10 @@ package posthog
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -155,4 +157,41 @@ func TestDisablePausesFlagDefinitionPolling(t *testing.T) {
 
 	client.(Disabler).Enable()
 	require.Eventually(t, func() bool { return polls.Load() > paused }, time.Second, time.Millisecond)
+}
+
+func TestDisabledSnapshotReadKeepsExposureForAfterEnable(t *testing.T) {
+	var flagCalled atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, capturePath) {
+			body, _ := io.ReadAll(r.Body)
+			flagCalled.Add(int64(strings.Count(string(body), `"$feature_flag_called"`)))
+			writeCaptureOK(w, body)
+			return
+		}
+		_, _ = w.Write([]byte(`{"featureFlags": {"flag": true}}`))
+	}))
+	defer server.Close()
+
+	client, err := NewWithConfig("test-api-key", Config{Endpoint: server.URL, BatchSize: 1, Logger: testLogger{}})
+	require.NoError(t, err)
+	defer client.Close()
+
+	snapshot, err := client.EvaluateFlags(EvaluateFlagsPayload{DistinctId: "user-123"})
+	require.NoError(t, err)
+
+	client.(Disabler).Disable()
+	require.True(t, snapshot.IsEnabled("flag"))
+	client.(Disabler).Enable()
+	require.True(t, snapshot.IsEnabled("flag"))
+	require.NoError(t, client.Flush())
+
+	require.Equal(t, int64(1), flagCalled.Load(), "the read after Enable reports the exposure")
+}
+
+func TestDisabledEnqueueAIDoesNotStartTheAILane(t *testing.T) {
+	c, _ := newDisableTestClient(t, Config{})
+	c.(Disabler).Disable()
+
+	require.ErrorIs(t, c.EnqueueAI(Capture{DistinctId: "user-123", Event: "$ai_generation"}), ErrSDKDisabled)
+	require.Nil(t, c.(*client).ai.Load())
 }

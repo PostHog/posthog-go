@@ -677,6 +677,9 @@ func (c *client) EnqueueAI(msg Message) error {
 
 // EnqueueAIWithContext is EnqueueAI with a RequestContext-carrying context.
 func (c *client) EnqueueAIWithContext(ctx context.Context, msg Message) error {
+	if c.disabled.Load() && !c.closed.Load() {
+		return ErrSDKDisabled
+	}
 	l := c.aiLane()
 	if l == nil {
 		return ErrClosed
@@ -1653,7 +1656,8 @@ func (c *client) featureFlagEvaluationsHostWithContext(ctx context.Context) feat
 		captureFlagCalledIfNeeded: func(distinctId, key string, featureFlagResponse interface{}, deviceId *string, properties Properties, groups Groups, minimal bool) {
 			c.captureFlagCalledIfNeededWithContext(ctx, distinctId, key, featureFlagResponse, deviceId, properties, groups, minimal)
 		},
-		logger: c.Logger,
+		disabled: c.disabled.Load,
+		logger:   c.Logger,
 	}
 }
 
