@@ -621,34 +621,6 @@ func TestKnownAbsentCaptureOverLimitSendsEventWithoutFlagValues(t *testing.T) {
 	}
 }
 
-func TestKnownAbsentCohortLeafKeepsItsGroupScope(t *testing.T) {
-	cohortFlag := `{"key": "org-cohort", "active": true, "filters": {"aggregation_group_type_index": 0, "groups": [` +
-		flagCondition(100, `{"key": "id", "type": "cohort", "value": 1}`) + `]}}`
-	definitions := func(leaf string) string {
-		return `{"flags": [` + cohortFlag + `], "group_type_mapping": ` + knownAbsentGroupTypeMapping +
-			`, "cohorts": {"1": {"type": "AND", "values": [{"type": "AND", "values": [` + leaf + `]}]}}}`
-	}
-	groups := Groups{"organization": "acme", "project": "p1"}
-	orgTierAbsent := newKnownAbsentPropertyKeys(nil, map[string][]string{"organization": {"tier"}})
-
-	t.Run("leaf for another group type stays inconclusive", func(t *testing.T) {
-		defs := definitions(`{"key": "tier", "type": "group", "group_type_index": 1, "operator": "is_not_set"}`)
-		_, err := computeKnownAbsentFlag(t, defs, "org-cohort", groups, nil, map[string]Properties{"organization": {}}, orgTierAbsent)
-		requireUnresolvedReason(t, err, UnresolvedFlagReasonMissingContext)
-	})
-	t.Run("person leaf stays inconclusive", func(t *testing.T) {
-		defs := definitions(`{"key": "tier", "type": "person", "operator": "is_not_set"}`)
-		_, err := computeKnownAbsentFlag(t, defs, "org-cohort", groups, nil, map[string]Properties{"organization": {}}, orgTierAbsent)
-		requireUnresolvedReason(t, err, UnresolvedFlagReasonMissingContext)
-	})
-	t.Run("leaf for the flag's group type resolves", func(t *testing.T) {
-		defs := definitions(`{"key": "tier", "type": "group", "group_type_index": 0, "operator": "is_not_set"}`)
-		got, err := computeKnownAbsentFlag(t, defs, "org-cohort", groups, nil, map[string]Properties{"organization": {}}, orgTierAbsent)
-		require.NoError(t, err)
-		require.Equal(t, true, got)
-	})
-}
-
 func TestKnownAbsentNeverHidesAPersonMetadataField(t *testing.T) {
 	cohortDefinitions := func(filter string) string {
 		return `{"flags": [` + flagDefinition("metadata-flag", flagCondition(100, `{"key": "id", "type": "cohort", "value": 1}`)) +
@@ -756,43 +728,7 @@ func TestKnownAbsentGroupFilterWithoutIndexUsesConditionGroupType(t *testing.T) 
 			require.NoError(t, err)
 			require.Equal(t, tt.want, got)
 		})
-		t.Run("cohort leaf/"+tt.name, func(t *testing.T) {
-			legacyTier := `{"key": "legacy-tier", "active": true, "filters": {"aggregation_group_type_index": 0, "groups": [` +
-				flagCondition(100, `{"key": "id", "type": "cohort", "value": 1}`) + `]}}`
-			definitions := `{"flags": [` + legacyTier + `], "group_type_mapping": ` + knownAbsentGroupTypeMapping +
-				`, "cohorts": {"1": {"type": "AND", "values": [{"type": "AND", "values": [` + tt.filter + `]}]}}}`
-			got, err := computeKnownAbsentFlag(t, definitions, "legacy-tier", groups, nil, enterprise, orgTierAbsent)
-			require.NoError(t, err)
-			require.Equal(t, tt.want, got)
-		})
 	}
-	for _, index := range []string{`256`, `-1`, `"0"`} {
-		t.Run("cohort leaf with an unusable group_type_index "+index, func(t *testing.T) {
-			legacyTier := `{"key": "legacy-tier", "active": true, "filters": {"aggregation_group_type_index": 0, "groups": [` +
-				flagCondition(100, `{"key": "id", "type": "cohort", "value": 1}`) + `]}}`
-			definitions := `{"flags": [` + legacyTier + `], "group_type_mapping": ` + knownAbsentGroupTypeMapping +
-				`, "cohorts": {"1": {"type": "AND", "values": [{"key": "tier", "type": "group", "group_type_index": ` + index + `, "operator": "is_not_set"}]}}}`
-			got, err := computeKnownAbsentFlag(t, definitions, "legacy-tier", groups, nil, enterprise, orgTierAbsent)
-			require.NoError(t, err)
-			require.Equal(t, false, got, "the supplied value decides, not the listing")
-		})
-	}
-	t.Run("cohort leaf with a null group_type_index", func(t *testing.T) {
-		legacyTier := `{"key": "legacy-tier", "active": true, "filters": {"aggregation_group_type_index": 0, "groups": [` +
-			flagCondition(100, `{"key": "id", "type": "cohort", "value": 1}`) + `]}}`
-		definitions := `{"flags": [` + legacyTier + `], "group_type_mapping": ` + knownAbsentGroupTypeMapping +
-			`, "cohorts": {"1": {"type": "AND", "values": [{"key": "tier", "type": "group", "group_type_index": null, "operator": "is_not_set"}]}}}`
-		got, err := computeKnownAbsentFlag(t, definitions, "legacy-tier", groups, nil, enterprise, orgTierAbsent)
-		require.NoError(t, err)
-		require.Equal(t, true, got)
-	})
-	t.Run("cohort leaf in a person condition", func(t *testing.T) {
-		personFlag := flagDefinition("person-flag", flagCondition(100, `{"key": "id", "type": "cohort", "value": 1}`))
-		definitions := `{"flags": [` + personFlag + `], "group_type_mapping": ` + knownAbsentGroupTypeMapping +
-			`, "cohorts": {"1": {"type": "AND", "values": [{"key": "tier", "type": "group", "operator": "is_not_set"}]}}}`
-		_, err := computeKnownAbsentFlag(t, definitions, "person-flag", groups, nil, enterprise, orgTierAbsent)
-		requireUnresolvedReason(t, err, UnresolvedFlagReasonMissingContext)
-	})
 }
 
 // orgFlagDefinition is a flag aggregated by the organization group type of knownAbsentGroupTypeMapping.
@@ -1186,4 +1122,89 @@ func TestMixedGroupConditionWithoutGroupPropertiesEvaluatesFilters(t *testing.T)
 			"mixed", groups, nil, nil, nil)
 		requireUnresolvedReason(t, err, UnresolvedFlagReasonUnsupportedDefinition)
 	})
+}
+
+// The flags service evaluates every person or group dynamic-cohort leaf against the person
+// properties, with the person known-absent keys removed, whatever the condition aggregates on
+// and whatever the leaf's group_type_index.
+func TestCohortLeavesReadPersonProperties(t *testing.T) {
+	groups := Groups{"organization": "acme", "project": "p1"}
+	cohortFlag := func(aggregation string) string {
+		return `{"key": "cohort-flag", "active": true, "filters": {` + aggregation + `"groups": [` +
+			flagCondition(100, `{"key": "id", "type": "cohort", "value": 1}`) + `]}}`
+	}
+	definitions := func(aggregation, leaf string) string {
+		return `{"flags": [` + cohortFlag(aggregation) + `], "group_type_mapping": ` + knownAbsentGroupTypeMapping +
+			`, "cohorts": {"1": {"type": "AND", "values": [{"type": "AND", "values": [` + leaf + `]}]}}}`
+	}
+	aggregations := map[string]string{
+		"person flag":       ``,
+		"organization flag": `"aggregation_group_type_index": 0, `,
+	}
+	leaves := map[string]string{
+		"group leaf without index":     `{"key": "tier", "type": "group", "operator": "exact", "value": "gold"}`,
+		"group leaf for the condition": `{"key": "tier", "type": "group", "group_type_index": 0, "operator": "exact", "value": "gold"}`,
+		"group leaf for another group": `{"key": "tier", "type": "group", "group_type_index": 1, "operator": "exact", "value": "gold"}`,
+		"person leaf":                  `{"key": "tier", "type": "person", "operator": "exact", "value": "gold"}`,
+	}
+	for aggregationName, aggregation := range aggregations {
+		for leafName, leaf := range leaves {
+			defs := definitions(aggregation, leaf)
+			t.Run(aggregationName+"/"+leafName+"/person value decides", func(t *testing.T) {
+				got, err := computeKnownAbsentFlag(t, defs, "cohort-flag", groups, Properties{"tier": "gold"},
+					map[string]Properties{"organization": {"tier": "free"}, "project": {"tier": "free"}}, nil)
+				require.NoError(t, err)
+				require.Equal(t, true, got)
+				got, err = computeKnownAbsentFlag(t, defs, "cohort-flag", groups, Properties{"tier": "free"},
+					map[string]Properties{"organization": {"tier": "gold"}, "project": {"tier": "gold"}}, nil)
+				require.NoError(t, err)
+				require.Equal(t, false, got)
+			})
+			t.Run(aggregationName+"/"+leafName+"/person listing applies", func(t *testing.T) {
+				got, err := computeKnownAbsentFlag(t, defs, "cohort-flag", groups, Properties{"tier": "gold"},
+					map[string]Properties{"organization": {"tier": "gold"}, "project": {"tier": "gold"}},
+					newKnownAbsentPropertyKeys([]string{"tier"}, nil))
+				require.NoError(t, err)
+				require.Equal(t, false, got)
+			})
+			t.Run(aggregationName+"/"+leafName+"/group listing doesn't apply", func(t *testing.T) {
+				got, err := computeKnownAbsentFlag(t, defs, "cohort-flag", groups, Properties{"tier": "gold"},
+					map[string]Properties{"organization": {}, "project": {}},
+					newKnownAbsentPropertyKeys(nil, map[string][]string{"organization": {"tier"}, "project": {"tier"}}))
+				require.NoError(t, err)
+				require.Equal(t, true, got)
+				_, err = computeKnownAbsentFlag(t, defs, "cohort-flag", groups, nil,
+					map[string]Properties{"organization": {}, "project": {}},
+					newKnownAbsentPropertyKeys(nil, map[string][]string{"organization": {"tier"}, "project": {"tier"}}))
+				requireUnresolvedReason(t, err, UnresolvedFlagReasonMissingContext)
+			})
+		}
+	}
+}
+
+// Adding distinct_id to the person properties copies them, so cohort filters share one copy
+// per evaluation instead of making one each.
+func TestCohortFiltersShareThePersonPropertiesWithDistinctID(t *testing.T) {
+	cohortFilter := `{"key": "id", "type": "cohort", "value": 1}`
+	allocations := func(filters int, personProperties Properties) float64 {
+		properties := make([]string, filters)
+		for i := range properties {
+			properties[i] = cohortFilter
+		}
+		definitions := `{"flags": [` + flagDefinition("cohort-flag", flagCondition(100, properties...)) + `], "group_type_mapping": {}, ` +
+			`"cohorts": {"1": {"type": "AND", "values": [{"key": "plan", "type": "person", "operator": "exact", "value": "pro"}]}}}`
+		poller := newDefinitionsPoller(t, definitions)
+		state := poller.state.Load()
+		flag := state.flagsByKey["cohort-flag"]
+		return testing.AllocsPerRun(100, func() {
+			got, err := poller.computeFlagLocally(flag, "user-123", nil, nil, personProperties, nil, nil, state.cohorts, state)
+			if err != nil || got != true {
+				t.Fatalf("got %v, %v", got, err)
+			}
+		})
+	}
+	withoutID := Properties{"plan": "pro", "email": "user@example.com"}
+	withID := Properties{"plan": "pro", "email": "user@example.com", "distinct_id": "user-123"}
+	// The allocations for adding distinct_id don't depend on the number of cohort filters.
+	require.Equal(t, allocations(1, withoutID)-allocations(1, withID), allocations(4, withoutID)-allocations(4, withID))
 }

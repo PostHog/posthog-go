@@ -1529,8 +1529,6 @@ func TestEvaluateFlags_EachInconclusiveCauseReportsItsReason(t *testing.T) {
 	checkout := func(properties ...string) string {
 		return `{"key": "checkout", "active": true, "ensure_experience_continuity": false, "filters": {"groups": [{"properties": [` + strings.Join(properties, ",") + `], "rollout_percentage": 100}]}}`
 	}
-	// The device-bucketed row of the spec does not apply: without a device id this SDK
-	// buckets device-bucketed flags by the distinct id, so they resolve locally.
 	tests := []struct {
 		name       string
 		definition string
@@ -1538,6 +1536,7 @@ func TestEvaluateFlags_EachInconclusiveCauseReportsItsReason(t *testing.T) {
 		want       UnresolvedFlagReason
 	}{
 		{"missing person property", checkout(planIsPro), nil, UnresolvedFlagReasonMissingContext},
+		{"missing device id", `{"key": "checkout", "active": true, "bucketing_identifier": "device_id", "filters": {"groups": [{"properties": [], "rollout_percentage": 50}]}}`, nil, UnresolvedFlagReasonMissingContext},
 		{"unknown operator", checkout(`{"key": "plan", "type": "person", "operator": "is_on_the_moon", "value": "pro"}`), NewProperties().Set("plan", "enterprise"), UnresolvedFlagReasonUnsupportedDefinition},
 		{"static cohort", checkout(staticCohort), nil, UnresolvedFlagReasonUnsupportedDefinition},
 		{"static cohort and missing person property", checkout(staticCohort, planIsPro), nil, UnresolvedFlagReasonUnsupportedDefinition},
@@ -1884,4 +1883,38 @@ func TestFailedRemoteFlagIsNotADecision(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, true, capturedFlags["beta-ui"])
 	require.NotContains(t, capturedFlags, "checkout")
+}
+
+func TestGetFeatureFlagResult_InconclusiveLocalOnlyReturnsNoResult(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		definition string
+		want       UnresolvedFlagReason
+	}{
+		{"missing person property", `{"key": "checkout", "active": true, "filters": {"groups": [{"properties": [{"key": "plan", "type": "person", "operator": "exact", "value": "pro"}], "rollout_percentage": 100}]}}`, UnresolvedFlagReasonMissingContext},
+		{"experience continuity", `{"key": "checkout", "active": true, "ensure_experience_continuity": true, "filters": {"groups": [{"properties": [], "rollout_percentage": 100}]}}`, UnresolvedFlagReasonExperienceContinuity},
+	}
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cli, capture, remoteCalls := newUnresolvedFlagsClient(t, localDefinitions(tt.definition), remoteNoFlags)
+
+			result, err := cli.GetFeatureFlagResult(FeatureFlagPayload{Key: "checkout", DistinctId: "user-123", OnlyEvaluateLocally: true})
+			var inconclusive *InconclusiveMatchError
+			require.ErrorAs(t, err, &inconclusive)
+			require.Equal(t, tt.want, inconclusive.Reason)
+			require.Nil(t, result)
+			require.Zero(t, remoteCalls.Load())
+
+			value, _, err := cli.(*client).featureFlagsPoller.GetFeatureFlag(FeatureFlagPayload{Key: "checkout", DistinctId: "user-123", OnlyEvaluateLocally: true})
+			require.ErrorAs(t, err, &inconclusive)
+			require.Nil(t, value)
+
+			event := findEvent(flushAndWaitForEvents(t, cli, capture), "$feature_flag_called", "checkout")
+			require.NotNil(t, event)
+			require.Nil(t, event.Properties["$feature_flag_response"])
+		})
+	}
 }

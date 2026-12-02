@@ -95,7 +95,7 @@ func TestCohortFlagDependencyGroupContext(t *testing.T) {
 						inputs := &flagEvaluationInputs{distinctId: config.DistinctId, groups: config.Groups, personProperties: properties, groupProperties: config.GroupProperties, cohorts: cohorts}
 						cache := map[string]interface{}{}
 						for i := 0; i < 2; i++ {
-							got, err := poller.matchCohort(FlagProperty{Value: "c"}, properties, nil, cohorts, state.flagsByKey, cache, inputs, nil, state)
+							got, err := poller.matchCohort(FlagProperty{Value: "c"}, properties, nil, cohorts, state.flagsByKey, cache, inputs, state)
 							if err != nil || got != want {
 								t.Errorf("cohort=%v err=%v; want %v on call %d", got, err, want, i)
 							}
@@ -146,7 +146,8 @@ func TestGroupContextPersonFlagDependency(t *testing.T) {
 					poller.fetchNewFeatureFlags()
 					close(poller.firstFeatureFlagRequestFinished)
 					config := FeatureFlagPayload{DistinctId: "person", PersonProperties: Properties{"plan": "free"}, Groups: Groups{"company": "acme"}, GroupProperties: map[string]Properties{"company": {"plan": "pro"}}, OnlyEvaluateLocally: true}
-					// The person dependency reads the person's plan, not the company's.
+					// The person dependency reads the person's plan, not the company's. So does
+					// the group leaf in the "properties" cohort, as cohort leaves do in the flags service.
 					want := shape != "negated"
 					for _, key := range []string{"dep", "property-only", "target"} {
 						config.Key = key
@@ -154,6 +155,10 @@ func TestGroupContextPersonFlagDependency(t *testing.T) {
 						if key == "target" {
 							if err != nil || !local || got != want {
 								t.Errorf("target=%v local=%v err=%v; want local %v", got, local, err, want)
+							}
+						} else if key == "property-only" {
+							if err != nil || !local || got != false {
+								t.Errorf("control %s=%v local=%v err=%v; want local false", key, got, local, err)
 							}
 						} else if err != nil || !local || got != true {
 							t.Errorf("control %s=%v local=%v err=%v; want local true", key, got, local, err)
@@ -165,11 +170,10 @@ func TestGroupContextPersonFlagDependency(t *testing.T) {
 					}
 					state := poller.state.Load()
 					for _, cohorts := range []map[string]PropertyGroup{raw.Cohorts, state.cohorts} {
-						groupIndex := uint8(0)
 						inputs := &flagEvaluationInputs{distinctId: config.DistinctId, groups: config.Groups, personProperties: config.PersonProperties, groupProperties: config.GroupProperties, cohorts: cohorts}
 						cache := map[string]interface{}{}
 						for i := 0; i < 2; i++ {
-							got, err := poller.matchCohort(FlagProperty{Value: "c"}, config.GroupProperties["company"], nil, cohorts, state.flagsByKey, cache, inputs, &groupIndex, state)
+							got, err := poller.matchCohort(FlagProperty{Value: "c"}, config.PersonProperties, nil, cohorts, state.flagsByKey, cache, inputs, state)
 							if err != nil || got != want {
 								t.Errorf("cohort=%v err=%v; want %v on call %d", got, err, want, i)
 							}
