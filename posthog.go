@@ -108,8 +108,9 @@ type Client interface {
 	//
 	// If Config.ShutdownTimeout is positive, Close uses it as the deadline, returning
 	// a wrapped context error if it expires. Otherwise it waits indefinitely.
-	// Repeated calls and later client operations return ErrClosed, and later Emails
-	// requests fail with client_closed.
+	// Repeated Close calls and later Enqueue, EnqueueAI, Flush, FlushWithContext,
+	// and configured flag reload calls return ErrClosed, and later Emails requests
+	// fail with client_closed.
 	Close() error
 
 	// IsFeatureEnabled evaluates one feature flag for a user and returns the same
@@ -128,10 +129,10 @@ type Client interface {
 	// GetFeatureFlagResult evaluates one feature flag and returns its value and payload together.
 	// Use this instead of calling GetFeatureFlag and GetFeatureFlagPayload separately.
 	// An existing flag that evaluates to false returns &FeatureFlagResult{Enabled: false}
-	// with a nil error. It returns ErrFlagNotFound when the flag doesn't exist, is omitted
-	// from the response, or can't be resolved locally under OnlyEvaluateLocally, and
-	// ErrNoSecretKey when OnlyEvaluateLocally is true without SecretKey or a
-	// FlagDefinitionCacheProvider.
+	// with a nil error. It returns ErrFlagNotFound when the flag doesn't exist or is omitted
+	// from the response, ErrNoSecretKey when OnlyEvaluateLocally is true without SecretKey or
+	// a FlagDefinitionCacheProvider, and the underlying evaluation error when definition
+	// loading, local matching, or the remote /flags request fails.
 	GetFeatureFlagResult(FeatureFlagPayload) (*FeatureFlagResult, error)
 
 	// GetFeatureFlagPayload returns the payload for the matching flag value, or an

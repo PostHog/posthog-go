@@ -10,9 +10,11 @@ import (
 )
 
 // ErrFlagNotFound is returned by GetFeatureFlagResult when a feature flag does
-// not exist, is omitted from /flags, or cannot be resolved locally under
-// OnlyEvaluateLocally. An existing flag that evaluates to false returns
-// &FeatureFlagResult{Enabled: false} with a nil error.
+// not exist or is omitted from /flags. An existing flag that evaluates to false
+// returns &FeatureFlagResult{Enabled: false} with a nil error. Evaluation
+// failures (such as failed definition loading, inconclusive local matching
+// under OnlyEvaluateLocally, or remote API errors) return their underlying
+// error rather than ErrFlagNotFound.
 // Use errors.Is(err, ErrFlagNotFound) to check for this error.
 var ErrFlagNotFound = errors.New("feature flag not found")
 

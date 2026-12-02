@@ -83,7 +83,7 @@ Tracing headers are untrusted client data, so don't treat them as authentication
 
 Serverless Go runtimes (AWS Lambda, Cloud Run) can freeze right after a handler returns. Reuse one client across invocations and call `client.FlushWithContext(ctx)` before returning.
 
-Save `Close()` or `CloseWithContext(ctx)` for process exit. After `Close`, SDK calls return `ErrClosed` and `Emails()` requests fail with `client_closed`.
+Save `Close()` or `CloseWithContext(ctx)` for process exit. After `Close`, `Enqueue`, `EnqueueAI`, `Flush`, `FlushWithContext`, configured flag reloads, and repeated `Close` calls return `ErrClosed`, and `Emails()` requests fail with `client_closed`.
 
 ## Handle delivery errors
 

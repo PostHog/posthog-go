@@ -95,8 +95,12 @@ var _ Message = (*Capture)(nil)
 //
 // Events with a DistinctId create or update person profiles by default unless
 // process_person_profile is set to false on Options, RequestContext.Options, or
-// Config.DefaultEventOptions. Event names and distinct IDs over 200 UTF-8 bytes
-// are dropped by PostHog and reported as *CaptureEventError.
+// Config.DefaultEventOptions. For identify-style events ($identify,
+// $create_alias, $merge_dangerously, $groupidentify, $set, and $set_once) with
+// a caller or request-context DistinctId, RequestContext and Config defaults
+// are ignored, so set process_person_profile on the event's own Options instead.
+// Event names and distinct IDs over 200 UTF-8 bytes are dropped by PostHog and
+// reported as *CaptureEventError.
 //
 //	// Capture with person properties and groups
 //	_ = client.Enqueue(posthog.Capture{

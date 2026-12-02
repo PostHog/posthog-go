@@ -158,7 +158,7 @@ Tracing headers are untrusted client data, so don't treat them as authentication
 
 Serverless Go runtimes (AWS Lambda, Cloud Run) can freeze right after a handler returns. Reuse one client across invocations and call `client.FlushWithContext(ctx)` before returning.
 
-Save `Close()` or `CloseWithContext(ctx)` for process exit. After `Close`, SDK calls return `ErrClosed` and `Emails()` requests fail with `client_closed`.
+Save `Close()` or `CloseWithContext(ctx)` for process exit. After `Close`, `Enqueue`, `EnqueueAI`, `Flush`, `FlushWithContext`, configured flag reloads, and repeated `Close` calls return `ErrClosed`, and `Emails()` requests fail with `client_closed`.
 
 ### Handle delivery errors
 
@@ -611,7 +611,7 @@ type Capture struct {
 
 Capture represents a custom event to send to PostHog. Enqueue validates Event and DistinctId (or obtains DistinctId from request context), fills Type, Uuid, and Timestamp, fills request-context and default properties and options the event left unset, runs Config.BeforeSend, and queues the event for a future batch upload.
 
-Events with a DistinctId create or update person profiles by default unless process\_person\_profile is set to false on Options, RequestContext.Options, or Config.DefaultEventOptions. Event names and distinct IDs over 200 UTF-8 bytes are dropped by PostHog and reported as \*CaptureEventError.
+Events with a DistinctId create or update person profiles by default unless process\_person\_profile is set to false on Options, RequestContext.Options, or Config.DefaultEventOptions. For identify-style events ($identify, $create\_alias, $merge\_dangerously, $groupidentify, $set, and $set\_once) with a caller or request-context DistinctId, RequestContext and Config defaults are ignored, so set process\_person\_profile on the event's own Options instead. Event names and distinct IDs over 200 UTF-8 bytes are dropped by PostHog and reported as \*CaptureEventError.
 
 ```go
 // Capture with person properties and groups
@@ -1432,7 +1432,7 @@ GetFeatureFlagPayload returns the payload for the matching flag value, or an emp
 GetFeatureFlagResult(FeatureFlagPayload) (*FeatureFlagResult, error)
 ```
 
-GetFeatureFlagResult evaluates one feature flag and returns its value and payload together. Use this instead of calling GetFeatureFlag and GetFeatureFlagPayload separately. An existing flag that evaluates to false returns &FeatureFlagResult{Enabled: false} with a nil error. It returns ErrFlagNotFound when the flag doesn't exist, is omitted from the response, or can't be resolved locally under OnlyEvaluateLocally, and ErrNoSecretKey when OnlyEvaluateLocally is true without SecretKey or a FlagDefinitionCacheProvider.
+GetFeatureFlagResult evaluates one feature flag and returns its value and payload together. Use this instead of calling GetFeatureFlag and GetFeatureFlagPayload separately. An existing flag that evaluates to false returns &FeatureFlagResult{Enabled: false} with a nil error. It returns ErrFlagNotFound when the flag doesn't exist or is omitted from the response, ErrNoSecretKey when OnlyEvaluateLocally is true without SecretKey or a FlagDefinitionCacheProvider, and the underlying evaluation error when definition loading, local matching, or the remote /flags request fails.
 
 ## Get feature flags
 
@@ -1626,7 +1626,7 @@ Close() error
 
 Close shuts down the client, drains pending analytics and AI batches, stops feature flag polling (calling FlagDefinitionCacheProvider.Shutdown when set), and waits for in-flight Emails requests under one shared deadline.
 
-If Config.ShutdownTimeout is positive, Close uses it as the deadline, returning a wrapped context error if it expires. Otherwise it waits indefinitely. Repeated calls and later client operations return ErrClosed, and later Emails requests fail with client\_closed.
+If Config.ShutdownTimeout is positive, Close uses it as the deadline, returning a wrapped context error if it expires. Otherwise it waits indefinitely. Repeated Close calls and later Enqueue, EnqueueAI, Flush, FlushWithContext, and configured flag reload calls return ErrClosed, and later Emails requests fail with client\_closed.
 
 ### `Client.CloseWithContext`
 
@@ -1906,7 +1906,7 @@ ErrFlagDefinitionsQuotaLimited is returned by ReloadFeatureFlagsWithContext when
 var ErrFlagNotFound = errors.New("feature flag not found")
 ```
 
-ErrFlagNotFound is returned by GetFeatureFlagResult when a feature flag does not exist, is omitted from /flags, or cannot be resolved locally under OnlyEvaluateLocally. An existing flag that evaluates to false returns &FeatureFlagResult{Enabled: false} with a nil error. Use errors.Is(err, ErrFlagNotFound) to check for this error.
+ErrFlagNotFound is returned by GetFeatureFlagResult when a feature flag does not exist or is omitted from /flags. An existing flag that evaluates to false returns &FeatureFlagResult{Enabled: false} with a nil error. Evaluation failures (such as failed definition loading, inconclusive local matching under OnlyEvaluateLocally, or remote API errors) return their underlying error rather than ErrFlagNotFound. Use errors.Is(err, ErrFlagNotFound) to check for this error.
 
 ## `FeatureFlagEvaluations`
 
