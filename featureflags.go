@@ -1579,7 +1579,11 @@ func (poller *FeatureFlagsPoller) getFeatureFlagWithState(flagConfig FeatureFlag
 func (poller *FeatureFlagsPoller) GetAllFlags(flagConfig FeatureFlagPayloadNoKey) (map[string]interface{}, error) {
 	state, err := poller.getLoadedState()
 	if err != nil {
-		return nil, err
+		if flagConfig.OnlyEvaluateLocally {
+			return nil, err
+		}
+		// No definitions loaded: evaluate nothing locally and fall back to /flags.
+		state = &flagsState{}
 	}
 	featureFlags := state.featureFlags
 	fallbackToDecide := false
@@ -1623,7 +1627,9 @@ func (poller *FeatureFlagsPoller) GetAllFlags(flagConfig FeatureFlagPayloadNoKey
 		if err != nil {
 			return response, err
 		}
-		copyEvaluatedFlagValues(response, flagsResponse)
+		if !isFeatureFlagsQuotaLimited(flagsResponse, poller.Logger) {
+			copyEvaluatedFlagValues(response, flagsResponse)
+		}
 	}
 
 	return response, nil
