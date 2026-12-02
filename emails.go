@@ -170,6 +170,13 @@ type CodeEmail struct {
 	//
 	// Deprecated: Use Tracking with EmailTrackingOptions.Engagement.
 	CaptureEngagement *bool
+	// Category is refused: code-sent emails are transactional only, so Send
+	// returns an EmailError with the code "invalid_form" and the field
+	// "Category" before any request, and sends no email. Send marketing email
+	// through a PostHog workflow.
+	//
+	// Deprecated: Leave Category empty.
+	Category string
 	// DistinctID is the recipient's distinct ID in your product. The email's
 	// events go to this person. Without it, they go to a person whose distinct
 	// ID is the email address.
@@ -351,6 +358,12 @@ func (e CodeEmail) prepare() (emailSend, *EmailError) {
 	}
 	if e.HTML == "" && e.Text == "" {
 		return emailSend{}, invalidEmail("invalid_form", "HTML", "A CodeEmail needs HTML, Text or both.")
+	}
+	if e.Category != "" {
+		err := invalidEmail("invalid_form", "Category", "Send doesn't take a Category, so no email was sent.")
+		err.Why = "Code-sent emails are transactional only."
+		err.Fix = "Send marketing email through a PostHog workflow."
+		return emailSend{}, err
 	}
 	for _, list := range []struct {
 		field, code string

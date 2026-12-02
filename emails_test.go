@@ -554,6 +554,7 @@ func TestEmailsSendChecksArguments(t *testing.T) {
 		{name: "template key too long", email: code(func(e *CodeEmail) { e.TemplateKey = strings.Repeat("k", 401) }), code: "invalid_template_key", field: "TemplateKey"},
 		{name: "no subject", email: code(func(e *CodeEmail) { e.Subject = "" }), code: "invalid_form", field: "Subject"},
 		{name: "no html or text", email: code(func(e *CodeEmail) { e.HTML = "" }), code: "invalid_form", field: "HTML"},
+		{name: "a category", email: code(func(e *CodeEmail) { e.Category = "newsletter" }), code: "invalid_form", field: "Category"},
 		{name: "blank reply-to", email: code(func(e *CodeEmail) { e.ReplyTo = []string{"a@example.com", " "} }), code: "invalid_reply_to", field: "ReplyTo"},
 		{name: "blank cc", email: code(func(e *CodeEmail) { e.Cc = []string{""} }), code: "invalid_cc", field: "Cc"},
 		{name: "blank bcc", email: code(func(e *CodeEmail) { e.Bcc = []string{"a@example.com", "\t"} }), code: "invalid_bcc", field: "Bcc"},
@@ -595,6 +596,18 @@ func TestEmailsSendChecksArguments(t *testing.T) {
 			require.Empty(t, server.received())
 		})
 	}
+}
+
+func TestEmailsSendPointsACategoryToWorkflows(t *testing.T) {
+	server := newEmailServer(t)
+	client := newEmailClient(t, server)
+	email := CodeEmail{To: "user@example.com", TemplateKey: "monthly-news", Subject: "This month", HTML: "<p>News</p>", Category: "newsletter"}
+
+	_, err := client.Emails().Send(context.Background(), email)
+
+	emailErr := requireEmailError(t, err)
+	require.Equal(t, "Send marketing email through a PostHog workflow.", emailErr.Fix)
+	require.Empty(t, server.received())
 }
 
 func TestEmailsSendGeneratesOneIdempotencyKeyForEveryAttempt(t *testing.T) {
