@@ -39,15 +39,17 @@ var (
 	}
 )
 
-// Emails sends transactional email, such as a password reset or a receipt, to
-// one recipient per call, and reads the status of an email it sent. Every v2
-// release takes every field except CodeEmail.Headers and CodeEmail.Tags,
-// which need 2.9.0 or later and are not on v1. On v1, Emails needs 1.40.0 or later,
-// CodeEmail.Sensitive and CodeEmail.Tracking need 1.43.0, and CodeEmail.Cc,
-// CodeEmail.Bcc and CodeEmail.Attachments need 1.44.0. Every v1 release and
-// v2 releases before 2.1.1 call /api/projects/@current/messaging/, which is
-// going away; update to 2.1.1 or later. From 2.1.1, a self-hosted PostHog
-// older than 2026-11-18 answers with a 404.
+// Emails sends transactional email, such as a password reset or a receipt,
+// and marketing email in one of the project's message categories, to one
+// recipient per call, and reads the status of an email it sent.
+// CodeEmail.Category needs the first release whose CHANGELOG.md lists it,
+// and CodeEmail.Headers and CodeEmail.Tags need 2.11.0 and are not on v1;
+// every other field works on every v2 release. On v1, Emails needs 1.40.0 or
+// later, CodeEmail.Sensitive and CodeEmail.Tracking need 1.43.0, and
+// CodeEmail.Cc, CodeEmail.Bcc and CodeEmail.Attachments need 1.44.0. Every v1
+// release and v2 releases before 2.1.1 call /api/projects/@current/messaging/,
+// which is going away; update to 2.1.1 or later. From 2.1.1, a self-hosted
+// PostHog older than 2026-11-18 answers with a 404.
 //
 // It needs Config.SecretKey, a project secret API key (phs_...) with the
 // transactional_email:write scope, the "Send transactional email" preset in
@@ -89,7 +91,9 @@ type Email interface {
 
 // TemplateEmail sends an email template made transactional in PostHog, by its
 // ID. The template sets its own sender, subject and content, and follows the
-// project's engagement setting.
+// project's engagement setting. A template made in PostHog sends transactional
+// email only: PostHog refuses a send of a template in a marketing category with
+// the error code "marketing_template".
 type TemplateEmail struct {
 	// To is one recipient email address.
 	To string
@@ -117,7 +121,8 @@ type TemplateEmail struct {
 // CodeEmail sends content your code rendered, named by a key. PostHog sends
 // the subject and bodies as is and never stores them; it keeps attachments,
 // as Attachments says. To send a React email, render it to HTML in your app
-// and pass the HTML.
+// and pass the HTML. PostHog refuses a send whose TemplateKey names a template
+// in a marketing category with the error code "marketing_template".
 type CodeEmail struct {
 	// To is one recipient email address.
 	To string
@@ -185,7 +190,7 @@ type CodeEmail struct {
 	// leaves out an empty map. TemplateEmail takes no headers, and the test
 	// sender refuses them with sandbox_fields_unsupported. Until PostHog
 	// turns headers on for the project, it refuses them with
-	// field_not_accepted. Added in posthog-go 2.9.0.
+	// field_not_accepted. Added in posthog-go 2.11.0.
 	Headers map[string]string
 	// Tags label the email's events, such as {"plan": "pro"}. At most 10. A
 	// name is 1 to 64 letters, digits, underscores (_) and hyphens (-), and
@@ -198,8 +203,20 @@ type CodeEmail struct {
 	// map. TemplateEmail takes no tags, and the test sender refuses them with
 	// sandbox_fields_unsupported. Until PostHog turns tags on for the
 	// project, it refuses them with field_not_accepted. Added in posthog-go
-	// 2.9.0.
+	// 2.11.0.
 	Tags map[string]string
+	// Category is the key of one of the project's message categories, such
+	// as "newsletter". A marketing category skips recipients who opted out of
+	// it or of all marketing email, fills {{ unsubscribe_url }} with the
+	// recipient's preferences link, and adds List-Unsubscribe headers. A
+	// marketing email can't have Cc or Bcc. PostHog refuses a send with the
+	// error code "category_not_found" when the project has no category with
+	// this key, and "marketing_copies_unsupported" when a marketing email has
+	// Cc or Bcc. It refuses a marketing email with Attachments with
+	// "workflow_can_wait", and a marketing email from a project without a
+	// verified sending domain, which would go out from the PostHog test
+	// sender, with "sandbox_fields_unsupported".
+	Category string
 	// DistinctID is the recipient's distinct ID in your product. The email's
 	// events go to this person. Without it, they go to a person whose distinct
 	// ID is the email address.
@@ -309,9 +326,10 @@ type EmailStatus struct {
 	CreatedAt time.Time
 	// StatusAt is when the email reached its current status.
 	StatusAt time.Time
-	// Reason says why a failed email was not sent, such as "provider_error" or
-	// "recipient_suppressed", or gives the bounce type of a bounced email:
-	// "hard", "soft" or "unknown". It is empty otherwise.
+	// Reason says why a failed email was not sent, such as "provider_error",
+	// "recipient_suppressed" or "recipient_opted_out", or gives the bounce
+	// type of a bounced email: "hard", "soft" or "unknown". It is empty
+	// otherwise.
 	Reason string
 }
 
@@ -346,6 +364,7 @@ type codeEmailBody struct {
 	Headers           map[string]string `json:"headers,omitempty"`
 	Tags              map[string]string `json:"tags,omitempty"`
 	DistinctID        string            `json:"distinct_id,omitempty"`
+	Category          string            `json:"category,omitempty"`
 }
 
 func (e TemplateEmail) prepare() (emailSend, *EmailError) {
@@ -419,6 +438,7 @@ func (e CodeEmail) prepare() (emailSend, *EmailError) {
 		Headers:           e.Headers,
 		Tags:              e.Tags,
 		DistinctID:        e.DistinctID,
+		Category:          e.Category,
 	})
 	if err != nil {
 		return emailSend{}, newEmailError("unexpected_error", "The client could not encode the email.", err)

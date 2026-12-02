@@ -36,6 +36,10 @@ type FeatureFlagEvaluations struct {
 	// local evaluation nor the remote fallback resolved to the reason.
 	// Filtered snapshots leave it empty.
 	unresolved map[string]UnresolvedFlagReason
+	// failedFlags holds the remote records the server marked failed. Their
+	// enabled value is a placeholder, so they have no value, payload or key
+	// in the snapshot and only feed $feature_flag_called diagnostics.
+	failedFlags map[string]evaluatedFlagRecord
 
 	mu       sync.Mutex
 	accessed map[string]struct{}
@@ -128,7 +132,8 @@ func (e *FeatureFlagEvaluations) IsEnabledWithOptions(key string, options IsEnab
 }
 
 // GetFlag returns the value of the flag: a string for multivariate flags,
-// true or false for boolean flags, or nil for unknown flags. The first call
+// true or false for boolean flags, or nil for unknown flags and flags the
+// server could not evaluate. The first call
 // for a given key fires $feature_flag_called with full evaluation metadata;
 // subsequent calls with the same response are deduped.
 func (e *FeatureFlagEvaluations) GetFlag(key string) interface{} {
@@ -156,7 +161,8 @@ func (e *FeatureFlagEvaluations) GetFlagWithOptions(key string, options GetFlagO
 }
 
 // GetFlagPayload returns the raw JSON payload string for the flag, or "" if
-// no payload is configured or the flag is unknown. Unlike IsEnabled and
+// no payload is configured, the configured payload is not valid JSON, the
+// flag is unknown, or the server could not evaluate it. Unlike IsEnabled and
 // GetFlag, it does not record an access and does not fire an event.
 func (e *FeatureFlagEvaluations) GetFlagPayload(key string) string {
 	if e == nil {
@@ -215,13 +221,16 @@ func (e *FeatureFlagEvaluations) OnlyAccessed() *FeatureFlagEvaluations {
 	}
 	e.mu.Lock()
 	filtered := make(map[string]evaluatedFlagRecord, len(e.accessed))
+	filteredFailed := make(map[string]evaluatedFlagRecord)
 	for k := range e.accessed {
 		if flag, ok := e.flags[k]; ok {
 			filtered[k] = flag
+		} else if flag, ok := e.filterableFailedFlag(k); ok {
+			filteredFailed[k] = flag
 		}
 	}
 	e.mu.Unlock()
-	return e.cloneWith(filtered)
+	return e.cloneWith(filtered, filteredFailed)
 }
 
 // Only returns a filtered copy of this snapshot keeping only the named flags
@@ -233,10 +242,13 @@ func (e *FeatureFlagEvaluations) Only(keys []string) *FeatureFlagEvaluations {
 		return nil
 	}
 	filtered := make(map[string]evaluatedFlagRecord, len(keys))
+	filteredFailed := make(map[string]evaluatedFlagRecord)
 	var missing []string
 	for _, k := range keys {
 		if flag, ok := e.flags[k]; ok {
 			filtered[k] = flag
+		} else if flag, ok := e.filterableFailedFlag(k); ok {
+			filteredFailed[k] = flag
 		} else {
 			missing = append(missing, k)
 		}
@@ -244,7 +256,17 @@ func (e *FeatureFlagEvaluations) Only(keys []string) *FeatureFlagEvaluations {
 	if len(missing) > 0 && e.host.logger != nil {
 		e.host.logger.Warnf("FeatureFlagEvaluations.Only() was called with flag keys that are not in the evaluation set and will be dropped: %s", strings.Join(missing, ", "))
 	}
-	return e.cloneWith(filtered)
+	return e.cloneWith(filtered, filteredFailed)
+}
+
+// filterableFailedFlag returns the failed record a filter may keep. A key that
+// is also unresolved is absent to the filters, like any other unresolved key.
+func (e *FeatureFlagEvaluations) filterableFailedFlag(key string) (evaluatedFlagRecord, bool) {
+	if _, unresolved := e.unresolved[key]; unresolved {
+		return evaluatedFlagRecord{}, false
+	}
+	flag, ok := e.failedFlags[key]
+	return flag, ok
 }
 
 // eventProperties returns the $feature/<key> and $active_feature_flags
@@ -309,6 +331,11 @@ func (e *FeatureFlagEvaluations) recordAccess(key string, sendFeatureFlagEvents 
 	}
 
 	flag, found := e.flags[key]
+	failed := false
+	if !found {
+		flag, failed = e.failedFlags[key]
+	}
+	hasRecord := found || failed
 
 	var response interface{}
 	switch {
@@ -328,7 +355,7 @@ func (e *FeatureFlagEvaluations) recordAccess(key string, sendFeatureFlagEvents 
 		Set("$feature/"+key, response).
 		Set("locally_evaluated", found && flag.LocallyEvaluated)
 
-	if found && flag.HasExperiment != nil {
+	if hasRecord && flag.HasExperiment != nil {
 		properties.Set("$feature_flag_has_experiment", *flag.HasExperiment)
 	}
 
@@ -338,7 +365,7 @@ func (e *FeatureFlagEvaluations) recordAccess(key string, sendFeatureFlagEvents 
 	if e.requestId != "" {
 		properties.Set("$feature_flag_request_id", e.requestId)
 	}
-	if found {
+	if hasRecord {
 		if flag.Payload != nil {
 			properties.Set("$feature_flag_payload", *flag.Payload)
 		}
@@ -362,8 +389,9 @@ func (e *FeatureFlagEvaluations) recordAccess(key string, sendFeatureFlagEvents 
 
 	// Build the comma-joined $feature_flag_error matching the single-flag
 	// path's granularity: response-level errors (errors-while-computing,
-	// quota-limited) are combined with per-flag errors (flag-missing or
-	// local-evaluation-inconclusive) so consumers can filter by type.
+	// quota-limited) are combined with per-flag errors (evaluation-failed,
+	// flag-missing or local-evaluation-inconclusive) so consumers can filter
+	// by type. A failed fallback does not resolve an inconclusive local result.
 	var errs []string
 	if e.errorsWhileComputing {
 		errs = append(errs, FeatureFlagErrorErrorsWhileComputing)
@@ -371,27 +399,26 @@ func (e *FeatureFlagEvaluations) recordAccess(key string, sendFeatureFlagEvents 
 	if e.quotaLimited {
 		errs = append(errs, FeatureFlagErrorQuotaLimited)
 	}
-	if !found {
-		if _, unresolved := e.unresolved[key]; unresolved {
-			errs = append(errs, FeatureFlagErrorLocalEvaluationInconclusive)
-		} else {
-			errs = append(errs, FeatureFlagErrorFlagMissing)
-		}
-	} else if flag.Error != nil {
+	if flag.Error != nil {
 		errs = append(errs, *flag.Error)
+	}
+	if _, unresolved := e.unresolved[key]; unresolved {
+		errs = append(errs, FeatureFlagErrorLocalEvaluationInconclusive)
+	} else if !hasRecord {
+		errs = append(errs, FeatureFlagErrorFlagMissing)
 	}
 	if len(errs) > 0 {
 		properties.Set("$feature_flag_error", strings.Join(errs, ","))
 	}
 
-	minimal := found && shouldMinimizeFlagCalledEvent(flag.MinimalFlagCalledEvents, flag.HasExperiment)
+	minimal := hasRecord && shouldMinimizeFlagCalledEvent(flag.MinimalFlagCalledEvents, flag.HasExperiment)
 	e.host.captureFlagCalledIfNeeded(e.distinctId, key, response, e.deviceId, properties, e.groups, minimal)
 }
 
 // cloneWith builds a child snapshot with the given flag set. The accessed and
 // reported sets are copied so further access on the child does not leak back
 // into the parent. The child carries no unresolved flags.
-func (e *FeatureFlagEvaluations) cloneWith(flags map[string]evaluatedFlagRecord) *FeatureFlagEvaluations {
+func (e *FeatureFlagEvaluations) cloneWith(flags, failedFlags map[string]evaluatedFlagRecord) *FeatureFlagEvaluations {
 	e.mu.Lock()
 	accessedCopy := make(map[string]struct{}, len(e.accessed))
 	for k := range e.accessed {
@@ -409,6 +436,7 @@ func (e *FeatureFlagEvaluations) cloneWith(flags map[string]evaluatedFlagRecord)
 		deviceId:                e.deviceId,
 		groups:                  e.groups,
 		flags:                   flags,
+		failedFlags:             failedFlags,
 		requestId:               e.requestId,
 		evaluatedAt:             e.evaluatedAt,
 		flagDefinitionsLoadedAt: e.flagDefinitionsLoadedAt,
