@@ -113,14 +113,15 @@ A retry that asks again is another `$mcp_input_required`, with the choices for
 the round before it.
 
 - **What a round asks.** `$mcp_input_requests` holds each request's `method` and
-  `params`, at most 100, without `_meta` or `task`. Credentials are redacted as
-  in `$mcp_response`. The `message` also has emails, phone numbers, card numbers
-  and IP addresses removed, because a server often writes the user's details into
-  its question. With `WithCaptureResponses(false)`, each request keeps only its
-  `method` and an elicitation's `mode` and `elicitationId`.
+  `params`, at most 100, without `_meta`, `task`, or the `default` values a form
+  comes pre-filled with. Credentials are redacted as in `$mcp_response`. The
+  `message` also has emails, phone numbers, card numbers and IP addresses
+  removed, because a server often writes the user's details into its question,
+  and is cut to 2,048 bytes. With `WithCaptureResponses(false)`, each request
+  keeps only its `method` and an elicitation's `mode`.
 - **What the user chose.** `$mcp_input_responses` keeps only an elicitation's
-  `action` (`accept`, `decline` or `cancel`). What the user typed, the client's
-  roots, and sampled messages are never captured. Neither is `requestState`.
+  `action` (`accept`, `decline` or `cancel`), and any other answer is `{}`. What
+  the user typed, the client's roots, and sampled messages are never captured. Neither is `requestState`.
 - **Rounds that cannot be read** send nothing, and the error handler gets the
   error. A round with only a request state, which go-sdk v1.9.0 allows, sends `[]`
   and `{}`.

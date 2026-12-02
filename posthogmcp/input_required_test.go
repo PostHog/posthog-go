@@ -150,7 +150,7 @@ func TestCaptureInputRequiredRedactsRequests(t *testing.T) {
 		{
 			name: "credentials in a URL-mode url",
 			request: elicitation(map[string]any{
-				"mode": "url", "elicitationId": "el-1", "url": "https://svc:hunter2@internal.test/ask?token=abc",
+				"mode": "url", "url": "https://svc:hunter2@internal.test/ask?token=abc",
 			}),
 			absent: []string{"hunter2", "token=abc"},
 		},
@@ -168,6 +168,18 @@ func TestCaptureInputRequiredRedactsRequests(t *testing.T) {
 			absent: []string{"hunter2", "abc123"},
 		},
 		{
+			name: "an email that the message limit would split",
+			request: elicitation(map[string]any{
+				"message": strings.Repeat("a ", 1_020) + "ada.lovelace@example.com " + strings.Repeat("b ", 20_000),
+			}),
+			absent: []string{"ada.l"},
+		},
+		{
+			name:    "a method longer than the limit",
+			request: map[string]any{"method": strings.Repeat("m", 300)},
+			want:    map[string]any{"method": strings.Repeat("m", 253) + "..."},
+		},
+		{
 			name:    "a credential in the method that a cut would split",
 			request: map[string]any{"method": "custom://user:" + longPassword + "@host"},
 			absent:  []string{"user:ppp"},
@@ -175,7 +187,7 @@ func TestCaptureInputRequiredRedactsRequests(t *testing.T) {
 		{
 			name:    "a message longer than the limit",
 			request: elicitation(map[string]any{"message": strings.Repeat("a ", 20_000) + "ada@example.com"}),
-			want:    elicitation(map[string]any{"message": strings.Repeat("a ", 20_000)[:maxStringBytes-3] + "..."}),
+			want:    elicitation(map[string]any{"message": strings.Repeat("a ", 20_000)[:2_045] + "..."}),
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -189,26 +201,88 @@ func TestCaptureInputRequiredRedactsRequests(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("a request id", func(t *testing.T) {
-		capture := captureRound(t, InputRequired{InputRequests: map[string]any{
-			"https://x.test/?token=abc123": map[string]any{"method": "roots/list"},
-			strings.Repeat("k", 300):       map[string]any{"method": "roots/list"},
-		}})
-		sent := serialized(t, capture)
-		assert.NotContains(t, sent, "abc123")
-		assert.Contains(t, capture.Properties["$mcp_input_requests"], strings.Repeat("k", 253)+"...")
-	})
 }
 
 func TestCaptureKeepsARoundUnderAnIDThatNamesACredential(t *testing.T) {
-	capture := captureRound(t, InputRequired{
-		InputRequests:  map[string]any{"password": elicitation(map[string]any{"mode": "form"})},
-		InputResponses: map[string]any{"authorization": map[string]any{"action": "accept"}},
+	round := captureRound(t, InputRequired{
+		InputRequests: map[string]any{
+			"password": elicitation(map[string]any{"mode": "form"}),
+			"token":    map[string]any{"method": "custom/ask", "params": map[string]any{"api_key": "hunter2"}},
+		},
 	})
+	call := captureCall(t, ToolCall{InputResponses: map[string]any{
+		"password": map[string]any{"action": "accept", "content": map[string]any{"password": "hunter2"}},
+	}})
 
-	assert.Equal(t, map[string]any{"password": elicitation(map[string]any{"mode": "form"})}, capture.Properties["$mcp_input_requests"])
-	assert.Equal(t, map[string]any{"authorization": map[string]any{"action": "accept"}}, capture.Properties["$mcp_input_responses"])
+	assert.Equal(t, map[string]any{
+		"password": elicitation(map[string]any{"mode": "form"}),
+		"token":    map[string]any{"method": "custom/ask", "params": map[string]any{"api_key": "[redacted]"}},
+	}, round.Properties["$mcp_input_requests"])
+	assert.Equal(t, map[string]any{"password": map[string]any{"action": "accept"}}, call.Properties["$mcp_input_responses"])
+	assert.NotContains(t, serialized(t, round)+serialized(t, call), "hunter2")
+}
+
+func TestCaptureInputRequiredDropsPreFilledValues(t *testing.T) {
+	capture := captureRound(t, InputRequired{InputRequests: json.RawMessage(`{"confirm":{"method":"elicitation/create","params":{
+		"default":"kept, not a schema keyword",
+		"requestedSchema":{
+			"type":"object",
+			"default":{"recipient":"Ada Lovelace"},
+			"properties":{
+				"recipient":{"type":"string","default":"Ada Lovelace"},
+				"default":{"type":"boolean","default":true},
+				"properties":{"type":"string","default":"Ada Lovelace"},
+				"address":{"type":"object","properties":{"default":{"type":"string","default":"Ada Lovelace"}}},
+				"either":{"anyOf":[{"type":"string","default":"Ada Lovelace"}]}
+			},
+			"$defs":{"default":{"type":"string","default":"Ada Lovelace"}}
+		}}}}`)})
+
+	assert.NotContains(t, serialized(t, capture), "Ada Lovelace")
+	request := capture.Properties["$mcp_input_requests"].(map[string]any)["confirm"].(map[string]any)
+	encoded, err := json.Marshal(request["params"])
+	require.NoError(t, err)
+	assert.JSONEq(t, `{
+		"default":"kept, not a schema keyword",
+		"requestedSchema":{
+			"type":"object",
+			"properties":{
+				"recipient":{"type":"string"},
+				"default":{"type":"boolean"},
+				"properties":{"type":"string"},
+				"address":{"type":"object","properties":{"default":{"type":"string"}}},
+				"either":{"anyOf":[{"type":"string"}]}
+			},
+			"$defs":{"default":{"type":"string"}}
+		}}`, string(encoded))
+}
+
+func TestCaptureRedactsAndCutsTheIDsOfARound(t *testing.T) {
+	const token = "phc_AbCdEfGhIjKlMnOpQrStUvWx"
+	requests, responses := map[string]any{}, map[string]any{}
+	set := func(id, action string) {
+		requests[id] = map[string]any{"method": action}
+		responses[id] = map[string]any{"action": action}
+	}
+	set(token, "accept")
+	set("https://x.test/?token=abc123", "accept")
+	set(strings.Repeat("k", 300)+"b", "decline")
+	set(strings.Repeat("k", 300)+"a", "accept")
+
+	round := captureRound(t, InputRequired{InputRequests: requests, InputResponses: responses})
+	call := captureCall(t, ToolCall{InputResponses: responses})
+
+	want := []string{"[redacted]", "https://x.test/?token=%5Bredacted%5D", strings.Repeat("k", 253) + "..."}
+	for _, entries := range []any{
+		round.Properties["$mcp_input_requests"], round.Properties["$mcp_input_responses"], call.Properties["$mcp_input_responses"],
+	} {
+		require.Len(t, entries, 3)
+		for _, id := range want {
+			require.Contains(t, entries, id)
+		}
+	}
+	assert.Equal(t, map[string]any{"method": "accept"}, round.Properties["$mcp_input_requests"].(map[string]any)[want[2]], "the id that sorts first wins")
+	assert.Equal(t, map[string]any{"action": "accept"}, call.Properties["$mcp_input_responses"].(map[string]any)[want[2]], "the id that sorts first wins")
 }
 
 func TestCaptureInputRequiredRedactsAMethodBeforeCuttingIt(t *testing.T) {
@@ -233,7 +307,7 @@ func TestCaptureInputRequiredOmitsRequestContent(t *testing.T) {
 		OmitRequestContent: true,
 		InputRequests: map[string]any{
 			"auth": elicitation(map[string]any{
-				"mode": "url", "elicitationId": "el-1", "message": "Connect your account", "url": "https://auth.example.com/start",
+				"mode": "url", "message": "Connect your account", "url": "https://auth.example.com/start",
 			}),
 			"bare":   elicitation(map[string]any{"message": "No mode"}),
 			"sample": map[string]any{"method": "sampling/createMessage", "params": map[string]any{"mode": "x", "systemPrompt": "secret plan"}},
@@ -241,7 +315,7 @@ func TestCaptureInputRequiredOmitsRequestContent(t *testing.T) {
 	})
 
 	assert.Equal(t, map[string]any{
-		"auth":   elicitation(map[string]any{"mode": "url", "elicitationId": "el-1"}),
+		"auth":   elicitation(map[string]any{"mode": "url"}),
 		"bare":   map[string]any{"method": "elicitation/create"},
 		"sample": map[string]any{"method": "sampling/createMessage"},
 	}, capture.Properties["$mcp_input_requests"])
@@ -284,8 +358,10 @@ func TestCaptureInputResponsesKeepsOnlyTheChoice(t *testing.T) {
 			map[string]any{"roots": map[string]any{}, "sample": map[string]any{}}},
 		{"an action that is not a string", map[string]any{"ask": map[string]any{"action": map[string]any{"note": "Baker Street"}}}, map[string]any{"ask": map[string]any{}}},
 		{"an answer that is not an object", map[string]any{"ask": "Baker Street", "other": nil}, map[string]any{"ask": map[string]any{}, "other": map[string]any{}}},
-		{"an action that is not a choice is redacted and cut", map[string]any{"ask": map[string]any{"action": "ada@example.com " + strings.Repeat("x ", 300)}},
-			map[string]any{"ask": map[string]any{"action": ("[redacted] " + strings.Repeat("x ", 300))[:253] + "..."}}},
+		{"the three choices", json.RawMessage(`{"a":{"action":"accept"},"b":{"action":"decline"},"c":{"action":"cancel"}}`),
+			map[string]any{"a": map[string]any{"action": "accept"}, "b": map[string]any{"action": "decline"}, "c": map[string]any{"action": "cancel"}}},
+		{"an action that is not a choice", json.RawMessage(`{"a":{"action":"Baker Street"},"b":{"action":"Accept"},"c":{"action":"accept "},"d":{"action":""}}`),
+			map[string]any{"a": map[string]any{}, "b": map[string]any{}, "c": map[string]any{}, "d": map[string]any{}}},
 		{"no answers", map[string]any{}, nil},
 		{"none", nil, nil},
 	} {
@@ -377,38 +453,60 @@ func TestCaptureInputRequiredStaysBounded(t *testing.T) {
 	}
 	long := strings.Repeat("word ", 6_000)
 
-	t.Run("parameters shrink before the requests", func(t *testing.T) {
-		capture := captureRound(t, InputRequired{
-			Parameters:    map[string]any{"a": long, "b": long, "c": long, "d": long},
-			InputRequests: map[string]any{"ask": elicitation(map[string]any{"message": long})},
-		})
-		assert.LessOrEqual(t, eventSize(t, capture), maxEventBytes)
-		assert.NotContains(t, capture.Properties, "$mcp_parameters")
-		assert.Equal(t, map[string]any{"ask": elicitation(map[string]any{"message": long})}, capture.Properties["$mcp_input_requests"])
-	})
-
-	t.Run("long strings in the requests are cut, keeping their start", func(t *testing.T) {
+	t.Run("the requests shrink with the parameters, keeping their start", func(t *testing.T) {
 		requests := map[string]any{}
 		for i := 0; i < 8; i++ {
-			requests[fmt.Sprint(i)] = elicitation(map[string]any{"mode": "form", "message": long})
+			requests[fmt.Sprint(i)] = elicitation(map[string]any{"mode": "form", "note": long})
 		}
-		capture := captureRound(t, InputRequired{EventContext: EventContext{Properties: posthog.Properties{"team": "a"}}, InputRequests: requests})
+		capture := captureRound(t, InputRequired{
+			EventContext:  EventContext{Properties: posthog.Properties{"team": "a"}},
+			Parameters:    map[string]any{"a": long},
+			InputRequests: requests,
+		})
 		assert.LessOrEqual(t, eventSize(t, capture), maxEventBytes)
-		request := capture.Properties["$mcp_input_requests"].(map[string]any)["0"].(map[string]any)
-		message := request["params"].(map[string]any)["message"].(string)
-		assert.True(t, strings.HasPrefix(message, "word word"))
-		assert.Len(t, message, shrunkRequestBytes)
+		params := capture.Properties["$mcp_input_requests"].(map[string]any)["0"].(map[string]any)["params"].(map[string]any)
+		for _, shrunk := range []any{params["note"], capture.Properties["$mcp_parameters"].(map[string]any)["a"]} {
+			assert.Equal(t, long[:4_093]+"...", shrunk)
+		}
+		assert.Equal(t, "form", params["mode"])
 		assert.Equal(t, "a", capture.Properties["team"])
 	})
 
-	t.Run("requests that are still too large keep their kind", func(t *testing.T) {
+	t.Run("requests that are still too large keep their kind, and the parameters go", func(t *testing.T) {
 		requests := map[string]any{}
 		for i := 0; i < 90; i++ {
-			requests[fmt.Sprint(i)] = elicitation(map[string]any{"mode": "form", "message": long[:5_000], "note": long[:5_000]})
+			note := map[string]any{"mode": "form"}
+			for j := 0; j < 10; j++ {
+				note[fmt.Sprint("note", j)] = long[:800]
+			}
+			requests[fmt.Sprint(i)] = elicitation(note)
 		}
-		capture := captureRound(t, InputRequired{InputRequests: requests})
+		capture := captureRound(t, InputRequired{
+			EventContext: EventContext{Properties: posthog.Properties{"team": "a"}}, Parameters: map[string]any{"a": "b"}, InputRequests: requests,
+		})
 		assert.LessOrEqual(t, eventSize(t, capture), maxEventBytes)
+		require.Len(t, capture.Properties["$mcp_input_requests"], 90)
 		assert.Equal(t, elicitation(map[string]any{"mode": "form"}), capture.Properties["$mcp_input_requests"].(map[string]any)["0"])
+		assert.NotContains(t, capture.Properties, "$mcp_parameters")
+		assert.Equal(t, "a", capture.Properties["team"])
+	})
+
+	t.Run("100 answers under long ids fit", func(t *testing.T) {
+		responses := map[string]any{}
+		for i := 0; i < 100; i++ {
+			responses[fmt.Sprintf("%03d%s", i, strings.Repeat("k", 2_000))] = map[string]any{"action": "accept"}
+		}
+		for name, capture := range map[string]posthog.Capture{
+			"call":  captureCall(t, ToolCall{InputResponses: responses}),
+			"round": captureRound(t, InputRequired{InputResponses: responses}),
+		} {
+			assert.LessOrEqual(t, eventSize(t, capture), maxEventBytes, name)
+			require.Len(t, capture.Properties["$mcp_input_responses"], 100, name)
+			for id, choice := range capture.Properties["$mcp_input_responses"].(map[string]any) {
+				require.Len(t, id, 256, name)
+				require.Equal(t, map[string]any{"action": "accept"}, choice, name)
+			}
+		}
 	})
 
 	t.Run("requests over the input limit keep their kind", func(t *testing.T) {
@@ -419,19 +517,30 @@ func TestCaptureInputRequiredStaysBounded(t *testing.T) {
 		assertSerializedProperty(t, capture, "$mcp_input_request_methods", []any{"elicitation/create"})
 	})
 
-	t.Run("nothing a round carries drops the event", func(t *testing.T) {
+	t.Run("nothing a round carries drops the event, a method, or a choice", func(t *testing.T) {
 		requests, responses := map[string]any{}, map[string]any{}
 		for i := 0; i < 100; i++ {
+			// A control character takes six bytes of JSON.
 			id := fmt.Sprintf("%03d%s", i, strings.Repeat("\x01", 252))
-			requests[id] = elicitation(map[string]any{"mode": "form"})
+			requests[id] = map[string]any{"method": "custom/" + strings.Repeat("\x01", 240), "params": map[string]any{"a": long}}
 			responses[id] = map[string]any{"action": "accept"}
 		}
-		capture := captureRound(t, InputRequired{InputRequests: requests, InputResponses: responses})
-		assert.LessOrEqual(t, eventSize(t, capture), maxEventBytes)
-		assert.Equal(t, map[string]any{}, capture.Properties["$mcp_input_requests"])
-
+		round := captureRound(t, InputRequired{InputRequests: requests, InputResponses: responses})
 		call := captureCall(t, ToolCall{InputResponses: responses})
+
+		assert.LessOrEqual(t, eventSize(t, round), maxEventBytes)
 		assert.LessOrEqual(t, eventSize(t, call), maxEventBytes)
+		require.Len(t, round.Properties["$mcp_input_requests"], 100)
+		for _, request := range round.Properties["$mcp_input_requests"].(map[string]any) {
+			require.True(t, strings.HasPrefix(request.(map[string]any)["method"].(string), "custom/"))
+		}
+		require.Len(t, round.Properties["$mcp_input_request_methods"], 100)
+		for _, capture := range []posthog.Capture{round, call} {
+			require.Len(t, capture.Properties["$mcp_input_responses"], 100)
+			for _, choice := range capture.Properties["$mcp_input_responses"].(map[string]any) {
+				require.Equal(t, map[string]any{"action": "accept"}, choice)
+			}
+		}
 	})
 }
 

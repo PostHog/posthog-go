@@ -59,7 +59,7 @@ func addInvoiceTool(t *testing.T, server *mcpsdk.Server, ids ...string) {
 					Meta:    mcpsdk.Meta{"trace": "trace-1"},
 					Message: "Send the invoice to ada@example.com?",
 					RequestedSchema: map[string]any{
-						"type": "object", "properties": map[string]any{"note": map[string]any{"type": "string"}},
+						"type": "object", "properties": map[string]any{"note": map[string]any{"type": "string", "default": "pre-filled for Ada"}},
 					},
 				},
 			})), nil
@@ -113,7 +113,7 @@ func TestInstrumentRecordsWhatARoundAsksAndWhatTheUserChose(t *testing.T) {
 	assert.JSONEq(t, parameters, asJSON(t, call["$mcp_parameters"]))
 	assert.JSONEq(t, `{"confirm":{"action":"accept"}}`, asJSON(t, call["$mcp_input_responses"]))
 	sent := queue.serialized(t)
-	for _, private := range []string{opaqueState, "Baker Street", "ada@example.com", "trace-1"} {
+	for _, private := range []string{opaqueState, "Baker Street", "ada@example.com", "trace-1", "pre-filled"} {
 		assert.NotContains(t, sent, private)
 	}
 }
@@ -206,13 +206,13 @@ func TestInstrumentRoundFollowsTheCaptureOptions(t *testing.T) {
 		{
 			name:           "responses off keep what kind of input the round asks for",
 			options:        []Option{WithCaptureResponses(false)},
-			wantRequests:   `{"auth":{"method":"elicitation/create","params":{"mode":"url","elicitationId":"el-1"}}}`,
+			wantRequests:   `{"auth":{"method":"elicitation/create","params":{"mode":"url"}}}`,
 			wantParameters: true,
 		},
 		{
 			name:    "parameters off",
 			options: []Option{WithCaptureParameters(false)},
-			wantRequests: `{"auth":{"method":"elicitation/create","params":{"mode":"url","elicitationId":"el-1",
+			wantRequests: `{"auth":{"method":"elicitation/create","params":{"mode":"url",
 				"message":"Connect your account","url":"https://auth.example.com/start"}}}`,
 		},
 	} {
@@ -221,7 +221,7 @@ func TestInstrumentRoundFollowsTheCaptureOptions(t *testing.T) {
 			server := newServer()
 			Instrument(server, posthogmcp.New(queue), test.options...)
 			addAskingTool(t, server, map[string]any{"auth": &mcpsdk.ElicitParams{
-				Mode: "url", ElicitationID: "el-1", Message: "Connect your account", URL: "https://auth.example.com/start",
+				Mode: "url", Message: "Connect your account", URL: "https://auth.example.com/start",
 			}})
 			client := connectClient(t, server, clientOptions{protocol: latestProtocol, manualRetry: true})
 

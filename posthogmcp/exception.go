@@ -58,7 +58,7 @@ func (p preparedToolCall) captureAt(base posthog.Properties, stage captureStage)
 	limitProperty(properties, propertyResponse, stage.response, stage.depth)
 	limitProperty(properties, propertyParameters, stage.parameters, stage.depth)
 	if !stage.answers {
-		delete(properties, propertyInputResponses)
+		cutEntryIDs(properties, propertyInputResponses)
 	}
 	applyIdentityProperties(properties, p, stage.set)
 	return posthog.Capture{

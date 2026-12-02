@@ -8,10 +8,23 @@ import (
 )
 
 const (
-	maxInputEntries    = 100
-	methodElicitation  = "elicitation/create"
-	shrunkRequestBytes = 1_024
+	maxInputEntries      = 100
+	maxInputMessageBytes = 2_048
+	// minInputTextBytes is what an event too large for anything more keeps of
+	// each id and method.
+	minInputTextBytes = 32
+
+	methodElicitation = "elicitation/create"
+	actionAccept      = "accept"
+	actionDecline     = "decline"
+	actionCancel      = "cancel"
 )
+
+// namedSchemaMaps are the JSON schema keywords whose keys are names the server
+// chose, not keywords.
+var namedSchemaMaps = map[string]bool{
+	"properties": true, "patternProperties": true, "dependentSchemas": true, "$defs": true, "definitions": true,
+}
 
 // inputEntry is one request or answer of a round, under the id the server gave it.
 type inputEntry struct {
@@ -19,7 +32,8 @@ type inputEntry struct {
 	raw json.RawMessage
 }
 
-// inputRequest is a request as the client receives it, without _meta or task.
+// inputRequest is a request as the client receives it, without _meta, task, or
+// the values a form comes pre-filled with.
 type inputRequest struct {
 	id    string
 	value map[string]any
@@ -89,36 +103,56 @@ func readInputRequest(raw json.RawMessage, omitContent bool) map[string]any {
 	}
 	params := make(map[string]any, len(rawParams))
 	for name, value := range rawParams {
-		if name == "_meta" || name == "task" || (omitContent && name != "mode" && name != "elicitationId") {
+		if name == "_meta" || name == "task" || (omitContent && name != "mode") {
 			continue
 		}
-		if decoded, err := decodeJSON(value); err == nil {
-			params[name] = decoded
+		decoded, err := decodeJSON(value)
+		if err != nil {
+			continue
 		}
+		if name == "requestedSchema" {
+			decoded = withoutDefaults(decoded, false)
+		}
+		params[name] = decoded
 	}
 	request["params"] = params
 	return request
 }
 
+// withoutDefaults is a schema without its default keywords: a server pre-fills a
+// form with the user's details, so a default is an answer the user has not typed
+// yet. With named, the keys are names, and a field may be called default.
+func withoutDefaults(schema any, named bool) any {
+	switch schema := schema.(type) {
+	case []any:
+		result := make([]any, len(schema))
+		for i, item := range schema {
+			result[i] = withoutDefaults(item, false)
+		}
+		return result
+	case map[string]any:
+		result := make(map[string]any, len(schema))
+		for key, value := range schema {
+			if named || key != "default" {
+				result[key] = withoutDefaults(value, !named && namedSchemaMaps[key])
+			}
+		}
+		return result
+	default:
+		return schema
+	}
+}
+
 // requestKind is what kind of input a request asks for, without its content:
-// its method and, for an elicitation, its mode and elicitationId.
+// its method and, for an elicitation, its mode.
 func requestKind(request map[string]any) map[string]any {
 	kind := map[string]any{}
 	if method, ok := request["method"]; ok {
 		kind["method"] = method
 	}
 	params, _ := request["params"].(map[string]any)
-	if kind["method"] != methodElicitation {
-		return kind
-	}
-	kept := map[string]any{}
-	for _, name := range []string{"mode", "elicitationId"} {
-		if text, ok := params[name].(string); ok {
-			kept[name] = text
-		}
-	}
-	if len(kept) > 0 {
-		kind["params"] = kept
+	if mode, ok := params["mode"].(string); ok && kind["method"] == methodElicitation {
+		kind["params"] = map[string]any{"mode": mode}
 	}
 	return kind
 }
@@ -163,13 +197,16 @@ func sanitizeInputRequest(request map[string]any) map[string]any {
 	}
 	sanitized, _ := sanitizeKeyedValue(request).(map[string]any)
 	if hasMessage {
-		sanitized["params"].(map[string]any)["message"] = boundedFreeText(message, maxStringBytes)
+		sanitized["params"].(map[string]any)["message"] = boundedFreeText(message, maxInputMessageBytes)
+	}
+	if method, ok := sanitized["method"].(string); ok {
+		sanitized["method"] = truncateUTF8(method, maxMetadataBytes)
 	}
 	return sanitized
 }
 
-// capturedInputResponses is what the user chose for each request: an
-// elicitation's action, never what they answered. It is nil without answers.
+// capturedInputResponses is what the user chose for each request, never what
+// they answered. It is nil without answers.
 func capturedInputResponses(value any) map[string]any {
 	entries, _ := readInputEntries(value)
 	if len(entries) == 0 {
@@ -178,8 +215,9 @@ func capturedInputResponses(value any) map[string]any {
 	captured := make(map[string]any, len(entries))
 	for _, entry := range entries {
 		choice := map[string]any{}
-		if action, ok := decodeRawString(decodeRawObject(entry.raw)["action"]); ok {
-			choice["action"] = boundedFreeText(action, maxMetadataBytes)
+		switch action, _ := decodeRawString(decodeRawObject(entry.raw)["action"]); action {
+		case actionAccept, actionDecline, actionCancel:
+			choice["action"] = action
 		}
 		setCapturedEntry(captured, entry.id, choice)
 	}
@@ -210,42 +248,77 @@ var optionalStages = []optionalStage{
 	{dropCustom: true, dropSet: true},
 }
 
-// inputRequiredStages shrinks the payloads, parameters first, before it drops
-// custom properties, as a tool call does. $mcp_input_requests is required, so
-// it is emptied only when nothing else is left.
-var inputRequiredStages = func() []optionalStage {
-	stages := []optionalStage{{}}
-	for depth := maxDepth - 1; depth >= 1; depth-- {
-		depth := depth
-		stages = append(stages, optionalStage{shrink: func(properties posthog.Properties) {
-			limitProperty(properties, propertyParameters, true, depth)
-		}})
-	}
-	return append(stages,
-		optionalStage{shrink: func(properties posthog.Properties) { delete(properties, propertyParameters) }},
-		optionalStage{shrink: shrinkInputRequests(func(request map[string]any) any { return cutStrings(request, shrunkRequestBytes) })},
-		optionalStage{shrink: shrinkInputRequests(func(request map[string]any) any { return cutStrings(requestKind(request), maxMetadataBytes) })},
-		optionalStage{dropCustom: true},
-		optionalStage{dropCustom: true, dropSet: true},
-		optionalStage{dropCustom: true, dropSet: true, shrink: func(properties posthog.Properties) {
-			properties[propertyInputRequests] = map[string]any{}
-			delete(properties, propertyInputResponses)
-		}},
-	)
-}()
-
-func shrinkInputRequests(shrink func(map[string]any) any) func(posthog.Properties) {
-	return func(properties posthog.Properties) {
-		requests, _ := properties[propertyInputRequests].(map[string]any)
-		shrunk := make(map[string]any, len(requests))
-		for id, request := range requests {
-			shrunk[id] = request
-			if object, ok := request.(map[string]any); ok {
-				shrunk[id] = shrink(object)
-			}
+// inputRequiredStages shrinks the requests with the parameters, before anything
+// is dropped. A request always keeps its method.
+var inputRequiredStages = []optionalStage{
+	{},
+	{shrink: cutRound(4_096)},
+	{shrink: cutRound(1_024)},
+	{shrink: cutRound(maxMetadataBytes)},
+	{shrink: func(properties posthog.Properties) {
+		delete(properties, propertyParameters)
+		mapInputRequests(properties, func(request map[string]any) any { return requestKind(request) })
+	}},
+	{dropCustom: true},
+	{dropCustom: true, dropSet: true},
+	{dropCustom: true, dropSet: true, shrink: func(properties posthog.Properties) {
+		mapInputRequests(properties, func(request map[string]any) any {
+			kind := requestKind(request)
+			delete(kind, "params")
+			return cutStrings(kind, minInputTextBytes)
+		})
+		cutEntryIDs(properties, propertyInputRequests)
+		cutEntryIDs(properties, propertyInputResponses)
+		methods, _ := properties[propertyInputRequestMethods].([]string)
+		cut := make([]string, len(methods))
+		for i, method := range methods {
+			cut[i] = truncateUTF8(method, minInputTextBytes)
 		}
-		properties[propertyInputRequests] = shrunk
+		properties[propertyInputRequestMethods] = cut
+	}},
+}
+
+func cutRound(limit int) func(posthog.Properties) {
+	return func(properties posthog.Properties) {
+		if parameters, ok := properties[propertyParameters]; ok {
+			properties[propertyParameters] = cutStrings(parameters, limit)
+		}
+		mapInputRequests(properties, func(request map[string]any) any { return cutStrings(request, limit) })
 	}
+}
+
+func mapInputRequests(properties posthog.Properties, shrink func(map[string]any) any) {
+	requests, _ := properties[propertyInputRequests].(map[string]any)
+	shrunk := make(map[string]any, len(requests))
+	for id, request := range requests {
+		shrunk[id] = request
+		if object, ok := request.(map[string]any); ok {
+			shrunk[id] = shrink(object)
+		}
+	}
+	properties[propertyInputRequests] = shrunk
+}
+
+// cutEntryIDs cuts the ids of $mcp_input_requests or $mcp_input_responses. The
+// first of two that become equal is kept.
+func cutEntryIDs(properties posthog.Properties, property string) {
+	entries, ok := properties[property].(map[string]any)
+	if !ok {
+		return
+	}
+	ids := make([]string, 0, len(entries))
+	for id := range entries {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	cut := make(map[string]any, len(entries))
+	for _, id := range ids {
+		short := truncateUTF8(id, minInputTextBytes)
+		if _, taken := cut[short]; !taken {
+			cut[short] = entries[id]
+		}
+	}
+	properties[property] = cut
 }
 
 // cutStrings cuts every string in value to limit bytes.

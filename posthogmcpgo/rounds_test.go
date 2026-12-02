@@ -80,7 +80,7 @@ func askingHandler(t *testing.T, ids ...string) server.ToolHandlerFunc {
 	for _, id := range ids {
 		rounds[id] = roundResult(t, `{"`+id+`":{"method":"elicitation/create","params":{
 			"mode":"form","message":"Send the invoice to ada@example.com?","_meta":{"trace":"trace-1"},
-			"requestedSchema":{"type":"object","properties":{"note":{"type":"string"}}}}}}`)
+			"requestedSchema":{"type":"object","properties":{"note":{"type":"string","default":"pre-filled for Ada"}}}}}}`)
 	}
 	return func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		answered := answers(t, req)
@@ -220,7 +220,7 @@ func TestInputRequiredRecordsWhatARoundAsksAndWhatTheUserChose(t *testing.T) {
 			assert.JSONEq(t, parameters, jsonString(t, call["$mcp_parameters"]))
 			assert.JSONEq(t, `{"confirm":{"action":"accept"}}`, jsonString(t, call["$mcp_input_responses"]))
 			sent := jsonString(t, queue.messages)
-			for _, private := range []string{opaqueState, "Baker Street", "ada@example.com", "trace-1"} {
+			for _, private := range []string{opaqueState, "Baker Street", "ada@example.com", "trace-1", "pre-filled"} {
 				assert.NotContains(t, sent, private)
 			}
 		})
@@ -265,7 +265,7 @@ func TestInputRequiredRecordsADeclineOnAFailedRetry(t *testing.T) {
 
 func TestInputRequiredFollowsTheCaptureOptions(t *testing.T) {
 	round := roundResult(t, `{"auth":{"method":"elicitation/create","params":{
-		"mode":"url","elicitationId":"el-1","message":"Connect your account","url":"https://auth.example.com/start"}}}`)
+		"mode":"url","message":"Connect your account","url":"https://auth.example.com/start"}}}`)
 	for _, test := range []struct {
 		name           string
 		option         Option
@@ -275,13 +275,13 @@ func TestInputRequiredFollowsTheCaptureOptions(t *testing.T) {
 		{
 			name:           "responses off keep what kind of input the round asks for",
 			option:         WithCaptureResponses(false),
-			wantRequests:   `{"auth":{"method":"elicitation/create","params":{"mode":"url","elicitationId":"el-1"}}}`,
+			wantRequests:   `{"auth":{"method":"elicitation/create","params":{"mode":"url"}}}`,
 			wantParameters: true,
 		},
 		{
 			name:   "parameters off",
 			option: WithCaptureParameters(false),
-			wantRequests: `{"auth":{"method":"elicitation/create","params":{"mode":"url","elicitationId":"el-1",
+			wantRequests: `{"auth":{"method":"elicitation/create","params":{"mode":"url",
 				"message":"Connect your account","url":"https://auth.example.com/start"}}}`,
 		},
 	} {
