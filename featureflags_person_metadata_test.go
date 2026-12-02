@@ -47,7 +47,7 @@ func TestPersonMetadataFilterMakesTheDefinitionUnsupported(t *testing.T) {
 			poller := newDefinitionsPoller(t, definitions)
 			state := poller.state.Load()
 			require.Equal(t, UnresolvedFlagReasonUnsupportedDefinition,
-				definitionUnresolvedReason(state.flagsByKey["first-seen-flag"], state.flagsByKey, state.cohorts, state.propertyMatchingVersion))
+				definitionUnresolvedReason(state.flagsByKey["first-seen-flag"], state, state.cohorts, false))
 		})
 	}
 }
