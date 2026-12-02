@@ -21,7 +21,7 @@ type Identity struct {
 type IdentityResolver func(context.Context, *mcpsdk.CallToolRequest) (Identity, error)
 
 // PropertiesResolver resolves additional PostHog properties for a completed
-// tool call.
+// tool call, or for an input_required round, whose result asks for input.
 type PropertiesResolver func(
 	context.Context,
 	*mcpsdk.CallToolRequest,
@@ -30,7 +30,7 @@ type PropertiesResolver func(
 ) (posthog.Properties, error)
 
 // EventOptionsResolver resolves PostHog capture options, such as
-// process_person_profile, for a completed tool call.
+// process_person_profile, for a completed tool call or an input_required round.
 type EventOptionsResolver func(
 	context.Context,
 	*mcpsdk.CallToolRequest,
@@ -92,14 +92,16 @@ func WithIdentity(resolver IdentityResolver) Option {
 	return func(cfg *config) { cfg.identity = resolver }
 }
 
-// WithCaptureParameters controls capture of raw tool arguments. It is enabled
-// by default.
+// WithCaptureParameters controls capture of raw tool arguments, on tool calls and
+// on input_required rounds. It is enabled by default.
 func WithCaptureParameters(enabled bool) Option {
 	return func(cfg *config) { cfg.captureParameters = enabled }
 }
 
 // WithCaptureResponses controls capture of terminal tool results as
-// $mcp_response. It is enabled by default. Disabling it does not cover
+// $mcp_response, and of what an input_required round asks as
+// $mcp_input_requests, which otherwise keeps only what kind of input it asks
+// for. It is enabled by default. Disabling it does not cover
 // failures: the text of an IsError result is still sent as $mcp_error_message
 // and in a $exception event, as in the Python SDK, unless the recorder is
 // created with posthogmcp.WithCaptureErrorMessages(false).
@@ -195,7 +197,8 @@ func WithProperties(resolver PropertiesResolver) Option {
 }
 
 // WithEventOptions configures application-specific capture options for
-// $mcp_tool_call and its $exception, as posthogmcp.ToolCall.EventOptions. They
+// $mcp_tool_call, its $exception, and $mcp_input_required, as
+// posthogmcp.ToolCall.EventOptions. They
 // sit over a posthog.RequestContext's options. A call without a distinct ID
 // still gets process_person_profile set to false. An error or panic is
 // reported to the ErrorHandler and the call is captured without these options.

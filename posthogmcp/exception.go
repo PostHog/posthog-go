@@ -17,13 +17,14 @@ type captureStage struct {
 	parameters bool
 	custom     bool
 	set        bool
+	answers    bool
 }
 
 // Each optional group dropped by a stage stays dropped in the stages after it.
 var (
-	withoutResponse = captureStage{depth: 1, parameters: true, custom: true, set: true}
-	withoutPayloads = captureStage{depth: 1, custom: true, set: true}
-	withoutCustom   = captureStage{depth: 1, set: true}
+	withoutResponse = captureStage{depth: 1, parameters: true, custom: true, set: true, answers: true}
+	withoutPayloads = captureStage{depth: 1, custom: true, set: true, answers: true}
+	withoutCustom   = captureStage{depth: 1, set: true, answers: true}
 	requiredOnly    = captureStage{depth: 1}
 )
 
@@ -32,7 +33,7 @@ var (
 var captureStages = func() []captureStage {
 	stages := make([]captureStage, 0, maxDepth+4)
 	for depth := maxDepth; depth >= 1; depth-- {
-		stages = append(stages, captureStage{depth: depth, response: true, parameters: true, custom: true, set: true})
+		stages = append(stages, captureStage{depth: depth, response: true, parameters: true, custom: true, set: true, answers: true})
 	}
 	return append(stages, withoutResponse, withoutPayloads, withoutCustom, requiredOnly)
 }()
@@ -56,6 +57,9 @@ func (p preparedToolCall) captureAt(base posthog.Properties, stage captureStage)
 	properties := mergeProperties(base, p.customOrLibrary(stage.custom))
 	limitProperty(properties, propertyResponse, stage.response, stage.depth)
 	limitProperty(properties, propertyParameters, stage.parameters, stage.depth)
+	if !stage.answers {
+		delete(properties, propertyInputResponses)
+	}
 	applyIdentityProperties(properties, p, stage.set)
 	return posthog.Capture{
 		DistinctId: p.distinctID,

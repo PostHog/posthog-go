@@ -101,11 +101,15 @@ func (in *instrumentation) middleware(next server.ToolHandlerFunc) server.ToolHa
 			return next(ctx, dispatch)
 		}
 		if !in.capturesInMiddleware(ctx) {
-			if started, ok := in.calls.startOf(arrivalOf(ctx, req)); ok {
-				ctx = started.scoped(ctx)
-				defer started.end()
+			started, ok := in.calls.startOf(arrivalOf(ctx, req))
+			if !ok {
+				return next(ctx, dispatch)
 			}
-			return next(ctx, dispatch)
+			defer started.end()
+			started.asked.Store(false)
+			result, err := next(started.scoped(ctx), dispatch)
+			started.asked.Store(err == nil && asksForInput(result))
+			return result, err
 		}
 		tool, _ := in.registeredTool(ctx, req.Params.Name)
 		started := in.startCall(ctx, tool, req)
@@ -315,18 +319,26 @@ func (in *instrumentation) observe(
 			in.report(ctx, fmt.Errorf("posthogmcpgo: instrumentation panic (%T)", recovered))
 		}
 	}()
-	if err := in.captureToolCall(ctx, req, result, handlerErr, started); err != nil {
+	if err := in.captureCall(ctx, req, result, handlerErr, started); err != nil {
 		in.report(ctx, fmt.Errorf("posthogmcpgo: capture: %w", err))
 	}
 }
 
-func (in *instrumentation) captureToolCall(
+// captureCall captures a call that ended, or the input_required round that
+// answered it.
+func (in *instrumentation) captureCall(
 	ctx context.Context,
 	req mcp.CallToolRequest,
 	result *mcp.CallToolResult,
 	handlerErr error,
 	started callStart,
 ) error {
+	round := handlerErr == nil && asksForInput(result)
+	if round && !receivesRounds(ctx, req) {
+		// Only middleware sees this: mcp-go gets the input and runs the handler
+		// again, and the hooks see one call.
+		return nil
+	}
 	session := server.ClientSessionFromContext(ctx)
 	info := started.tool
 	raw := rawArguments(req.Params)
@@ -359,14 +371,18 @@ func (in *instrumentation) captureToolCall(
 	}
 	// mcp-go answers a handler error alone and drops the result.
 	if in.captureResponses && result != nil && handlerErr == nil {
-		call.Response = result
+		call.Response = capturedResponse(result)
 	}
+	call.InputResponses = inputResponses(ctx, req)
 	if in.captureModel {
 		call.LLMModel, call.LLMModelSource = callModel(req.Params.Meta, arguments, info)
 	}
 
 	if handlerErr != nil {
 		call.Error = handlerErr
+		if started.asked.Load() {
+			call.ErrorType = errorTypeInputRequired
+		}
 	} else if result != nil && result.IsError {
 		call.Error = errors.New(toolResultText(result))
 	}
@@ -388,6 +404,9 @@ func (in *instrumentation) captureToolCall(
 		}
 	}
 
+	if round {
+		return in.captureInputRequired(ctx, result, call)
+	}
 	return capture(ctx, func(ctx context.Context) error { return in.analytics.CaptureToolCall(ctx, call) })
 }
 

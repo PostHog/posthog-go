@@ -30,6 +30,7 @@ type preparedToolCall struct {
 	propertyProfileOptOut bool
 	parameters            any
 	response              any
+	inputResponses        map[string]any
 	groups                posthog.Groups
 	setProperties         posthog.Properties
 	custom                posthog.Properties
@@ -127,6 +128,7 @@ func prepareToolCall(call ToolCall, captureErrorMessages bool) (preparedToolCall
 	if err != nil {
 		return preparedToolCall{}, err
 	}
+	prepared.inputResponses = capturedInputResponses(call.InputResponses)
 	prepared.groups, err = prepareGroups(call.Groups)
 	if err != nil {
 		return preparedToolCall{}, err
@@ -314,11 +316,18 @@ func (p preparedToolCall) baseProperties() posthog.Properties {
 	if p.response != nil {
 		properties[propertyResponse] = p.response
 	}
+	p.setInputResponses(properties)
 	if p.call.IsError {
 		properties[propertyErrorType] = p.errorType
 		properties[propertyErrorMessage] = p.errorMessage
 	}
 	return properties
+}
+
+func (p preparedToolCall) setInputResponses(properties posthog.Properties) {
+	if p.inputResponses != nil {
+		properties[propertyInputResponses] = p.inputResponses
+	}
 }
 
 func (p preparedToolCall) setModelAndIntentProperties(properties posthog.Properties) {

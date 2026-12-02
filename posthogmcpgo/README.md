@@ -111,9 +111,9 @@ posthogmcpgo.Instrument(analytics,
 )
 ```
 
-`WithProperties` and `WithEventOptions` apply to `$mcp_tool_call` and its
-`$exception`. A call without a distinct ID is sent with
-`process_person_profile` set to `false`, though a `BeforeSend` hook on the
+`WithProperties` and `WithEventOptions` apply to `$mcp_tool_call`, its
+`$exception`, and `$mcp_input_required`. A call without a distinct ID is sent
+with `process_person_profile` set to `false`, though a `BeforeSend` hook on the
 client can still change it. A resolver error or panic goes to
 `WithErrorHandler`, and the call is captured without these options.
 
@@ -177,17 +177,39 @@ before the handler and left off `$mcp_parameters`, while a tool that declares
 its own keeps it as the tool's data. A model named in the client's `_meta` wins over it. Turn
 both sources off with `WithCaptureModel(false)`.
 
+## Tools that ask for input
+
+From mcp-go v1, a tool can answer a call by asking the user for input, such as an
+approval or a form. The client asks the user, then retries the call with the
+answers. The round that asks is a `$mcp_input_required` event, not a tool call,
+and the retry that ends the call is the one `$mcp_tool_call`.
+
+- The round carries `$mcp_input_request_methods`, `$mcp_input_requests` (what it
+  asks), and `$mcp_parameters`. Each request's `message` has personal data
+  removed, and the rest has credentials removed. With
+  `WithCaptureResponses(false)`, each request keeps only its `method` and an
+  elicitation's `mode` and `elicitationId`.
+- The retry carries `$mcp_input_responses`, what the user chose for each request,
+  such as `{"confirm": {"action": "accept"}}`. What the user typed, the client's
+  roots, sampled messages, and `requestState` are never captured.
+- For a client on a revision before 2026-07-28, mcp-go asks the client itself and
+  runs the handler again, and the adapter sees one call. If mcp-go cannot get the
+  answer, that call fails with `$mcp_error_type` of `input_required`. The adapter
+  does not see that failure when a later `WithHooks` replaced its hooks.
+
+mcp-go v0.58.0 has no such rounds.
+
 ## Not yet supported
 
-`posthogmcpsdk` also sends `$mcp_unknown_tool`, `$mcp_input_required`, and
-`$mcp_missing_capability` events, anchors stateless conversations with a
+`posthogmcpsdk` also sends `$mcp_unknown_tool` and `$mcp_missing_capability`
+events, anchors stateless conversations with a
 `conversation_id` argument, and accepts an intent fallback. This adapter does
 not do these yet.
 
 ## Compatibility and development
 
 The adapter is tested against mcp-go v0.58.0 and requires Go 1.25.5, mcp-go's
-minimum. It is a separate Go module so that the core `posthog-go` module does
-not depend on mcp-go. Its `go.mod` replaces `posthog-go` and `posthogmcpsdk`
+minimum. The tests for tools that ask for input run on mcp-go v1.7.0. It is a
+separate Go module so that the core `posthog-go` module does not depend on mcp-go. Its `go.mod` replaces `posthog-go` and `posthogmcpsdk`
 with their directories in this repository. `posthogmcpsdk` is a test-only
 dependency, used to check that both adapters send the same properties.

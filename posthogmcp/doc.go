@@ -7,7 +7,9 @@
 // unregistered tool, an input_required round the client receives, and a report
 // of a missing capability, are not tool calls: [Analytics.CaptureUnknownTool],
 // [Analytics.CaptureInputRequired], and [Analytics.CaptureMissingCapability]
-// send their own events. Parameter or response JSON
+// send their own events. Pass a round's inputRequests and a retry's
+// inputResponses as received: the package keeps what the server asked and what
+// the user chose, and never what the user answered. Parameter or response JSON
 // exceeding 1 MiB after media redaction is replaced with an omission marker.
 //
 // MCP events carry $lib posthog-go-mcp and $lib_version set to the SDK

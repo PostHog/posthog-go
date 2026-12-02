@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -440,8 +441,10 @@ func TestProtocolVersionPerTransport(t *testing.T) {
 
 func connectSSE(t *testing.T, s *server.MCPServer) *client.Client {
 	t.Helper()
-	sseServer := server.NewTestServer(s)
+	sse := server.NewSSEServer(s)
+	sseServer := httptest.NewServer(sse)
 	t.Cleanup(sseServer.Close)
+	server.WithBaseURL(sseServer.URL)(sse)
 	c, err := client.NewSSEMCPClient(sseServer.URL + "/sse")
 	require.NoError(t, err)
 	return initialize(t, c)

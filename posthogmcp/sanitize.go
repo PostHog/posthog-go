@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -272,6 +273,50 @@ func sanitizeValue(value any, sanitize func(string) string) any {
 	default:
 		return value
 	}
+}
+
+// sanitizeKeyedValue is sanitizeCapturedValue that also redacts and bounds
+// object keys. When that makes keys of one object equal, the entry whose key as
+// received sorts first is kept.
+func sanitizeKeyedValue(value any) any {
+	switch value := value.(type) {
+	case []any:
+		result := make([]any, len(value))
+		for i, item := range value {
+			result[i] = sanitizeKeyedValue(item)
+		}
+		return result
+	case map[string]any:
+		keys := make([]string, 0, len(value))
+		for key := range value {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		result := make(map[string]any, len(value))
+		for _, key := range keys {
+			kept := sanitizeObjectKey(key)
+			if _, taken := result[kept]; taken {
+				continue
+			}
+			if sensitiveKeyPattern.MatchString(key) {
+				result[kept] = redactedValue
+			} else {
+				result[kept] = sanitizeKeyedValue(value[key])
+			}
+		}
+		return result
+	default:
+		return sanitizeCapturedValue(value)
+	}
+}
+
+// sanitizeObjectKey skips the entropy detector, which reads field names as
+// credentials.
+func sanitizeObjectKey(key string) string {
+	if isBinaryBlob(key) {
+		return binaryRedactedValue
+	}
+	return truncateUTF8(sanitizeResourceName(redactSensitiveJSONMembers(key)), maxObjectKeyBytes)
 }
 
 func redactIntent(value string) string {

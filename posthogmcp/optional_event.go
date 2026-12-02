@@ -8,9 +8,6 @@ import (
 	posthog "github.com/posthog/posthog-go/v2"
 )
 
-// maxInputRequestMethods bounds $mcp_input_request_methods.
-const maxInputRequestMethods = 100
-
 // EventContext is what $mcp_unknown_tool, $mcp_input_required, and
 // $mcp_missing_capability carry besides their own fields. Each field is
 // captured, redacted, and bounded like the ToolCall field of the same name.
@@ -87,9 +84,25 @@ type InputRequired struct {
 	ToolName string
 	// Duration is how long this round took, and must not be negative.
 	Duration time.Duration
+	// InputRequests is the round's inputRequests as the tool returned them: an
+	// MCP SDK's map, a decoded JSON object, or raw JSON. They are captured as
+	// $mcp_input_requests without _meta or task, with credentials redacted and
+	// personal data redacted from each message, and their methods as
+	// $mcp_input_request_methods. Never pass the result's requestState.
+	InputRequests any
+	// OmitRequestContent keeps only each request's method and, for an
+	// elicitation, its mode and elicitationId, for a server that does not
+	// capture responses.
+	OmitRequestContent bool
+	// InputResponses is the request's inputResponses when it was itself a retry,
+	// as ToolCall.InputResponses.
+	InputResponses any
+	// Parameters is captured as $mcp_parameters, as ToolCall.Parameters.
+	Parameters any
 	// Methods is the method of each input request, in the order of the
 	// requests' keys and duplicates kept, captured as
-	// $mcp_input_request_methods. Never pass the requests or the answers.
+	// $mcp_input_request_methods. It is for a caller without the requests, and
+	// is ignored when InputRequests holds any.
 	Methods []string
 }
 
@@ -120,21 +133,29 @@ func (a *Analytics) CaptureUnknownTool(ctx context.Context, event UnknownTool) e
 }
 
 // CaptureInputRequired validates, transforms, and enqueues one
-// $mcp_input_required event, carrying the methods of the round's requests and
-// never their content.
+// $mcp_input_required event: what the round asks for and, on a retry that asks
+// again, what the user chose for the round before it.
 func (a *Analytics) CaptureInputRequired(ctx context.Context, event InputRequired) error {
 	call := event.toolCall(event.ToolName)
 	call.Duration = event.Duration
-	methods := make([]string, 0, min(len(event.Methods), maxInputRequestMethods))
-	for _, method := range event.Methods[:min(len(event.Methods), maxInputRequestMethods)] {
-		methods = append(methods, truncateUTF8(sanitizeString(method), maxMetadataBytes))
+	call.Parameters = event.Parameters
+	call.InputResponses = event.InputResponses
+	requests := readInputRequests(event.InputRequests, event.OmitRequestContent)
+	methods := inputRequestMethods(requests)
+	if len(requests) == 0 {
+		methods = boundInputRequestMethods(event.Methods)
 	}
 	return a.captureOptional(ctx, call, func(p preparedToolCall) (posthog.Capture, error) {
 		specific := posthog.NewProperties().
 			Set(propertyToolName, p.toolName).
 			Set(propertyDurationMS, float64(event.Duration)/float64(time.Millisecond)).
-			Set(propertyInputRequestMethods, methods)
-		return p.buildOptionalEvent(eventInputRequired, specific)
+			Set(propertyInputRequestMethods, methods).
+			Set(propertyInputRequests, capturedInputRequests(requests))
+		p.setInputResponses(specific)
+		if p.parameters != nil {
+			specific[propertyParameters] = p.parameters
+		}
+		return p.buildStagedEvent(eventInputRequired, specific, inputRequiredStages)
 	})
 }
 
@@ -174,13 +195,18 @@ func (a *Analytics) captureOptional(ctx context.Context, call ToolCall, build fu
 // event carries. Custom properties, then $set, are dropped when the
 // event is too large.
 func (p preparedToolCall) buildOptionalEvent(event string, specific posthog.Properties) (posthog.Capture, error) {
+	return p.buildStagedEvent(event, specific, optionalStages)
+}
+
+// buildStagedEvent is buildOptionalEvent with the stages that fit the event.
+func (p preparedToolCall) buildStagedEvent(event string, specific posthog.Properties, stages []optionalStage) (posthog.Capture, error) {
 	p.setIdentityProperties(specific)
-	for _, attempt := range []struct {
-		includeCustom bool
-		includeSet    bool
-	}{{true, true}, {false, true}, {false, false}} {
-		properties := mergeProperties(specific, p.customOrLibrary(attempt.includeCustom))
-		applyIdentityProperties(properties, p, attempt.includeSet)
+	for _, stage := range stages {
+		if stage.shrink != nil {
+			stage.shrink(specific)
+		}
+		properties := mergeProperties(specific, p.customOrLibrary(!stage.dropCustom))
+		applyIdentityProperties(properties, p, !stage.dropSet)
 		capture := posthog.Capture{
 			DistinctId: p.distinctID,
 			Event:      event,

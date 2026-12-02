@@ -30,6 +30,8 @@ const (
 	propertyClientVersion       = "$mcp_client_version"
 	propertyProtocolVersion     = "$mcp_protocol_version"
 	propertyInputRequestMethods = "$mcp_input_request_methods"
+	propertyInputRequests       = "$mcp_input_requests"
+	propertyInputResponses      = "$mcp_input_responses"
 	propertySessionID           = "$session_id"
 	propertySessionSource       = "$mcp_session_source"
 	propertyExceptionLevel      = "$exception_level"
@@ -57,6 +59,7 @@ const (
 	maxIntentBytes            = 2_048
 	maxErrorMessageBytes      = 2_048
 	maxResourceNameBytes      = 256
+	maxObjectKeyBytes         = 256
 	maxMetadataBytes          = 256
 	maxReturnedErrorBytes     = 512
 	largeBinaryGateBytes      = 10_240
