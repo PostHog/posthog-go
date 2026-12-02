@@ -4665,7 +4665,7 @@ func TestDeviceBucketedConditionWithoutDeviceID(t *testing.T) {
 		for _, distinctId := range []string{"user-1", "user-2"} {
 			for deviceName, deviceId := range map[string]*string{"nil": nil, "empty": stringPtr("")} {
 				t.Run(name+"/"+distinctId+"/"+deviceName, func(t *testing.T) {
-					value, err := poller.computeFlagLocally(flag, distinctId, deviceId, nil, nil, nil, nil)
+					value, err := poller.computeFlagLocally(flag, distinctId, deviceId, nil, nil, nil, nil, nil)
 					var inconclusive *InconclusiveMatchError
 					require.ErrorAs(t, err, &inconclusive)
 					require.Equal(t, UnresolvedFlagReasonMissingContext, inconclusive.Reason)
@@ -4689,7 +4689,7 @@ func TestDeviceBucketedConditionWithoutDeviceID(t *testing.T) {
 		}, nil), false},
 	} {
 		t.Run("hash independent/"+name, func(t *testing.T) {
-			value, err := poller.computeFlagLocally(tc.flag, "user-1", nil, nil, Properties{"plan": "free"}, nil, nil)
+			value, err := poller.computeFlagLocally(tc.flag, "user-1", nil, nil, Properties{"plan": "free"}, nil, nil, nil)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, value)
 		})
@@ -4708,7 +4708,7 @@ func TestDeviceBucketedConditionWithoutDeviceID(t *testing.T) {
 		}
 		value, err := poller.computeFlagLocally(
 			flag, "user-1", nil, Groups{"organization": "acme"}, nil,
-			map[string]Properties{"organization": {}}, nil, state,
+			map[string]Properties{"organization": {}}, nil, nil, state,
 		)
 		require.NoError(t, err)
 		require.Equal(t, true, value)
