@@ -189,6 +189,30 @@ func TestEmailsSendCode(t *testing.T) {
 	require.Contains(t, server.received()[0].Raw, `"html":"<p>Reset & go</p>"`, "HTML goes out as written, not escaped")
 }
 
+func TestEmailsSendCodeCategoryRefusalIsNotRetried(t *testing.T) {
+	for _, code := range []string{"category_not_found", "marketing_copies_unsupported", "sandbox_fields_unsupported"} {
+		t.Run(code, func(t *testing.T) {
+			server := newEmailServer(t, failed(http.StatusBadRequest, code), accepted("msg_1"))
+			client := newEmailClient(t, server)
+
+			_, err := client.Emails().Send(context.Background(), CodeEmail{
+				To:          "user@example.com",
+				TemplateKey: "monthly-news",
+				Subject:     "This month",
+				HTML:        "<p>News {{ unsubscribe_url }}</p>",
+				Category:    "newsletter",
+			})
+
+			emailErr := requireEmailError(t, err)
+			require.Equal(t, code, emailErr.Code)
+			require.Equal(t, EmailErrorValidation, emailErr.Name)
+			require.Equal(t, http.StatusBadRequest, emailErr.StatusCode)
+			require.Len(t, server.received(), 1)
+			require.Equal(t, "newsletter", server.received()[0].Body["category"])
+		})
+	}
+}
+
 func TestEmailsSendCodeLeavesOutUnsetFields(t *testing.T) {
 	server := newEmailServer(t, accepted("msg_1"))
 	client := newEmailClient(t, server)
