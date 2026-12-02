@@ -457,31 +457,6 @@ type parsedPropertyValue struct {
 	IsGroup  bool
 	Group    PropertyGroup
 	Property FlagProperty
-	// GroupTypeIndex is a group leaf's group_type_index, so known-absent keys of
-	// another group type don't apply to it.
-	GroupTypeIndex *uint8
-	// HasGroupTypeIndex reports a non-null group_type_index, including one that
-	// GroupTypeIndex can't hold.
-	HasGroupTypeIndex bool
-}
-
-// usesKnownAbsentOf reports whether the leaf reads properties of the evaluated
-// aggregation, so that aggregation's known-absent keys apply to it. A person leaf
-// belongs to person aggregation and a group leaf to its own group type. Like the
-// flags service, a group leaf with an omitted or null group_type_index reads the
-// group the condition aggregates on. No other leaf type, such as person_metadata, resolves
-// from a listing.
-func (pv *parsedPropertyValue) usesKnownAbsentOf(aggregationGroupTypeIndex *uint8) bool {
-	switch pv.Property.Type {
-	case "", "person":
-		return aggregationGroupTypeIndex == nil
-	case "group":
-		if !pv.HasGroupTypeIndex {
-			return aggregationGroupTypeIndex != nil
-		}
-		return pv.GroupTypeIndex != nil && uint8PtrEqual(pv.GroupTypeIndex, aggregationGroupTypeIndex)
-	}
-	return false
 }
 
 // conditionFilterUsesKnownAbsent reports whether a condition's filter of filterType
@@ -1797,6 +1772,9 @@ type flagEvaluationInputs struct {
 	groupProperties  map[string]Properties
 	knownAbsent      *knownAbsentPropertyKeys
 	cohorts          map[string]PropertyGroup
+	// personPropertiesWithID caches personPropertiesWithDistinctId, which copies the
+	// person properties when they lack distinct_id. Evaluation only reads it.
+	personPropertiesWithID Properties
 	// dependencyDepth counts the nested flag dependency evaluations in progress, so
 	// recursion stops at maxFlagDependencyDepth.
 	dependencyDepth int
@@ -1921,18 +1899,19 @@ func (poller *FeatureFlagsPoller) computeFlagFromInputs(
 // personPropertiesWithDistinctId returns the person properties with distinct_id added
 // when the caller didn't pass it.
 func (inputs *flagEvaluationInputs) personPropertiesWithDistinctId() Properties {
+	if inputs.personPropertiesWithID != nil {
+		return inputs.personPropertiesWithID
+	}
 	personProperties := inputs.personProperties
 	if _, ok := personProperties["distinct_id"]; ok {
 		return personProperties
-	}
-	if personProperties == nil {
-		return Properties{"distinct_id": inputs.distinctId}
 	}
 	localPersonProperties := make(Properties, len(personProperties)+1)
 	localPersonProperties["distinct_id"] = inputs.distinctId
 	for k, v := range personProperties {
 		localPersonProperties[k] = v
 	}
+	inputs.personPropertiesWithID = localPersonProperties
 	return localPersonProperties
 }
 
@@ -2188,7 +2167,7 @@ func (poller *FeatureFlagsPoller) isConditionMatch(
 		var serverEvaluationErr *RequiresServerEvaluationError
 		for _, prop := range condition.Properties {
 			if prop.Type == "cohort" {
-				isMatch, err = poller.matchCohort(prop, properties, knownAbsent, cohorts, flagsByKey, evaluationCache, inputs, aggregationGroupTypeIndex, state)
+				isMatch, err = poller.matchCohort(prop, inputs.personPropertiesWithDistinctId(), inputs.knownAbsent.personSet(), cohorts, flagsByKey, evaluationCache, inputs, state)
 			} else if prop.Type == "flag" {
 				isMatch, err = poller.evaluateFlagDependency(prop, flagsByKey, evaluationCache, inputs, state)
 			} else if readsOtherGroupType(prop, aggregationGroupTypeIndex) {
@@ -3673,23 +3652,11 @@ func preParsePG(pg PropertyGroup) PropertyGroup {
 					Negation:        getSafeProp[bool](prop, "negation"),
 					DependencyChain: parseDependencyChain(prop["dependency_chain"]),
 				},
-				GroupTypeIndex:    parseGroupTypeIndex(prop["group_type_index"]),
-				HasGroupTypeIndex: prop["group_type_index"] != nil,
 			})
 		}
 	}
 	pg.ParsedValues = parsed
 	return pg
-}
-
-// parseGroupTypeIndex reads a JSON-decoded group_type_index. Anything else is nil.
-func parseGroupTypeIndex(raw any) *uint8 {
-	index, ok := raw.(float64)
-	if !ok || index < 0 || index > math.MaxUint8 || index != math.Trunc(index) {
-		return nil
-	}
-	value := uint8(index)
-	return &value
 }
 
 // parseDependencyChain handles both typed helper inputs and JSON-decoded cohort leaves.
