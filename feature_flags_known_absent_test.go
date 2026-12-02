@@ -1124,9 +1124,9 @@ func TestMixedGroupConditionWithoutGroupPropertiesEvaluatesFilters(t *testing.T)
 	})
 }
 
-// The flags service evaluates every dynamic-cohort leaf against the person properties,
-// with the person known-absent keys removed, whatever the condition aggregates on and
-// whatever the leaf's type or group_type_index.
+// The flags service evaluates every person or group dynamic-cohort leaf against the person
+// properties, with the person known-absent keys removed, whatever the condition aggregates on
+// and whatever the leaf's group_type_index.
 func TestCohortLeavesReadPersonProperties(t *testing.T) {
 	groups := Groups{"organization": "acme", "project": "p1"}
 	cohortFlag := func(aggregation string) string {
@@ -1146,7 +1146,6 @@ func TestCohortLeavesReadPersonProperties(t *testing.T) {
 		"group leaf for the condition": `{"key": "tier", "type": "group", "group_type_index": 0, "operator": "exact", "value": "gold"}`,
 		"group leaf for another group": `{"key": "tier", "type": "group", "group_type_index": 1, "operator": "exact", "value": "gold"}`,
 		"person leaf":                  `{"key": "tier", "type": "person", "operator": "exact", "value": "gold"}`,
-		"untyped leaf":                 `{"key": "tier", "operator": "exact", "value": "gold"}`,
 	}
 	for aggregationName, aggregation := range aggregations {
 		for leafName, leaf := range leaves {

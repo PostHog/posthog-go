@@ -1,8 +1,8 @@
 package posthog
 
-// matchCohort evaluates a dynamic cohort. Like the flags service, every property leaf reads
-// properties and knownAbsent, which are the person's whatever the condition aggregates on
-// and whatever the leaf's type or group_type_index.
+// matchCohort evaluates a dynamic cohort. Like the flags service, every person or group
+// leaf reads properties and knownAbsent, which are the person's whatever the condition
+// aggregates on and whatever the leaf's group_type_index.
 func (poller *FeatureFlagsPoller) matchCohort(property FlagProperty, properties Properties, knownAbsent propertyKeySet, cohorts map[string]PropertyGroup, flagsByKey map[string]FeatureFlag, evaluationCache map[string]interface{}, inputs *flagEvaluationInputs, snapshots ...*flagsState) (bool, error) {
 	state := poller.evaluationState(snapshots)
 	cohortId := valueToString(property.Value)
