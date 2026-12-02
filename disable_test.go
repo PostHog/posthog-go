@@ -125,3 +125,34 @@ func TestClientBuiltDisabledStaysDisabled(t *testing.T) {
 	require.False(t, disabler.IsEnabled())
 	require.ErrorIs(t, client.Enqueue(Capture{DistinctId: "user-123", Event: "Ignored Event"}), ErrSDKDisabled)
 }
+
+func TestDisablePausesFlagDefinitionPolling(t *testing.T) {
+	var polls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/flags/definitions" {
+			polls.Add(1)
+		}
+		_, _ = w.Write([]byte(`{"flags": []}`))
+	}))
+	defer server.Close()
+
+	client, err := NewWithConfig("test-api-key", Config{
+		Endpoint:                    server.URL,
+		SecretKey:                   "phs_test",
+		Logger:                      testLogger{},
+		NextFeatureFlagsPollingTick: func() time.Duration { return 5 * time.Millisecond },
+	})
+	require.NoError(t, err)
+	defer client.Close()
+	require.Eventually(t, func() bool { return polls.Load() > 0 }, time.Second, time.Millisecond)
+
+	client.(Disabler).Disable()
+	// Let a poll that started before Disable finish.
+	time.Sleep(50 * time.Millisecond)
+	paused := polls.Load()
+	time.Sleep(100 * time.Millisecond)
+	require.Equal(t, paused, polls.Load(), "a disabled client does not poll flag definitions")
+
+	client.(Disabler).Enable()
+	require.Eventually(t, func() bool { return polls.Load() > paused }, time.Second, time.Millisecond)
+}

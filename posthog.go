@@ -240,8 +240,10 @@ type client struct {
 	// closed is set to true when the client is closed, used to fast-fail Enqueue
 	closed atomic.Bool
 
-	// disabled is set by Disable and cleared by Enable.
-	disabled atomic.Bool
+	// disabled is set by Disable and cleared by Enable. disableMu keeps it in
+	// step with the flag poller's paused state.
+	disabled  atomic.Bool
+	disableMu sync.Mutex
 
 	// sendMu orders queue sends against shutdown. Senders hold it for read
 	// while handing a message to a lane; Close takes it for write to set

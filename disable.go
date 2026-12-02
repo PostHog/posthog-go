@@ -9,7 +9,8 @@ package posthog
 type Disabler interface {
 	// Disable makes the client behave like one built with Config.Disabled:
 	// Enqueue, EnqueueAI, feature flag methods and Emails send nothing and
-	// return default values and ErrSDKDisabled. Messages queued before the
+	// return default values and ErrSDKDisabled, and local feature flag
+	// definitions stop refreshing. Messages queued before the
 	// call are still delivered by Flush, Close and the regular flush interval.
 	Disable()
 
@@ -29,10 +30,24 @@ var (
 )
 
 // Disable stops the client from sending new data. See Disabler.Disable.
-func (c *client) Disable() { c.disabled.Store(true) }
+func (c *client) Disable() {
+	c.disableMu.Lock()
+	defer c.disableMu.Unlock()
+	c.disabled.Store(true)
+	if c.featureFlagsPoller != nil {
+		c.featureFlagsPoller.paused.Store(true)
+	}
+}
 
 // Enable lets the client send data again. See Disabler.Enable.
-func (c *client) Enable() { c.disabled.Store(false) }
+func (c *client) Enable() {
+	c.disableMu.Lock()
+	defer c.disableMu.Unlock()
+	c.disabled.Store(false)
+	if c.featureFlagsPoller != nil {
+		c.featureFlagsPoller.paused.Store(false)
+	}
+}
 
 // Disable does nothing: the client is already disabled.
 func (c *noopClient) Disable() {}

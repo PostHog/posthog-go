@@ -279,6 +279,8 @@ type FeatureFlagsPoller struct {
 	shutdown                        chan bool
 	shutdownDone                    chan bool
 	forceReload                     chan reloadRequest
+	// paused skips scheduled polls while the client is disabled.
+	paused atomic.Bool
 
 	// ctx covers polling work; cancel aborts it when shutdown outlives its deadline.
 	ctx    context.Context
@@ -899,7 +901,9 @@ func (poller *FeatureFlagsPoller) run() {
 			timer.Stop()
 			req.finish(poller.fetchNewFeatureFlags())
 		case <-timer.C:
-			_ = poller.fetchNewFeatureFlags()
+			if !poller.paused.Load() {
+				_ = poller.fetchNewFeatureFlags()
+			}
 		}
 	}
 }
