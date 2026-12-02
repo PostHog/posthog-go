@@ -1,0 +1,112 @@
+package posthog
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func newWithAttrsTestLogger(client *fakeEnqueueClient, opts ...SlogOption) *slog.Logger {
+	return slog.New(NewSlogCaptureHandler(slog.NewJSONHandler(io.Discard, nil), client, opts...))
+}
+
+func capturedException(t *testing.T, client *fakeEnqueueClient, index int) Exception {
+	t.Helper()
+	require.Greater(t, len(client.enqueuedMsgs), index)
+	exception, ok := client.enqueuedMsgs[index].(Exception)
+	require.True(t, ok)
+	return exception
+}
+
+func TestSlogCaptureHandler_WithAttrsReachCallbacks(t *testing.T) {
+	client := &fakeEnqueueClient{}
+	logger := newWithAttrsTestLogger(client,
+		WithDistinctIDFn(func(_ context.Context, r slog.Record) string {
+			var id string
+			r.Attrs(func(a slog.Attr) bool {
+				if a.Key == "user_id" {
+					id = a.Value.String()
+					return false
+				}
+				return true
+			})
+			return id
+		}),
+		WithPropertiesFn(SlogAttrsAsProperties),
+	)
+
+	logger.With("user_id", "user-1", "service", "payments").Error("payment failed", "attempt", 2)
+
+	exception := capturedException(t, client, 0)
+	require.Equal(t, "user-1", exception.DistinctId)
+	require.Equal(t, "payments", exception.Properties["service"])
+	require.Equal(t, "user-1", exception.Properties["user_id"])
+	require.Equal(t, int64(2), exception.Properties["attempt"])
+}
+
+func TestSlogCaptureHandler_WithAttrsNestUnderOpenGroups(t *testing.T) {
+	client := &fakeEnqueueClient{}
+	logger := newWithAttrsTestLogger(client,
+		WithDistinctIDFn(func(context.Context, slog.Record) string { return "user" }),
+		WithPropertiesFn(SlogAttrsAsProperties),
+	)
+
+	logger.
+		With("service", "payments").
+		WithGroup("request").
+		With("id", "req-1").
+		With("method", "POST").
+		WithGroup("").
+		WithGroup("retry").
+		With("max", 3).
+		Error("payment failed", "attempt", 2)
+
+	exception := capturedException(t, client, 0)
+	require.Equal(t, "payments", exception.Properties["service"])
+	require.Equal(t, Properties{
+		"id":     "req-1",
+		"method": "POST",
+		"retry":  Properties{"max": int64(3)},
+	}, exception.Properties["request"])
+	// The attributes of the log call itself are kept as before.
+	require.Equal(t, int64(2), exception.Properties["attempt"])
+}
+
+func TestSlogCaptureHandler_WithAttrsErrorIsExtracted(t *testing.T) {
+	client := &fakeEnqueueClient{}
+	logger := newWithAttrsTestLogger(client,
+		WithDistinctIDFn(func(context.Context, slog.Record) string { return "user" }),
+		WithDescriptionExtractor(ErrorExtractor{ErrorKeys: []string{"err"}, Fallback: "no error"}),
+	)
+
+	logger.With("err", errors.New("connection refused")).Error("query failed")
+
+	exception := capturedException(t, client, 0)
+	require.Len(t, exception.ExceptionList, 1)
+	require.Equal(t, "connection refused", exception.ExceptionList[0].Value)
+}
+
+func TestSlogCaptureHandler_WithAttrsDoNotLeakBetweenLoggers(t *testing.T) {
+	client := &fakeEnqueueClient{}
+	base := newWithAttrsTestLogger(client,
+		WithDistinctIDFn(func(context.Context, slog.Record) string { return "user" }),
+		WithPropertiesFn(SlogAttrsAsProperties),
+	)
+	parent := base.With("service", "payments").WithGroup("request")
+	first := parent.With("id", "first")
+	second := parent.With("id", "second")
+
+	first.Error("first failed")
+	second.Error("second failed")
+	base.Error("base failed")
+
+	require.Equal(t, Properties{"id": "first"}, capturedException(t, client, 0).Properties["request"])
+	require.Equal(t, Properties{"id": "second"}, capturedException(t, client, 1).Properties["request"])
+	baseProperties := capturedException(t, client, 2).Properties
+	require.NotContains(t, baseProperties, "service")
+	require.NotContains(t, baseProperties, "request")
+}
