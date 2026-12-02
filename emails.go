@@ -41,7 +41,7 @@ var (
 
 // Emails sends transactional email, such as a password reset or a receipt, to
 // one recipient per call, and reads the status of an email it sent. Every v2
-// release takes every field. On v1, Emails needs 1.40.0 or later,
+// release takes every field except the deprecated CodeEmail.Category. On v1, Emails needs 1.40.0 or later,
 // CodeEmail.Sensitive and CodeEmail.Tracking need 1.43.0, and CodeEmail.Cc,
 // CodeEmail.Bcc and CodeEmail.Attachments need 1.44.0. Every v1 release and
 // v2 releases before 2.1.1 call /api/projects/@current/messaging/, which is
@@ -88,7 +88,9 @@ type Email interface {
 
 // TemplateEmail sends an email template made transactional in PostHog, by its
 // ID. The template sets its own sender, subject and content, and follows the
-// project's engagement setting.
+// project's engagement setting. A template made in PostHog sends transactional
+// email only: PostHog refuses a send of a template in a marketing category with
+// the error code "marketing_template".
 type TemplateEmail struct {
 	// To is one recipient email address.
 	To string
@@ -172,7 +174,7 @@ type CodeEmail struct {
 	CaptureEngagement *bool
 	// Category is refused: code-sent emails are transactional only, so Send
 	// returns an EmailError with the code "invalid_form" and the field
-	// "Category" before any request, and sends no email. Send marketing email
+	// "Category" before any other check or request, and sends no email. Send marketing email
 	// through a PostHog workflow.
 	//
 	// Deprecated: Leave Category empty.
@@ -347,6 +349,12 @@ func (e TemplateEmail) prepare() (emailSend, *EmailError) {
 }
 
 func (e CodeEmail) prepare() (emailSend, *EmailError) {
+	if e.Category != "" {
+		err := invalidEmail("invalid_form", "Category", "Send doesn't take a Category, so no email was sent.")
+		err.Why = "Code-sent emails are transactional only."
+		err.Fix = "Send marketing email through a PostHog workflow."
+		return emailSend{}, err
+	}
 	if err := checkRecipient(e.To); err != nil {
 		return emailSend{}, err
 	}
@@ -358,12 +366,6 @@ func (e CodeEmail) prepare() (emailSend, *EmailError) {
 	}
 	if e.HTML == "" && e.Text == "" {
 		return emailSend{}, invalidEmail("invalid_form", "HTML", "A CodeEmail needs HTML, Text or both.")
-	}
-	if e.Category != "" {
-		err := invalidEmail("invalid_form", "Category", "Send doesn't take a Category, so no email was sent.")
-		err.Why = "Code-sent emails are transactional only."
-		err.Fix = "Send marketing email through a PostHog workflow."
-		return emailSend{}, err
 	}
 	for _, list := range []struct {
 		field, code string

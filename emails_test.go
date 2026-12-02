@@ -601,11 +601,12 @@ func TestEmailsSendChecksArguments(t *testing.T) {
 func TestEmailsSendPointsACategoryToWorkflows(t *testing.T) {
 	server := newEmailServer(t)
 	client := newEmailClient(t, server)
-	email := CodeEmail{To: "user@example.com", TemplateKey: "monthly-news", Subject: "This month", HTML: "<p>News</p>", Category: "newsletter"}
+	email := CodeEmail{To: " ", TemplateKey: "monthly-news", Subject: "This month", Category: "newsletter"}
 
 	_, err := client.Emails().Send(context.Background(), email)
 
 	emailErr := requireEmailError(t, err)
+	require.Equal(t, "Category", emailErr.Field)
 	require.Equal(t, "Send marketing email through a PostHog workflow.", emailErr.Fix)
 	require.Empty(t, server.received())
 }
