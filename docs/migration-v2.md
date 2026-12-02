@@ -83,7 +83,7 @@ If you send events through your own reverse proxy, update it before you upgrade:
 - **Pass the headers through unchanged.** Pass `Authorization`, every `PostHog-*` header, `Content-Type`, `Content-Encoding`, and `User-Agent`. `Authorization` holds the project API key, sent as `Bearer <key>`. PostHog answers `401` without `Authorization` and `400` without the others, and the batch fails.
 - **Keep the credentials.** If your proxy strips credentials, keep an `Authorization` header that starts with `Bearer phc_`, `Bearer phs_`, or `Bearer phx_`. PostHog SDKs send their keys there. Keys created before these prefixes need their exact `Bearer <key>` value allowed too.
 - **Accept request bodies up to 20 MB.** AI requests are often larger than 1 MB, the default limit in nginx and ingress-nginx. A `413` from the proxy fails the batch.
-- **Pass the capture response through.** Return PostHog's status code, `Retry-After` header, and response body unchanged. The SDK uses `Retry-After` to decide how long to wait before it resends events. A proxy or gateway that answers the capture path with its own `200` body shows up as failures (see [Update error handling](#update-error-handling)).
+- **Pass the capture response through.** Return PostHog's status code, `Retry-After` header, and response body unchanged. `Retry-After` sets how long the SDK waits before it resends events. A proxy or gateway that answers the capture path with its own `200` body shows up as failures (see [Update error handling](#update-error-handling)).
 
 PostHog's managed reverse proxy already does this. See the [proxy guides](https://posthog.com/docs/advanced/proxy).
 
@@ -300,7 +300,7 @@ They exist to create, link, or change a person or group, and with person process
 - **Layered legacy properties.** `BeforeSend` sees the option without a legacy `$process_person_profile` from `DefaultEventProperties` or `RequestContext.Properties`, so a hook that clears `Options` doesn't send a `false` from a layer.
 - **`BeforeSend`.** The hook sees the value and can change it. The SDK checks the event name the call sends, so a `BeforeSend` hook that builds or renames an identify-style event must set the option itself.
 - **Keeping one personless.** To send an identify-style event without person processing, set `process_person_profile` to `false` on the message or in `BeforeSend`, or turn off person processing for the project in PostHog.
-- **People who already exist.** An event sent without person processing for a person who already exists doesn't update that person. PostHog still links it to the person and bills it as an identified event. See [anonymous vs identified events](https://posthog.com/docs/data/anonymous-vs-identified-events).
+- **People who already exist.** An event without person processing doesn't update a person who already exists. PostHog still links it to that person and bills it as an identified event. See [anonymous vs identified events](https://posthog.com/docs/data/anonymous-vs-identified-events).
 
 ### Check event IDs
 
