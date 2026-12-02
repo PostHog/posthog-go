@@ -21,15 +21,24 @@ type SlogCaptureHandler struct {
 // capture level, distinct ID resolution, stack traces, descriptions, fingerprints,
 // and extra properties.
 //
+// By default, records at slog.LevelWarn and above qualify, stack traces skip 5
+// frames, and descriptions are extracted from the "err" or "error" attribute
+// with "<no linked error>" as the fallback. The default distinct ID function
+// returns "", which drops every record before EnqueueWithContext runs, even
+// inside NewRequestContextMiddleware. Pass WithDistinctIDFn to capture records.
+//
 // You typically wrap your existing handler:
 //
 //	client, err := posthog.NewWithConfig(...)
 //	// error handling and `defer client.Close()` call
 //	base := slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})
 //	logger := slog.New(posthog.NewSlogCaptureHandler(base, client,
-//	  posthog.WithDistinctIDFn(func(ctx context.Context, r slog.Record) string {
-//	    return "my-user-id" // or pull from ctx
-//	  }),
+//		posthog.WithDistinctIDFn(func(ctx context.Context, r slog.Record) string {
+//			if rc, ok := posthog.RequestContextFromContext(ctx); ok && rc.DistinctId != "" {
+//				return rc.DistinctId
+//			}
+//			return "service-backend"
+//		}),
 //	))
 func NewSlogCaptureHandler(next slog.Handler, client EnqueueClient, opts ...SlogOption) *SlogCaptureHandler {
 	cfg := defaultCaptureConfig()
@@ -112,7 +121,7 @@ func (h *SlogCaptureHandler) WithGroup(name string) slog.Handler {
 //
 // Usage: posthog.WithPropertiesFn(posthog.SlogAttrsAsProperties)
 //
-// Note: this ships all attrs to PostHog — make sure none contain sensitive
+// Note: this ships all attrs to PostHog. Make sure none contain sensitive
 // data, or write a filtering fn instead.
 func SlogAttrsAsProperties(_ context.Context, r slog.Record) Properties {
 	props := NewProperties()

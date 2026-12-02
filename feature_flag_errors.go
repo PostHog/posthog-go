@@ -9,7 +9,12 @@ import (
 	"strings"
 )
 
-// ErrFlagNotFound is returned when a feature flag does not exist or is disabled.
+// ErrFlagNotFound is returned by GetFeatureFlagResult when a feature flag does
+// not exist or is omitted from /flags. An existing flag that evaluates to false
+// returns &FeatureFlagResult{Enabled: false} with a nil error. Evaluation
+// failures (such as failed definition loading, inconclusive local matching
+// under OnlyEvaluateLocally, or remote API errors) return their underlying
+// error rather than ErrFlagNotFound.
 // Use errors.Is(err, ErrFlagNotFound) to check for this error.
 var ErrFlagNotFound = errors.New("feature flag not found")
 
@@ -56,7 +61,8 @@ const (
 )
 
 // APIError represents an HTTP API error with a status code.
-// This allows classifyError to generate api_error_{status} strings.
+// Feature flag diagnostics use StatusCode to report api_error_<status> values
+// in $feature_flag_error.
 type APIError struct {
 	// StatusCode is the HTTP status code returned by the PostHog API.
 	StatusCode int

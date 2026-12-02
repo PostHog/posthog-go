@@ -38,6 +38,7 @@ func getSystemContext() sysContext {
 	return cachedSystemContext
 }
 
+// ToProperties returns the cached system properties ($os, $go_version, and when available $os_version and $os_distro).
 func (ctx sysContext) ToProperties() Properties {
 	cachedSysContextPropsOnce.Do(func() {
 		sc := getSystemContext()

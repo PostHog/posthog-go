@@ -39,28 +39,26 @@ const (
 // EnqueueClient is the minimal interface implemented by clients that can queue PostHog messages.
 type EnqueueClient interface {
 	// Enqueue queues a message to be sent by the client when the conditions for a batch
-	// upload are met.
-	// This is the main method you'll be using, a typical flow would look like
-	// this:
+	// upload are met. This is the main method you'll use:
 	//
-	//	client, err := posthog.New(apiKey)
+	//	client, err := posthog.NewWithConfig(apiKey, posthog.Config{
+	//		Endpoint: "https://us.i.posthog.com",
+	//	})
 	//	if err != nil {
-	//	    return err
+	//		return err
 	//	}
-	//	...
-	//	client.Enqueue(posthog.Capture{ ... })
-	//	...
-	//	client.Close()
+	//	defer client.Close()
+	//	_ = client.Enqueue(posthog.Capture{DistinctId: "user_123", Event: "signed_up"})
 	//
-	// Enqueue returns an error if the message could not be queued, which happens
-	// when the client is closed, the message is invalid, or the in-memory queue
-	// is full (ErrQueueFull) -- in the latter case the message is dropped rather
-	// than blocking the caller. A full-queue drop is reported only through this
-	// returned error, not through Callback.Failure.
+	// Enqueue returns an error if the message couldn't be queued: ErrClosed when closed,
+	// FieldError when required fields are blank, ErrSDKDisabled when disabled, or
+	// ErrQueueFull when the in-memory queue is full. A full-queue drop returns ErrQueueFull
+	// without blocking and isn't reported through Callback.Failure.
 	//
 	// Bulk or backfill workloads that can enqueue faster than the client uploads
 	// should check the returned error for ErrQueueFull and throttle or retry (or
-	// raise Config.MaxQueueSize); otherwise events are dropped, not delayed.
+	// raise Config.MaxQueueSize), otherwise events are dropped rather than delayed.
+	// Enqueue never reroutes $ai_ events to the AI lane; use Client.EnqueueAI instead.
 	Enqueue(Message) error
 }
 
@@ -104,9 +102,15 @@ type Client interface {
 	// be included in this cycle or a later one. Calls after Close return ErrClosed.
 	FlushWithContext(context.Context) error
 
-	// Close gracefully shuts down the client and flushes pending messages.
-	// If Config.ShutdownTimeout is positive, Close uses it as the shutdown deadline;
-	// otherwise it waits indefinitely. Repeated calls return ErrClosed.
+	// Close shuts down the client, drains pending analytics and AI batches, stops
+	// feature flag polling (calling FlagDefinitionCacheProvider.Shutdown when set),
+	// and waits for in-flight Emails requests under one shared deadline.
+	//
+	// If Config.ShutdownTimeout is positive, Close uses it as the deadline, returning
+	// a wrapped context error if it expires. Otherwise it waits indefinitely.
+	// Repeated Close calls and later Enqueue, EnqueueAI, Flush, FlushWithContext,
+	// and configured flag reload calls return ErrClosed, and later Emails requests
+	// fail with client_closed.
 	Close() error
 
 	// IsFeatureEnabled evaluates one feature flag for a user and returns the same
@@ -124,9 +128,11 @@ type Client interface {
 
 	// GetFeatureFlagResult evaluates one feature flag and returns its value and payload together.
 	// Use this instead of calling GetFeatureFlag and GetFeatureFlagPayload separately.
-	// It returns ErrFlagNotFound when the flag cannot be found or evaluated and
-	// ErrNoSecretKey when OnlyEvaluateLocally is true without SecretKey or a
-	// FlagDefinitionCacheProvider.
+	// An existing flag that evaluates to false returns &FeatureFlagResult{Enabled: false}
+	// with a nil error. It returns ErrFlagNotFound when the flag doesn't exist or is omitted
+	// from the response, ErrNoSecretKey when OnlyEvaluateLocally is true without SecretKey or
+	// a FlagDefinitionCacheProvider, and the underlying evaluation error when definition
+	// loading, local matching, or the remote /flags request fails.
 	GetFeatureFlagResult(FeatureFlagPayload) (*FeatureFlagResult, error)
 
 	// GetFeatureFlagPayload returns the payload for the matching flag value, or an
@@ -138,6 +144,10 @@ type Client interface {
 
 	// GetRemoteConfigPayload returns the decrypted payload for a remote config flag key.
 	// It requires Config.SecretKey and returns ErrNoSecretKey when missing.
+	//
+	// Requests go to Config.AppHost when set (otherwise Config.Endpoint) and use
+	// Config.BatchUploadTimeout rather than Config.FeatureFlagRequestTimeout.
+	// Non-200 HTTP responses and unreadable JSON bodies return an error.
 	GetRemoteConfigPayload(string) (string, error)
 
 	// GetAllFlags evaluates all flags for a user. Returned values are booleans for
@@ -148,10 +158,23 @@ type Client interface {
 	// EvaluateFlags returns a snapshot of feature-flag evaluations for the
 	// given distinct_id using at most one /flags request. Returns ErrNoDistinctID
 	// if DistinctId is empty. Pass the returned snapshot to a Capture event via
-	// Capture.Flags to attach $feature/<key> properties without another network call.
-	// Calls to IsEnabled and GetFlag
-	// on the snapshot fire deduped $feature_flag_called events; GetFlagPayload
-	// does not.
+	// Capture.Flags (or flags.OnlyAccessed() / flags.Only(...)) to attach
+	// $feature/<key> and $active_feature_flags properties without another network call.
+	// Calls to IsEnabled and GetFlag on the snapshot fire deduped
+	// $feature_flag_called events, while GetFlagPayload doesn't.
+	//
+	//	flags, err := client.EvaluateFlags(posthog.EvaluateFlagsPayload{
+	//		DistinctId: "user_123",
+	//	})
+	//	if err == nil && flags.IsEnabled("new-checkout") {
+	//		payload := flags.GetFlagPayload("new-checkout")
+	//		_ = payload
+	//	}
+	//	_ = client.Enqueue(posthog.Capture{
+	//		DistinctId: "user_123",
+	//		Event:      "checkout_started",
+	//		Flags:      flags.OnlyAccessed(),
+	//	})
 	//
 	// If FlagKeys contains a key missing from loaded local definitions,
 	// EvaluateFlags includes it in the remote /flags fallback unless
@@ -163,13 +186,24 @@ type Client interface {
 	// FlagDefinitionCacheProvider is configured, returns ErrNoSecretKey.
 	EvaluateFlags(EvaluateFlagsPayload) (*FeatureFlagEvaluations, error)
 
-	// ReloadFeatureFlags forces a reload of feature flags.
+	// ReloadFeatureFlags schedules an asynchronous reload of local feature flag
+	// definitions and returns immediately without waiting for the fetch.
 	// If neither SecretKey nor a FlagDefinitionCacheProvider is configured,
-	// returns ErrNoSecretKey.
+	// returns ErrNoSecretKey. Returns ErrClosed after Close when flags are
+	// configured.
+	//
+	// To wait for the reload and inspect fetch errors such as
+	// ErrFlagDefinitionsQuotaLimited, assert Client to FlagReloader and call
+	// ReloadFeatureFlagsWithContext.
 	ReloadFeatureFlags() error
 
-	// CloseWithContext gracefully shuts down the client with the provided context.
-	// The context can be used to control the shutdown deadline.
+	// CloseWithContext shuts down the client under ctx's deadline, draining pending
+	// analytics and AI batches, stopping feature flag polling (calling
+	// FlagDefinitionCacheProvider.Shutdown when set), and waiting for in-flight
+	// Emails requests under one shared deadline.
+	//
+	// If ctx expires before shutdown completes, in-flight requests are aborted and
+	// CloseWithContext returns a wrapped context error. Repeated calls return ErrClosed.
 	CloseWithContext(context.Context) error
 
 	// Emails sends transactional email from PostHog email templates or from
@@ -287,26 +321,43 @@ type flagUser struct {
 // as a project API key.
 const personalAPIKeyPrefix = "phx_"
 
-// New creates a Client with the default Config and the provided PostHog project API key.
+// New creates a Client with the default Config (Endpoint: https://us.i.posthog.com)
+// and the provided PostHog project API key (phc_...).
 //
-// The apiKey parameter is trimmed before use. A missing or personal API key
-// gives a disabled client, as described on NewWithConfig.
+//	client, err := posthog.New("<ph_project_api_key>")
+//	if err != nil {
+//		return err
+//	}
+//	defer client.Close()
+//
+// The apiKey parameter is trimmed before use. A missing or personal (phx_...)
+// API key gives a disabled client with a nil error, as described on NewWithConfig.
 func New(apiKey string) (Client, error) {
 	return NewWithConfig(apiKey, Config{})
 }
 
-// NewWithConfig creates a Client with the provided PostHog project API key and Config.
+// NewWithConfig creates a Client with the provided PostHog project API key (phc_...)
+// and Config. Keep one client for your server's lifetime and call Close on exit.
+//
+//	client, err := posthog.NewWithConfig("<ph_project_api_key>", posthog.Config{
+//		Endpoint:  "https://us.i.posthog.com",
+//		SecretKey: "phs_...", // optional, for local flag evaluation, remote config, and emails
+//	})
+//	if err != nil {
+//		return err
+//	}
+//	defer client.Close()
 //
 // The apiKey, Config.Endpoint, Config.SecretKey, and Config.PersonalApiKey values are trimmed before use.
 // It returns a ConfigError when config contains invalid values such as negative
-// intervals or out-of-range retry settings; in that case the returned Client is nil.
+// intervals or out-of-range retry settings, with a nil Client.
 //
-// A disabled client sends nothing; its methods return default values and
-// ErrSDKDisabled. NewWithConfig returns one with a nil error when
-// Config.Disabled is set, or when apiKey is empty or a personal API key
-// (phx_...). The last two log an error, so a missing key never stops the app,
-// and stay disabled. A client built with Config.Disabled and a valid apiKey
-// can be enabled with Disabler.Enable.
+// A disabled client sends nothing. Its methods return default values and
+// ErrSDKDisabled, and its Emails methods fail with client_disabled.
+// NewWithConfig returns one with a nil error when Config.Disabled is set, or
+// when apiKey is empty or a personal API key (phx_...). The last two log an
+// error so a missing key never stops the app, and stay disabled. A client built
+// with Config.Disabled and a valid apiKey can be enabled with Disabler.Enable.
 func NewWithConfig(apiKey string, config Config) (cli Client, err error) {
 	if err = config.Validate(); err != nil {
 		return
