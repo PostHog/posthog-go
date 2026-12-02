@@ -1398,6 +1398,7 @@ func (c *client) evaluateFlagsWithContext(ctx context.Context, payload EvaluateF
 	}
 
 	records := make(map[string]evaluatedFlagRecord)
+	failedRecords := make(map[string]evaluatedFlagRecord)
 	locallyEvaluated := make(map[string]struct{})
 	unresolved := make(map[string]UnresolvedFlagReason)
 	fallbackToRemote := true
@@ -1448,7 +1449,14 @@ func (c *client) evaluateFlagsWithContext(ctx context.Context, payload EvaluateF
 					if _, alreadyLocal := locallyEvaluated[key]; alreadyLocal {
 						continue
 					}
-					records[key] = recordFromFlagDetail(detail, flagsResponse.MinimalFlagCalledEvents)
+					record := recordFromFlagDetail(detail, flagsResponse.MinimalFlagCalledEvents)
+					if flagDetailFailed(detail) {
+						// TODO: move this strip into recordFromFlagDetail once #463 lands.
+						record.Payload = nil
+						failedRecords[key] = record
+						continue
+					}
+					records[key] = record
 				}
 			}
 		}
@@ -1467,6 +1475,7 @@ func (c *client) evaluateFlagsWithContext(ctx context.Context, payload EvaluateF
 		deviceId:             payload.DeviceId,
 		groups:               payload.Groups,
 		flags:                records,
+		failedFlags:          failedRecords,
 		unresolved:           unresolved,
 		requestId:            requestId,
 		evaluatedAt:          evaluatedAt,
@@ -2051,12 +2060,16 @@ func (c *client) makeRemoteConfigRequest(flagKey string) (string, error) {
 
 // isFeatureFlagsQuotaLimited checks if feature flags are quota limited in the flags response
 func (c *client) isFeatureFlagsQuotaLimited(flagsResponse *FlagsResponse) bool {
-	if flagsResponse.QuotaLimited == nil {
+	return isFeatureFlagsQuotaLimited(flagsResponse, c.Logger)
+}
+
+func isFeatureFlagsQuotaLimited(flagsResponse *FlagsResponse, logger Logger) bool {
+	if flagsResponse == nil {
 		return false
 	}
 	for _, limitedFeature := range flagsResponse.QuotaLimited {
 		if limitedFeature == "feature_flags" {
-			c.Logger.Warnf("[FEATURE FLAGS] PostHog feature flags quota limited. Learn more about billing limits at https://posthog.com/docs/billing/limits-alerts")
+			logger.Warnf("[FEATURE FLAGS] PostHog feature flags quota limited. Learn more about billing limits at https://posthog.com/docs/billing/limits-alerts")
 			return true
 		}
 	}
