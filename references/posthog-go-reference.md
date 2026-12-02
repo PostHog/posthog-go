@@ -1579,7 +1579,7 @@ const (
 ```
 
 ```go
-const Version = "2.9.0"
+const Version = "2.9.1"
 ```
 
 Version of the client.
@@ -3177,7 +3177,7 @@ NewProperties creates an empty Properties map for fluent construction.
 func SlogAttrsAsProperties(_ context.Context, r slog.Record) Properties
 ```
 
-SlogAttrsAsProperties is a convenience implementation of the fn passed to WithPropertiesFn. It copies every slog.Record attribute into a Properties map, so log fields flow onto the captured exception event verbatim.
+SlogAttrsAsProperties is a convenience implementation of the fn passed to WithPropertiesFn. It copies every slog.Record attribute into a Properties map, resolving LogValuer values and converting groups to nested maps.
 
 Usage: posthog.WithPropertiesFn(posthog.SlogAttrsAsProperties)
 

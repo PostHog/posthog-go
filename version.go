@@ -5,7 +5,7 @@ import (
 )
 
 // Version of the client.
-const Version = "2.9.0"
+const Version = "2.9.1"
 
 // testVersionOverride pins the version this package's own tests assert against,
 // so fixtures and header expectations survive a release bump. It is set from a
