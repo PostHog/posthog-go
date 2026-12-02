@@ -1,5 +1,39 @@
 ## Unreleased
 
+## 2.10.0
+
+### Minor Changes
+
+- 2316d8d: Add `PersonPropertyKeysKnownAbsent` and `GroupPropertyKeysKnownAbsent` to `FeatureFlagPayload`, `FeatureFlagPayloadNoKey`, `EvaluateFlagsPayload` and `SendFeatureFlagsOptions`. They list property keys you know a person or group doesn't have. Local evaluation treats a listed key as absent, even when you also pass a value for it. For a supported operator, `is_not_set` and the negated operators (`is_not`, `not_icontains`, `not_starts_with`, `not_ends_with`, `not_regex`) match, and every other operator doesn't, with no `/flags` fallback and without reading the condition value, so an invalid pattern or a malformed number, date or version doesn't change the result. An unsupported operator, or an omitted or null condition value, stays unresolved and can still fall back to `/flags`. Group keys only apply to their own group type. Remote `/flags` requests send the lists as `person_property_keys_known_absent` and `group_property_keys_known_absent`. Each list allows at most 1000 keys, per group type for groups. A longer list returns a `ConfigError` without evaluating or sending the request. For `Capture`, the error is logged and the event is sent without `$feature/<key>` properties and with an empty `$active_feature_flags`.
+- 2316d8d: Add an optional `GroupTypeIndex` field to `FlagProperty`. This is an additive public field. A `group` condition filter with a `group_type_index` now reads the properties and known-absent keys of that group type, as the flags service does, instead of those of the group its condition aggregates on. When that group's key isn't passed, the supplied properties for it count as complete, so a missing key is absent. When the index has no group type in the mapping, the filter doesn't match if the call passes any group context, and otherwise reads no properties.
+
+### Patch Changes
+
+- 2316d8d: A `$feature_enrollment/<flag key>` person property listed in `PersonPropertyKeysKnownAbsent` now means the person isn't enrolled, even when a value is also passed, so the flag's holdout and release conditions decide it, as the flags service does.
+- 2316d8d: Local evaluation now evaluates a flag dependency in its own context, as the flags service does. A dependency on a flag with a different aggregation used to fall back to `/flags`. It now resolves locally with its own aggregation, properties, known-absent keys and bucketing identifier (the group key for a group-aggregated flag). A group-aggregated dependency whose group isn't passed is evaluated as it would be directly. Dependency evaluation nested more than 100 levels deep, such as through a cycle the dependency chains don't report, is inconclusive. A `group` filter in a cohort with an omitted or null `group_type_index` now uses the known-absent keys of the group type its condition aggregates on.
+- 2316d8d: Local evaluation now matches the flags service in four more cases. A `group` condition filter without a `group_type_index` in a person-aggregated condition is an unsupported definition and falls back to `/flags`, instead of matching person properties. A filter whose `type` is omitted, null or empty is a person filter, including for known-absent keys and in group-aggregated conditions. A mixed-targeting group condition with a group key but no group properties evaluates its filters instead of always being unresolved. When a listed `$feature_enrollment/<flag key>` key skips enrollment and a holdout can't be decided, an unsupported filter in the release conditions is reported as `unsupported_definition`.
+- 2316d8d: Local evaluation now treats an empty group key in `Groups` as no group key, as the flags service does. Conditions on that group type, in a flag or a flag dependency, are skipped instead of matching or bucketing on the empty key, without a `/flags` fallback.
+- 2316d8d: Local evaluation of a group-aggregated flag without a usable key for its group type now skips only the conditions on that group type, as the flags service does. A condition with `"aggregation_group_type_index": null` targets the person and is still evaluated, also when the flag is a dependency, so the flag can be `true`. With a group key, such a condition now reads person properties instead of the group's. A holdout that excludes anyone on a group flag without its group key is now inconclusive with `missing_context` and falls back to `/flags`, because the flags service would bucket it on an empty key.
+- 2316d8d: Local evaluation now skips a group-aggregated flag's conditions on its group type when the call doesn't pass a key for that group type, as the flags service does, so a flag with only such conditions resolves `false`. It used to be inconclusive and fall back to `/flags`, or return an error with `OnlyEvaluateLocally`. A group key passed without the group properties a condition needs is still inconclusive and can still fall back to `/flags`. A flag with experience continuity is still unresolved.
+- 2316d8d: Local evaluation now reads a `person` filter in a group-aggregated condition, at the top of the condition or in a cohort, from the person properties and person known-absent keys, as the flags service does. It used to read the group's properties, so a person filter could match on a group property of the same name.
+
+## 2.9.1
+
+### Patch Changes
+
+- ca9945f: Preserve structured slog attributes on captured exceptions by resolving LogValuer values and encoding groups as nested properties.
+
+## 2.9.0
+
+### Minor Changes
+
+- 49f0be5: `CodeEmail` takes a `Category`, the key of one of the project's message categories, such as `"newsletter"`, so code can send marketing email: PostHog skips recipients who opted out, fills `{{ unsubscribe_url }}`, and adds List-Unsubscribe headers.
+
+### Patch Changes
+
+- 8f239ca: Fix `EvaluateFlags` snapshots treating a flag the server failed to evaluate as disabled: the flag now has no value, payload or key, stays in `UnresolvedFlags` when local evaluation was inconclusive, and reports `evaluation_failed` with no response in `$feature_flag_called`.
+- 31999cd: Fix `GetAllFlags` to fall back to `/flags` when flag definitions are not loaded, and to return no remote values when feature flags are quota limited.
+
 ## 2.8.0
 
 ### Minor Changes

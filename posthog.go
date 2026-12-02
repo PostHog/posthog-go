@@ -130,7 +130,8 @@ type Client interface {
 	GetFeatureFlagResult(FeatureFlagPayload) (*FeatureFlagResult, error)
 
 	// GetFeatureFlagPayload returns the payload for the matching flag value, or an
-	// empty string when no payload is configured or the flag is missing/disabled.
+	// empty string when no payload is configured, the configured payload is not
+	// valid JSON, or the flag is missing/disabled.
 	// Deprecated: Use GetFeatureFlagResult instead, which returns both the flag value
 	// and payload while properly tracking feature flag usage.
 	GetFeatureFlagPayload(FeatureFlagPayload) (string, error)
@@ -1095,7 +1096,10 @@ func (c *client) getFeatureFlagResultWithContext(ctx context.Context, flagConfig
 			flagValue = f.GetValue()
 			evalResult.Value = flagValue
 			hasExperiment = f.Metadata.HasExperiment
-			ps := rawMessageToString(f.Metadata.Payload)
+			ps, payloadErr := decodePayload(f.Metadata.Payload)
+			if payloadErr != nil {
+				c.Warnf("[FEATURE FLAGS] Ignoring payload for flag %s - %s", flagConfig.Key, payloadErr)
+			}
 			if ps != "" {
 				payloadStr = ps
 				hasPayload = true
@@ -1409,6 +1413,7 @@ func (c *client) evaluateFlagsWithContext(ctx context.Context, payload EvaluateF
 	}
 
 	records := make(map[string]evaluatedFlagRecord)
+	failedRecords := make(map[string]evaluatedFlagRecord)
 	locallyEvaluated := make(map[string]struct{})
 	unresolved := make(map[string]UnresolvedFlagReason)
 	fallbackToRemote := true
@@ -1460,7 +1465,12 @@ func (c *client) evaluateFlagsWithContext(ctx context.Context, payload EvaluateF
 					if _, alreadyLocal := locallyEvaluated[key]; alreadyLocal {
 						continue
 					}
-					records[key] = recordFromFlagDetail(detail, flagsResponse.MinimalFlagCalledEvents)
+					record := recordFromFlagDetail(detail, flagsResponse.MinimalFlagCalledEvents, c.Logger)
+					if flagDetailFailed(detail) {
+						failedRecords[key] = record
+						continue
+					}
+					records[key] = record
 				}
 			}
 		}
@@ -1479,6 +1489,7 @@ func (c *client) evaluateFlagsWithContext(ctx context.Context, payload EvaluateF
 		deviceId:             payload.DeviceId,
 		groups:               payload.Groups,
 		flags:                records,
+		failedFlags:          failedRecords,
 		unresolved:           unresolved,
 		requestId:            requestId,
 		evaluatedAt:          evaluatedAt,
@@ -1568,7 +1579,11 @@ func (c *client) populateLocalEvaluations(records map[string]evaluatedFlagRecord
 				variantKey = *record.Variant
 			}
 			if rawPayload, ok := storedFlag.Filters.Payloads[variantKey]; ok {
-				if s := rawMessageToString(rawPayload); s != "" {
+				s, payloadErr := decodePayload(rawPayload)
+				if payloadErr != nil {
+					c.Warnf("[FEATURE FLAGS] Ignoring payload for flag %s - %s", storedFlag.Key, payloadErr)
+				}
+				if s != "" {
 					payloadStr := s
 					record.Payload = &payloadStr
 				}
@@ -1585,7 +1600,7 @@ func (c *client) populateLocalEvaluations(records map[string]evaluatedFlagRecord
 // recordFromFlagDetail builds an evaluatedFlagRecord from a v4 FlagDetail.
 // minimalFlagCalledEvents is the gate from the /flags response the detail
 // came from.
-func recordFromFlagDetail(detail FlagDetail, minimalFlagCalledEvents bool) evaluatedFlagRecord {
+func recordFromFlagDetail(detail FlagDetail, minimalFlagCalledEvents bool, logger Logger) evaluatedFlagRecord {
 	record := evaluatedFlagRecord{
 		Key:                     detail.Key,
 		Enabled:                 detail.Enabled,
@@ -1606,7 +1621,14 @@ func recordFromFlagDetail(detail FlagDetail, minimalFlagCalledEvents bool) evalu
 		reason := detail.Reason.Description
 		record.Reason = &reason
 	}
-	if s := rawMessageToString(detail.Metadata.Payload); s != "" {
+	if record.Error != nil {
+		return record
+	}
+	s, payloadErr := decodePayload(detail.Metadata.Payload)
+	if payloadErr != nil && logger != nil {
+		logger.Warnf("[FEATURE FLAGS] Ignoring payload for flag %s - %s", detail.Key, payloadErr)
+	}
+	if s != "" {
 		payloadStr := s
 		record.Payload = &payloadStr
 	}
@@ -2069,12 +2091,16 @@ func (c *client) makeRemoteConfigRequest(flagKey string) (string, error) {
 
 // isFeatureFlagsQuotaLimited checks if feature flags are quota limited in the flags response
 func (c *client) isFeatureFlagsQuotaLimited(flagsResponse *FlagsResponse) bool {
-	if flagsResponse.QuotaLimited == nil {
+	return isFeatureFlagsQuotaLimited(flagsResponse, c.Logger)
+}
+
+func isFeatureFlagsQuotaLimited(flagsResponse *FlagsResponse, logger Logger) bool {
+	if flagsResponse == nil {
 		return false
 	}
 	for _, limitedFeature := range flagsResponse.QuotaLimited {
 		if limitedFeature == "feature_flags" {
-			c.Logger.Warnf("[FEATURE FLAGS] PostHog feature flags quota limited. Learn more about billing limits at https://posthog.com/docs/billing/limits-alerts")
+			logger.Warnf("[FEATURE FLAGS] PostHog feature flags quota limited. Learn more about billing limits at https://posthog.com/docs/billing/limits-alerts")
 			return true
 		}
 	}
