@@ -1196,7 +1196,7 @@ GetFeatureFlag evaluates one feature flag for a user. It returns a variant strin
 GetFeatureFlagPayload(FeatureFlagPayload) (string, error)
 ```
 
-GetFeatureFlagPayload returns the payload for the matching flag value, or an empty string when no payload is configured or the flag is missing/disabled. Deprecated: Use GetFeatureFlagResult instead, which returns both the flag value and payload while properly tracking feature flag usage.
+GetFeatureFlagPayload returns the payload for the matching flag value, or an empty string when no payload is configured, the configured payload is not valid JSON, or the flag is missing/disabled. Deprecated: Use GetFeatureFlagResult instead, which returns both the flag value and payload while properly tracking feature flag usage.
 
 ## Get feature flag result
 
@@ -1586,7 +1586,7 @@ const (
 ```
 
 ```go
-const Version = "2.10.0"
+const Version = "2.10.1"
 ```
 
 Version of the client.
@@ -1671,7 +1671,7 @@ GetFlag returns the value of the flag: a string for multivariate flags, true or 
 func (e *FeatureFlagEvaluations) GetFlagPayload(key string) string
 ```
 
-GetFlagPayload returns the raw JSON payload string for the flag, or "" if no payload is configured, the flag is unknown, or the server could not evaluate it. Unlike IsEnabled and GetFlag, it does not record an access and does not fire an event.
+GetFlagPayload returns the raw JSON payload string for the flag, or "" if no payload is configured, the configured payload is not valid JSON, the flag is unknown, or the server could not evaluate it. Unlike IsEnabled and GetFlag, it does not record an access and does not fire an event.
 
 ### `FeatureFlagEvaluations.GetFlagWithOptions`
 
@@ -2538,7 +2538,8 @@ type FeatureFlagResult struct {
 	Enabled bool
 
 	// RawPayload is the serialized JSON payload associated with the flag variant.
-	// Nil if no payload is configured.
+	// Nil if no payload is configured, or if the configured payload is not valid
+	// JSON, in which case the SDK logs a warning and reports no payload.
 	// Use GetPayloadAs to unmarshal the payload into a specific type.
 	RawPayload *string
 
