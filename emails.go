@@ -41,7 +41,8 @@ var (
 
 // Emails sends transactional email, such as a password reset or a receipt, to
 // one recipient per call, and reads the status of an email it sent. Every v2
-// release takes every field except the deprecated CodeEmail.Category. On v1, Emails needs 1.40.0 or later,
+// release takes every field. 2.9.0 and 2.9.1 also send CodeEmail.Category;
+// later releases refuse it, as its doc says. On v1, Emails needs 1.40.0 or later,
 // CodeEmail.Sensitive and CodeEmail.Tracking need 1.43.0, and CodeEmail.Cc,
 // CodeEmail.Bcc and CodeEmail.Attachments need 1.44.0. Every v1 release and
 // v2 releases before 2.1.1 call /api/projects/@current/messaging/, which is
