@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -437,15 +438,17 @@ func newEmailSend(body []byte, idempotencyKey string, maxRetries *int) (emailSen
 // a send carries the same idempotency key, and it tracks requests in flight so
 // that Close waits for them.
 type emailSender struct {
-	disabled     bool
-	appHost      string
-	secretKey    string
-	timeout      time.Duration
-	maxRetries   int
-	migratedFrom string
-	http         http.Client
-	logger       Logger
-	backoff      func(attempt int) time.Duration
+	disabled bool
+	// clientDisabled is the owning client's runtime Disable state.
+	clientDisabled *atomic.Bool
+	appHost        string
+	secretKey      string
+	timeout        time.Duration
+	maxRetries     int
+	migratedFrom   string
+	http           http.Client
+	logger         Logger
+	backoff        func(attempt int) time.Duration
 	// now is the client's clock, which times how long an upload URL lives.
 	now func() time.Time
 	// allowInsecureUploads lets attachments upload to an http URL.
@@ -609,7 +612,7 @@ func isNilEmail(email Email) bool {
 // start admits one request into the in-flight set, or says why it can't run.
 // The caller calls finish when the request has settled.
 func (s *emailSender) start(nothingDone, keyNeeded string) (finish func(), err *EmailError) {
-	if s.disabled {
+	if s.disabled || (s.clientDisabled != nil && s.clientDisabled.Load()) {
 		return nil, newEmailError("client_disabled", "The PostHog client is disabled, so "+nothingDone+".", ErrSDKDisabled)
 	}
 	s.mu.Lock()

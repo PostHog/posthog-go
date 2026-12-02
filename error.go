@@ -96,5 +96,7 @@ var (
 
 	// ErrSDKDisabled is returned by every method of a disabled client: one built
 	// with Config.Disabled, or with an empty or personal (phx_) project API key.
+	// A client disabled at runtime with Disabler.Disable returns it from the
+	// methods that would send data or evaluate flags.
 	ErrSDKDisabled = errors.New("posthog SDK is disabled")
 )

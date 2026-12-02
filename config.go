@@ -81,7 +81,8 @@ type Config struct {
 
 	// Disabled makes NewWithConfig return a client that sends nothing: its
 	// methods return default values and ErrSDKDisabled. Use it in tests and
-	// local development.
+	// local development. To disable and enable a client at runtime, use
+	// Disabler.
 	Disabled bool
 
 	// DisableGeoIP controls whether event and feature flag requests include

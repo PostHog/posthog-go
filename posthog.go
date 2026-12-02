@@ -240,6 +240,9 @@ type client struct {
 	// closed is set to true when the client is closed, used to fast-fail Enqueue
 	closed atomic.Bool
 
+	// disabled is set by Disable and cleared by Enable.
+	disabled atomic.Bool
+
 	// sendMu orders queue sends against shutdown. Senders hold it for read
 	// while handing a message to a lane; Close takes it for write to set
 	// closed, so no send can be in flight when a loop closes its queue.
@@ -341,6 +344,7 @@ func NewWithConfig(apiKey string, config Config) (cli Client, err error) {
 	}
 	c.secretKeyHTTP = secretKeyHTTPClient(config, c.http)
 	c.emails = newEmailSender(config, c.http.Transport)
+	c.emails.clientDisabled = &c.disabled
 
 	c.decider, err = newFlagsClient(apiKey, config.Endpoint, c.http, config.FeatureFlagRequestTimeout, c.Logger, config.FeatureFlagRequestMaxRetries)
 	if err != nil {
@@ -689,6 +693,9 @@ func (c *client) enqueueTo(ctx context.Context, msg Message, l *lane) (err error
 	if c.closed.Load() {
 		return ErrClosed
 	}
+	if c.disabled.Load() {
+		return ErrSDKDisabled
+	}
 
 	msg = dereferenceMessage(msg)
 	msg = withIdentifyStylePersonProfile(ctx, msg)
@@ -941,6 +948,9 @@ func (c *client) enqueueTo(ctx context.Context, msg Message, l *lane) (err error
 }
 
 func (c *client) IsFeatureEnabled(flagConfig FeatureFlagPayload) (interface{}, error) {
+	if c.disabled.Load() {
+		return false, ErrSDKDisabled
+	}
 	if err := flagConfig.validate(); err != nil {
 		return false, err
 	}
@@ -954,6 +964,9 @@ func (c *client) IsFeatureEnabled(flagConfig FeatureFlagPayload) (interface{}, e
 }
 
 func (c *client) ReloadFeatureFlags() error {
+	if c.disabled.Load() {
+		return ErrSDKDisabled
+	}
 	if c.featureFlagsPoller == nil {
 		c.warnPersonalAPIKeyMissing("ReloadFeatureFlags")
 		return ErrNoSecretKey
@@ -988,6 +1001,9 @@ var _ FlagReloader = (*client)(nil)
 // still completes in the background. It needs a SecretKey or a
 // FlagDefinitionCacheProvider, like ReloadFeatureFlags.
 func (c *client) ReloadFeatureFlagsWithContext(ctx context.Context) error {
+	if c.disabled.Load() {
+		return ErrSDKDisabled
+	}
 	if c.featureFlagsPoller == nil {
 		c.warnPersonalAPIKeyMissing("ReloadFeatureFlagsWithContext")
 		return ErrNoSecretKey
@@ -1004,6 +1020,9 @@ func (c *client) GetFeatureFlagPayload(flagConfig FeatureFlagPayload) (string, e
 	//
 	// To preserve historical behavior, we do not coerce to false, deviating from
 	// other SDKs that _do not_ send events from getFeatureFlagPayload calls.
+	if c.disabled.Load() {
+		return "", ErrSDKDisabled
+	}
 	result, err := c.GetFeatureFlagResult(flagConfig)
 	if err != nil {
 		if errors.Is(err, ErrFlagNotFound) {
@@ -1018,6 +1037,9 @@ func (c *client) GetFeatureFlagPayload(flagConfig FeatureFlagPayload) (string, e
 }
 
 func (c *client) GetFeatureFlag(flagConfig FeatureFlagPayload) (interface{}, error) {
+	if c.disabled.Load() {
+		return false, ErrSDKDisabled
+	}
 	result, err := c.GetFeatureFlagResult(flagConfig)
 	if err != nil {
 		if errors.Is(err, ErrFlagNotFound) {
@@ -1032,6 +1054,9 @@ func (c *client) GetFeatureFlag(flagConfig FeatureFlagPayload) (interface{}, err
 }
 
 func (c *client) GetFeatureFlagResult(flagConfig FeatureFlagPayload) (*FeatureFlagResult, error) {
+	if c.disabled.Load() {
+		return &FeatureFlagResult{Enabled: false}, ErrSDKDisabled
+	}
 	return c.getFeatureFlagResultWithContext(context.Background(), flagConfig)
 }
 
@@ -1266,6 +1291,9 @@ func canonicalGroupsRepr(groups Groups) string {
 }
 
 func (c *client) GetRemoteConfigPayload(flagKey string) (string, error) {
+	if c.disabled.Load() {
+		return "", ErrSDKDisabled
+	}
 	return c.makeRemoteConfigRequest(flagKey)
 }
 
@@ -1274,6 +1302,9 @@ func (c *client) GetRemoteConfigPayload(flagKey string) (string, error) {
 // This first attempts local evaluation if a poller exists, otherwise it falls
 // back to the flags endpoint
 func (c *client) GetAllFlags(flagConfig FeatureFlagPayloadNoKey) (map[string]interface{}, error) {
+	if c.disabled.Load() {
+		return map[string]interface{}{}, ErrSDKDisabled
+	}
 	return c.getAllFlagsWithContext(context.Background(), flagConfig)
 }
 
@@ -1354,6 +1385,9 @@ func (c *client) EvaluateFlagsWithContext(ctx context.Context, payload EvaluateF
 }
 
 func (c *client) evaluateFlagsWithContext(ctx context.Context, payload EvaluateFlagsPayload) (*FeatureFlagEvaluations, error) {
+	if c.disabled.Load() {
+		return emptyFeatureFlagEvaluations, ErrSDKDisabled
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1621,8 +1655,9 @@ func (c *client) featureFlagEvaluationsHostWithContext(ctx context.Context) feat
 	}
 }
 
-// IsEnabled reports whether the client can still send data. It returns false after Close.
-func (c *client) IsEnabled() bool { return !c.closed.Load() }
+// IsEnabled reports whether the client can send data. It returns false while
+// the client is disabled and after Close.
+func (c *client) IsEnabled() bool { return !c.closed.Load() && !c.disabled.Load() }
 
 // Emails returns the client's transactional email API.
 func (c *client) Emails() Emails { return c.emails }
