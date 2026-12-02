@@ -79,9 +79,12 @@ type Config struct {
 	// Deprecated: use SecretKey instead.
 	PersonalApiKey string
 
-	// Disabled makes NewWithConfig return a client that sends nothing: its
-	// methods return default values and ErrSDKDisabled. Use it in tests and
-	// local development.
+	// Disabled makes NewWithConfig return a client that starts disabled: it
+	// sends nothing, its methods return default values and ErrSDKDisabled,
+	// and it loads no feature flag definitions. Use it in tests, local
+	// development, or to keep a client off until it may send, such as until
+	// user consent. With a valid project API key, Disabler.Enable turns it on
+	// and starts what NewWithConfig skipped.
 	Disabled bool
 
 	// DisableGeoIP controls whether event and feature flag requests include

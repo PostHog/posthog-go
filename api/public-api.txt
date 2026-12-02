@@ -496,6 +496,15 @@ type DescriptionExtractor interface {
 }
 
 
+type Disabler interface {
+	Disable()
+
+	Enable()
+
+	IsEnabled() bool
+}
+
+
 type Email interface {
 }
 
