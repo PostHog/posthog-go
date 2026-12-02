@@ -2039,7 +2039,7 @@ func (poller *FeatureFlagsPoller) matchFeatureFlagProperties(
 		return holdoutVariant, nil
 	}
 	bucketingId := getBucketingID(flag, distinctId, deviceId)
-	missingDeviceID := isMissingDeviceID(flag, deviceId)
+	missingDeviceID := isMissingDeviceID(flag, inputs.deviceId)
 
 	flagAggregation := flag.Filters.AggregationGroupTypeIndex
 	groupTypeMapping := state.groups
