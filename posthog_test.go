@@ -1029,6 +1029,7 @@ func TestFlagsRequestSnapshots(t *testing.T) {
 				test.groups,
 				test.personProperties,
 				test.groupProperties,
+				nil,
 				test.disableGeoIP,
 				test.flagKeys,
 			)
@@ -3273,7 +3274,7 @@ func TestFeatureFlagQuotaLimits(t *testing.T) {
 				w.Write([]byte(`{
 					"featureFlags": {"test-flag": true},
 					"featureFlagPayloads": {"test-flag": "test-payload"},
-					"quota_limited": ["feature_flags"]
+					"quotaLimited": ["feature_flags"]
 				}`))
 			}
 		}))

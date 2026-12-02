@@ -323,7 +323,7 @@ func TestFeatureFlagErrorOnCapturedEvents(t *testing.T) {
 			if serveCaptureOK(w, r) {
 				return
 			}
-			w.Write([]byte(`{"flags": {}, "requestId": "req-123", "quota_limited": ["feature_flags"]}`))
+			w.Write([]byte(`{"flags": {}, "requestId": "req-123", "quotaLimited": ["feature_flags"]}`))
 		}))
 		defer server.Close()
 
@@ -349,7 +349,7 @@ func TestFeatureFlagErrorOnCapturedEvents(t *testing.T) {
 			w.Write([]byte(`{
 				"flags": {},
 				"requestId": "req-123",
-				"quota_limited": ["feature_flags"]
+				"quotaLimited": ["feature_flags"]
 			}`))
 		}))
 		defer server.Close()
