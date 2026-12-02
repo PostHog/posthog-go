@@ -307,15 +307,18 @@ func TestDeviceBucketedConditionWithoutDeviceID(t *testing.T) {
 		"single variant":      deviceFlag(FeatureFlagCondition{RolloutPercentage: floatPtr(100)}, &Variants{Variants: []FlagVariant{{Key: "control", RolloutPercentage: floatPtr(60)}}}),
 		"invalid variant pin": deviceFlag(FeatureFlagCondition{RolloutPercentage: floatPtr(100), Variant: stringPtr("missing")}, splitVariants),
 	} {
-		for deviceName, deviceId := range map[string]*string{"nil": nil, "empty": stringPtr("")} {
-			t.Run(name+"/"+deviceName, func(t *testing.T) {
-				// Both "user-1" and the empty string hash inside the 50% rollout.
-				value, err := poller.computeFlagLocally(flag, "user-1", deviceId, nil, nil, nil, nil)
-				var inconclusive *InconclusiveMatchError
-				require.ErrorAs(t, err, &inconclusive)
-				require.Equal(t, UnresolvedFlagReasonMissingContext, inconclusive.Reason)
-				require.Equal(t, false, value)
-			})
+		// "user-1" hashes inside the 50% rollout and "user-2" outside it, so bucketing
+		// on the distinct id would give a definitive true or false.
+		for _, distinctId := range []string{"user-1", "user-2"} {
+			for deviceName, deviceId := range map[string]*string{"nil": nil, "empty": stringPtr("")} {
+				t.Run(name+"/"+distinctId+"/"+deviceName, func(t *testing.T) {
+					value, err := poller.computeFlagLocally(flag, distinctId, deviceId, nil, nil, nil, nil)
+					var inconclusive *InconclusiveMatchError
+					require.ErrorAs(t, err, &inconclusive)
+					require.Equal(t, UnresolvedFlagReasonMissingContext, inconclusive.Reason)
+					require.Equal(t, false, value)
+				})
+			}
 		}
 	}
 
