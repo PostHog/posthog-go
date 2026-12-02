@@ -473,7 +473,7 @@ type parsedPropertyValue struct {
 // from a listing.
 func (pv *parsedPropertyValue) usesKnownAbsentOf(aggregationGroupTypeIndex *uint8) bool {
 	switch pv.Property.Type {
-	case "person":
+	case "", "person":
 		return aggregationGroupTypeIndex == nil
 	case "group":
 		if !pv.HasGroupTypeIndex {
@@ -492,7 +492,7 @@ func (pv *parsedPropertyValue) usesKnownAbsentOf(aggregationGroupTypeIndex *uint
 // person_metadata, resolves from a listing.
 func conditionFilterUsesKnownAbsent(filterType string, aggregationGroupTypeIndex *uint8) bool {
 	switch filterType {
-	case "person":
+	case "", "person":
 		return aggregationGroupTypeIndex == nil
 	case "group":
 		return aggregationGroupTypeIndex != nil
@@ -1192,7 +1192,7 @@ func (poller *FeatureFlagsPoller) warnAboutUnresolvableFlags(state *flagsState) 
 		if flag.EvaluationRuntime != nil && *flag.EvaluationRuntime == "client" {
 			continue
 		}
-		reason := definitionUnresolvedReason(flag, state.flagsByKey, state.cohorts, state.propertyMatchingVersion)
+		reason := definitionUnresolvedReason(flag, state, state.cohorts, false)
 		if reason == "" {
 			continue
 		}
@@ -1319,23 +1319,27 @@ func isEnrolledValue(value interface{}) bool {
 // definitionUnresolvedReason returns the unresolved reason that comes from the flag's
 // definition alone, so it is known when definitions load. It matches the reason local
 // evaluation reports for the same cause.
-func definitionUnresolvedReason(flag FeatureFlag, flagsByKey map[string]FeatureFlag, cohorts map[string]PropertyGroup, matchingVersion int) UnresolvedFlagReason {
+func definitionUnresolvedReason(flag FeatureFlag, state *flagsState, cohorts map[string]PropertyGroup, ignoreFeatureEnrollment bool) UnresolvedFlagReason {
+	flagsByKey, matchingVersion := state.flagsByKey, state.propertyMatchingVersion
 	if !flag.Active {
 		return ""
 	}
 	if flag.EnsureExperienceContinuity != nil && *flag.EnsureExperienceContinuity {
 		return UnresolvedFlagReasonExperienceContinuity
 	}
-	// Enrollment decides the flag before its group aggregation and release conditions are read.
-	if flag.Filters.FeatureEnrollment {
+	// Enrollment decides the flag before its group aggregation and release conditions are
+	// read, unless the call lists the enrollment key as known absent.
+	if flag.Filters.FeatureEnrollment && !ignoreFeatureEnrollment {
 		return ""
 	}
 	// A filter in any condition that cannot be checked locally whatever the call passes
 	// makes the definition unsupported.
 	visitedCohorts := map[string]struct{}{}
-	for _, condition := range flag.Filters.Groups {
+	for conditionIndex, condition := range flag.Filters.Groups {
+		conditionAggregation := state.conditionAggregation(flag, conditionIndex)
 		for _, property := range condition.Properties {
-			if isUnsupportedProperty(property, flagsByKey, cohorts, matchingVersion, visitedCohorts) {
+			if isIndexlessGroupFilterInPersonCondition(property, conditionAggregation) ||
+				isUnsupportedProperty(property, flagsByKey, cohorts, matchingVersion, visitedCohorts) {
 				return UnresolvedFlagReasonUnsupportedDefinition
 			}
 		}
@@ -2002,14 +2006,14 @@ func (poller *FeatureFlagsPoller) matchFeatureFlagProperties(
 	flagGroupKeyIsMissing := inputs.flagGroupKeyIsMissing(flag, state)
 	if flagGroupKeyIsMissing && holdoutExcludesAnyone(flag) {
 		// The flags service would hash an empty group key, so the holdout can't be decided locally.
-		reason := pickUnresolvedReason(definitionUnresolvedReason(flag, flagsByKey, cohorts, state.propertyMatchingVersion), UnresolvedFlagReasonMissingContext)
+		reason := pickUnresolvedReason(definitionUnresolvedReason(flag, state, cohorts, true), UnresolvedFlagReasonMissingContext)
 		return nil, errHoldoutMissingGroupKey.withReason(reason)
 	}
 	holdoutVariant, held, err := getHoldoutVariant(flag, distinctId, deviceId)
 	if err != nil {
 		// No condition can be checked without the bucketing value, so a cause in the
 		// definition outranks the missing device id.
-		reason := pickUnresolvedReason(definitionUnresolvedReason(flag, flagsByKey, cohorts, state.propertyMatchingVersion), UnresolvedFlagReasonMissingContext)
+		reason := pickUnresolvedReason(definitionUnresolvedReason(flag, state, cohorts, true), UnresolvedFlagReasonMissingContext)
 		return nil, errHoldoutMissingDeviceID.withReason(reason)
 	}
 	if held {
@@ -2051,13 +2055,8 @@ func (poller *FeatureFlagsPoller) matchFeatureFlagProperties(
 				if !hasGroup {
 					continue
 				}
-				focusedGroupProperties, hasProps := inputs.groupProperties[groupType]
+				focusedGroupProperties := inputs.groupProperties[groupType]
 				focusedKnownAbsent := inputs.knownAbsent.groupSet(groupType)
-				// Keys listed as known absent are context, so they stand in for missing group properties.
-				if !hasProps && len(focusedKnownAbsent) == 0 {
-					inconclusiveReason = pickUnresolvedReason(inconclusiveReason, UnresolvedFlagReasonMissingContext)
-					continue
-				}
 				if _, exists := focusedGroupProperties["$group_key"]; !exists {
 					focusedGroupProperties = Properties{"$group_key": groupKey}.Merge(focusedGroupProperties)
 				}
@@ -2077,7 +2076,7 @@ func (poller *FeatureFlagsPoller) matchFeatureFlagProperties(
 				// Evaluation stops here, and filters it skipped in any condition or cohort
 				// can still carry a higher reason.
 				reason := inconclusiveReason
-				if definitionReason := definitionUnresolvedReason(flag, flagsByKey, cohorts, state.propertyMatchingVersion); definitionReason != "" {
+				if definitionReason := definitionUnresolvedReason(flag, state, cohorts, true); definitionReason != "" {
 					reason = pickUnresolvedReason(reason, definitionReason)
 				}
 				return nil, e.withReason(reason)
@@ -2182,6 +2181,11 @@ func (poller *FeatureFlagsPoller) isConditionMatch(
 				isMatch, err = inputs.matchGroupFilterOfOtherGroupType(prop, state)
 			} else if isPersonFilterInGroupCondition(prop, aggregationGroupTypeIndex) {
 				isMatch, err = inputs.matchPersonFilter(prop, state)
+			} else if isIndexlessGroupFilterInPersonCondition(prop, aggregationGroupTypeIndex) {
+				isMatch, err = false, &InconclusiveMatchError{
+					msg:    fmt.Sprintf("Can't evaluate a group filter on '%s' without group_type_index in a person condition locally", prop.Key),
+					Reason: UnresolvedFlagReasonUnsupportedDefinition,
+				}
 			} else {
 				filterKnownAbsent := knownAbsent
 				if !conditionFilterUsesKnownAbsent(prop.Type, aggregationGroupTypeIndex) {
@@ -2271,7 +2275,20 @@ func readsOtherGroupType(property FlagProperty, aggregationGroupTypeIndex *uint8
 // isPersonFilterInGroupCondition reports a person filter in a condition aggregated on a
 // group, which reads person properties rather than the group's.
 func isPersonFilterInGroupCondition(property FlagProperty, aggregationGroupTypeIndex *uint8) bool {
-	return property.Type == "person" && aggregationGroupTypeIndex != nil
+	return isPersonFilterType(property.Type) && aggregationGroupTypeIndex != nil
+}
+
+// isPersonFilterType reports a person filter type. A missing, null, or empty type decodes
+// to "" and is a person filter.
+func isPersonFilterType(filterType string) bool {
+	return filterType == "" || filterType == "person"
+}
+
+// isIndexlessGroupFilterInPersonCondition reports a group condition filter without a
+// group_type_index in a person-aggregated condition. It has no group type to read, so it
+// can't be evaluated locally. Cohort leaves are evaluated differently and don't use this.
+func isIndexlessGroupFilterInPersonCondition(property FlagProperty, aggregationGroupTypeIndex *uint8) bool {
+	return property.Type == "group" && property.GroupTypeIndex == nil && aggregationGroupTypeIndex == nil
 }
 
 // matchPersonFilter matches a person filter against the person properties and person

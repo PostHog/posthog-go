@@ -702,8 +702,9 @@ func TestKnownAbsentKeysApplyOnlyToTheirFilterType(t *testing.T) {
 	})
 	t.Run("person listing and a filter without a type", func(t *testing.T) {
 		defs := knownAbsentDefinitions(flagDefinition("untyped", flagCondition(100, `{"key": "plan", "operator": "is_not_set"}`)))
-		_, err := computeKnownAbsentFlag(t, defs, "untyped", nil, nil, nil, newKnownAbsentPropertyKeys([]string{"plan"}, nil))
-		requireUnresolvedReason(t, err, UnresolvedFlagReasonMissingContext)
+		got, err := computeKnownAbsentFlag(t, defs, "untyped", nil, nil, nil, newKnownAbsentPropertyKeys([]string{"plan"}, nil))
+		require.NoError(t, err)
+		require.Equal(t, true, got)
 	})
 }
 
@@ -1027,5 +1028,162 @@ func TestGroupFilterWithIndexReadsItsOwnGroupType(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, true, got, "the /flags result")
 		require.Len(t, server.requests(), 1, "falls back to /flags")
+	})
+}
+
+// A group filter that omits group_type_index has no group type to read in a person
+// condition, so it is an unsupported definition rather than a match against person or
+// group properties (sdk-specs local-feature-flag-evaluator).
+func TestIndexlessGroupFilterInPersonConditionIsUnsupported(t *testing.T) {
+	definitions := `{"flags": [
+		{"key": "group-flag-explicit-person-cond", "active": true, "filters": {
+			"aggregation_group_type_index": 0,
+			"groups": [{"aggregation_group_type_index": null, "rollout_percentage": 100, "properties": [
+				{"key": "tier", "type": "group", "operator": "exact", "value": "enterprise"}
+			]}]
+		}},
+		{"key": "person-flag-exact", "active": true, "filters": {
+			"groups": [{"rollout_percentage": 100, "properties": [
+				{"key": "tier", "type": "group", "operator": "exact", "value": "enterprise"}
+			]}]
+		}},
+		{"key": "person-flag-not-set", "active": true, "filters": {
+			"groups": [{"rollout_percentage": 100, "properties": [
+				{"key": "tier", "type": "group", "operator": "is_not_set"}
+			]}]
+		}},
+		{"key": "group-flag-indexless", "active": true, "filters": {
+			"aggregation_group_type_index": 0,
+			"groups": [{"rollout_percentage": 100, "properties": [
+				{"key": "tier", "type": "group", "operator": "exact", "value": "enterprise"}
+			]}]
+		}}
+	], "group_type_mapping": {"0": "company"}, "cohorts": {}}`
+	remoteResp := `{"flags": {"group-flag-explicit-person-cond": {"key": "group-flag-explicit-person-cond", "enabled": false, "metadata": {"id": 1, "version": 1}}}}`
+
+	client, _, remoteCalls := newUnresolvedFlagsClient(t, definitions, remoteResp)
+	snapshot, err := client.EvaluateFlags(EvaluateFlagsPayload{
+		DistinctId:          "user-123",
+		Groups:              Groups{"company": "acme"},
+		PersonProperties:    Properties{"tier": "enterprise"},
+		GroupProperties:     map[string]Properties{"company": {"tier": "free"}},
+		OnlyEvaluateLocally: true,
+	})
+	require.NoError(t, err)
+	require.Nil(t, snapshot.GetFlag("group-flag-explicit-person-cond"))
+	require.Nil(t, snapshot.GetFlag("person-flag-exact"))
+	require.Equal(t, UnresolvedFlagReasonUnsupportedDefinition, snapshot.UnresolvedFlags()["group-flag-explicit-person-cond"])
+	require.Equal(t, UnresolvedFlagReasonUnsupportedDefinition, snapshot.UnresolvedFlags()["person-flag-exact"])
+	// In a group condition the index-less filter still reads the condition's group.
+	require.Equal(t, false, snapshot.GetFlag("group-flag-indexless"))
+
+	got, err := client.GetFeatureFlag(FeatureFlagPayload{
+		Key:              "group-flag-explicit-person-cond",
+		DistinctId:       "user-123",
+		Groups:           Groups{"company": "acme"},
+		PersonProperties: Properties{"tier": "enterprise"},
+		GroupProperties:  map[string]Properties{"company": {"tier": "free"}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, false, got)
+	require.Equal(t, int32(1), remoteCalls.Load())
+
+	snapshotKA, err := client.EvaluateFlags(EvaluateFlagsPayload{
+		DistinctId:                    "user-123",
+		Groups:                        Groups{"company": "acme"},
+		PersonPropertyKeysKnownAbsent: []string{"tier"},
+		GroupPropertyKeysKnownAbsent:  map[string][]string{"company": {"tier"}},
+		OnlyEvaluateLocally:           true,
+	})
+	require.NoError(t, err)
+	require.Nil(t, snapshotKA.GetFlag("person-flag-not-set"))
+	require.Equal(t, UnresolvedFlagReasonUnsupportedDefinition, snapshotKA.UnresolvedFlags()["person-flag-not-set"])
+
+	poller := newDefinitionsPoller(t, definitions)
+	state := poller.state.Load()
+	for _, key := range []string{"group-flag-explicit-person-cond", "person-flag-exact", "person-flag-not-set"} {
+		require.Equal(t, UnresolvedFlagReasonUnsupportedDefinition, definitionUnresolvedReason(state.flagsByKey[key], state, state.cohorts, false), key)
+	}
+	require.Equal(t, UnresolvedFlagReason(""), definitionUnresolvedReason(state.flagsByKey["group-flag-indexless"], state, state.cohorts, false))
+}
+
+// A filter whose type is omitted, null, or empty is a person filter.
+func TestUntypedFilterTreatedAsPersonFilter(t *testing.T) {
+	for name, typeField := range map[string]string{
+		"omitted": "",
+		"null":    `"type": null, `,
+		"empty":   `"type": "", `,
+	} {
+		t.Run("known-absent beats supplied value/"+name, func(t *testing.T) {
+			defs := knownAbsentDefinitions(
+				flagDefinition("legacy-exact", flagCondition(100, `{`+typeField+`"key": "plan", "operator": "exact", "value": "pro"}`)),
+				flagDefinition("legacy-not-set", flagCondition(100, `{`+typeField+`"key": "plan", "operator": "is_not_set"}`)),
+			)
+			client, _, remoteCalls := newUnresolvedFlagsClient(t, defs, remoteNoFlags)
+			snap, err := client.EvaluateFlags(EvaluateFlagsPayload{
+				DistinctId:                    "user-123",
+				PersonProperties:              Properties{"plan": "pro"},
+				PersonPropertyKeysKnownAbsent: []string{"plan"},
+				OnlyEvaluateLocally:           true,
+			})
+			require.NoError(t, err)
+			require.Empty(t, snap.UnresolvedFlags())
+			require.Equal(t, false, snap.GetFlag("legacy-exact"))
+			require.Equal(t, true, snap.GetFlag("legacy-not-set"))
+			require.Zero(t, remoteCalls.Load())
+		})
+		t.Run("group condition reads person properties/"+name, func(t *testing.T) {
+			orgFlag := orgFlagDefinition("org-untyped", flagCondition(100, `{`+typeField+`"key": "plan", "operator": "exact", "value": "pro"}`))
+			got, err := computeKnownAbsentFlag(t, knownAbsentDefinitions(orgFlag), "org-untyped",
+				Groups{"organization": "acme"}, Properties{"plan": "free"}, map[string]Properties{"organization": {"plan": "pro"}}, nil)
+			require.NoError(t, err)
+			require.Equal(t, false, got)
+		})
+		t.Run("cohort leaf uses person known-absent keys/"+name, func(t *testing.T) {
+			personFlag := flagDefinition("cohort-flag", flagCondition(100, `{"key": "id", "type": "cohort", "value": 1}`))
+			definitions := `{"flags": [` + personFlag + `], "group_type_mapping": ` + knownAbsentGroupTypeMapping +
+				`, "cohorts": {"1": {"type": "AND", "values": [{` + typeField + `"key": "plan", "operator": "is_not_set"}]}}}`
+			got, err := computeKnownAbsentFlag(t, definitions, "cohort-flag", nil, Properties{"plan": "pro"}, nil,
+				newKnownAbsentPropertyKeys([]string{"plan"}, nil))
+			require.NoError(t, err)
+			require.Equal(t, true, got)
+		})
+	}
+}
+
+// A mixed-targeting group condition with a usable group key but no group properties
+// only needs group properties that its filters read.
+func TestMixedGroupConditionWithoutGroupPropertiesEvaluatesFilters(t *testing.T) {
+	groups := Groups{"organization": "acme"}
+	mixed := func(properties string) string {
+		return `{"key": "mixed", "active": true, "filters": {"groups": [{"aggregation_group_type_index": 0, "rollout_percentage": 100, "properties": [` + properties + `]}]}}`
+	}
+
+	t.Run("no filters", func(t *testing.T) {
+		got, err := computeKnownAbsentFlag(t, knownAbsentDefinitions(mixed("")), "mixed", groups, nil, nil, nil)
+		require.NoError(t, err)
+		require.Equal(t, true, got)
+	})
+	t.Run("person filter", func(t *testing.T) {
+		got, err := computeKnownAbsentFlag(t, knownAbsentDefinitions(mixed(`{"key": "plan", "type": "person", "operator": "exact", "value": "pro"}`)),
+			"mixed", groups, Properties{"plan": "pro"}, nil, nil)
+		require.NoError(t, err)
+		require.Equal(t, true, got)
+	})
+	t.Run("group_key filter", func(t *testing.T) {
+		got, err := computeKnownAbsentFlag(t, knownAbsentDefinitions(mixed(`{"key": "$group_key", "type": "group", "group_type_index": 0, "operator": "exact", "value": "acme"}`)),
+			"mixed", groups, nil, nil, nil)
+		require.NoError(t, err)
+		require.Equal(t, true, got)
+	})
+	t.Run("group filter on a missing property", func(t *testing.T) {
+		_, err := computeKnownAbsentFlag(t, knownAbsentDefinitions(mixed(`{"key": "tier", "type": "group", "group_type_index": 0, "operator": "exact", "value": "gold"}`)),
+			"mixed", groups, nil, nil, nil)
+		requireUnresolvedReason(t, err, UnresolvedFlagReasonMissingContext)
+	})
+	t.Run("unsupported filter", func(t *testing.T) {
+		_, err := computeKnownAbsentFlag(t, knownAbsentDefinitions(mixed(`{"key": "tier", "type": "group", "group_type_index": 0, "operator": "future_op", "value": "gold"}`)),
+			"mixed", groups, nil, nil, nil)
+		requireUnresolvedReason(t, err, UnresolvedFlagReasonUnsupportedDefinition)
 	})
 }

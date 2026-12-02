@@ -204,7 +204,7 @@ func TestFeatureEnrollmentSkipsUnsupportedReleaseConditions(t *testing.T) {
 	poller := newDefinitionsPoller(t, definitions)
 	state := poller.state.Load()
 	require.Equal(t, UnresolvedFlagReason(""),
-		definitionUnresolvedReason(state.flagsByKey["beta-feature"], state.flagsByKey, state.cohorts, state.propertyMatchingVersion))
+		definitionUnresolvedReason(state.flagsByKey["beta-feature"], state, state.cohorts, false))
 }
 
 func TestFeatureEnrollmentOnDependentFlag(t *testing.T) {
@@ -438,4 +438,22 @@ func TestFeatureEnrollmentListedKnownAbsentUsesOrdinaryTargeting(t *testing.T) {
 			})
 		}
 	}
+}
+
+// When a listed enrollment key skips enrollment, a holdout without its identity still
+// reports static unsupported causes in the release conditions it skips.
+func TestListedEnrollmentHoldoutKeepsStaticDefinitionReason(t *testing.T) {
+	filters := `"aggregation_group_type_index": 0, "holdout": {"id": 727, "exclusion_percentage": 50}, ` +
+		`"groups": [{"properties": [{"key": "plan", "type": "person", "operator": "future_op", "value": "x"}], "rollout_percentage": 100}]`
+	definitions := `{"flags": [` + enrollmentFlagDefinition(filters) + `], "group_type_mapping": {"0": "company"}, "cohorts": {}}`
+	poller := newDefinitionsPoller(t, definitions)
+	state := poller.state.Load()
+	flag := state.flagsByKey["beta-feature"]
+
+	_, err := poller.computeFlagLocally(flag, "user-123", nil, Groups{}, nil, nil,
+		newKnownAbsentPropertyKeys([]string{enrollmentKey}, nil), state.cohorts, state)
+	requireUnresolvedReason(t, err, UnresolvedFlagReasonUnsupportedDefinition)
+
+	// Enrollment decides the flag when the key isn't listed, so the definition alone isn't unsupported.
+	require.Equal(t, UnresolvedFlagReason(""), definitionUnresolvedReason(flag, state, state.cohorts, false))
 }
