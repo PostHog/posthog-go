@@ -138,9 +138,12 @@ type Config struct {
 	// Deprecated: use SecretKey instead.
 	PersonalApiKey string
 
-	// Disabled makes NewWithConfig return a client that sends nothing: its
-	// methods return default values and ErrSDKDisabled. Use it in tests and
-	// local development.
+	// Disabled makes NewWithConfig return a client that starts disabled: it
+	// sends nothing, its methods return default values and ErrSDKDisabled,
+	// and it loads no feature flag definitions. Use it in tests, local
+	// development, or to keep a client off until it may send, such as until
+	// user consent. With a valid project API key, Disabler.Enable turns it on
+	// and starts what NewWithConfig skipped.
 	Disabled bool
 
 	// DisableGeoIP controls whether event and feature flag requests include
@@ -436,7 +439,7 @@ NewWithConfig creates a Client with the provided PostHog project API key and Con
 
 The apiKey, Config.Endpoint, Config.SecretKey, and Config.PersonalApiKey values are trimmed before use. It returns a ConfigError when config contains invalid values such as negative intervals or out-of-range retry settings; in that case the returned Client is nil.
 
-A disabled client sends nothing; its methods return default values and ErrSDKDisabled. NewWithConfig returns one with a nil error when Config.Disabled is set, or when apiKey is empty or a personal API key (phx\_...). The last two log an error, so a missing key never stops the app.
+A disabled client sends nothing; its methods return default values and ErrSDKDisabled. NewWithConfig returns one with a nil error when Config.Disabled is set, or when apiKey is empty or a personal API key (phx\_...). The last two log an error, so a missing key never stops the app, and stay disabled. A client built with Config.Disabled and a valid apiKey can be enabled with Disabler.Enable.
 
 ## Capture
 
@@ -1615,7 +1618,7 @@ const (
 ```
 
 ```go
-const Version = "2.11.0"
+const Version = "2.12.0"
 ```
 
 Version of the client.
@@ -1656,8 +1659,10 @@ var (
 	// reported only through this returned error, not through Callback.Failure.
 	ErrQueueFull = errors.New("the message queue is full, the message was dropped")
 
-	// ErrSDKDisabled is returned by every method of a disabled client: one built
-	// with Config.Disabled, or with an empty or personal (phx_) project API key.
+	// ErrSDKDisabled is returned by every method of a client built with an
+	// empty or personal (phx_) project API key. A client built with
+	// Config.Disabled or disabled with Disabler.Disable returns it from the
+	// methods that would send data or evaluate flags.
 	ErrSDKDisabled = errors.New("posthog SDK is disabled")
 )
 ```
@@ -2256,6 +2261,41 @@ type DescriptionExtractor interface {
 DescriptionExtractor defines the interface for extracting a human-readable description from a slog.Record for use in exception capture.
 
 Implementations should always return a non-empty string; returning an empty string will prevent the error from being captured.
+
+### `Disabler`
+
+```go
+type Disabler interface {
+	// Disable makes the client behave like one built with Config.Disabled:
+	// Enqueue, EnqueueAI, feature flag methods and Emails send nothing and
+	// return default values and ErrSDKDisabled, and local feature flag
+	// definitions stop refreshing. Messages queued before the
+	// call are still delivered by Flush, Close and the regular flush interval.
+	Disable()
+
+	// Enable lets a client disabled with Disable or built with
+	// Config.Disabled send data again. On a client built disabled, the first
+	// Enable starts loading local feature flag definitions, which it skipped
+	// at startup. If a scheduled poll for local feature flag definitions was
+	// skipped while disabled, Enable starts a reload in the background without
+	// waiting for it; call ReloadFeatureFlagsWithContext to wait for fresh
+	// definitions. Enable does nothing after Close or on a client without a
+	// valid project API key.
+	Enable()
+
+	// IsEnabled reports whether the client can send data. It returns false
+	// while the client is disabled and after Close.
+	IsEnabled() bool
+}
+```
+
+Disabler is implemented by clients that can be disabled and enabled again at runtime. A client disabled with Disable or built with Config.Disabled sends again after Enable. A client without a valid project API key (empty, whitespace or a personal phx\_ key) stays disabled. Assert a Client to it:
+
+```go
+if d, ok := client.(posthog.Disabler); ok {
+	d.Disable()
+}
+```
 
 ### `EnqueueClient`
 
