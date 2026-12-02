@@ -1,5 +1,16 @@
 ## Unreleased
 
+## 2.9.0
+
+### Minor Changes
+
+- 49f0be5: `CodeEmail` takes a `Category`, the key of one of the project's message categories, such as `"newsletter"`, so code can send marketing email: PostHog skips recipients who opted out, fills `{{ unsubscribe_url }}`, and adds List-Unsubscribe headers.
+
+### Patch Changes
+
+- 8f239ca: Fix `EvaluateFlags` snapshots treating a flag the server failed to evaluate as disabled: the flag now has no value, payload or key, stays in `UnresolvedFlags` when local evaluation was inconclusive, and reports `evaluation_failed` with no response in `$feature_flag_called`.
+- 31999cd: Fix `GetAllFlags` to fall back to `/flags` when flag definitions are not loaded, and to return no remote values when feature flags are quota limited.
+
 ## 2.8.0
 
 ### Minor Changes
