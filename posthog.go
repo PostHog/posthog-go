@@ -240,8 +240,8 @@ type client struct {
 	// closed is set to true when the client is closed, used to fast-fail Enqueue
 	closed atomic.Bool
 
-	// disabled is set by Disable and cleared by Enable. disableMu keeps it in
-	// step with the flag poller's paused state.
+	// disabled is set by Disable or Config.Disabled and cleared by Enable.
+	// disableMu keeps it in step with the flag poller's paused state.
 	disabled  atomic.Bool
 	disableMu sync.Mutex
 
@@ -303,16 +303,15 @@ func New(apiKey string) (Client, error) {
 // A disabled client sends nothing; its methods return default values and
 // ErrSDKDisabled. NewWithConfig returns one with a nil error when
 // Config.Disabled is set, or when apiKey is empty or a personal API key
-// (phx_...). The last two log an error, so a missing key never stops the app.
+// (phx_...). The last two log an error, so a missing key never stops the app,
+// and stay disabled. A client built with Config.Disabled and a valid apiKey
+// can be enabled with Disabler.Enable.
 func NewWithConfig(apiKey string, config Config) (cli Client, err error) {
 	if err = config.Validate(); err != nil {
 		return
 	}
 
 	config = makeConfig(config)
-	if config.Disabled {
-		return newNoopClient(config), nil
-	}
 	apiKey = strings.TrimSpace(apiKey)
 	if len(apiKey) == 0 {
 		config.Logger.Errorf("posthog apiKey is empty after trimming whitespace; %s", ErrSDKDisabled)
@@ -347,6 +346,7 @@ func NewWithConfig(apiKey string, config Config) (cli Client, err error) {
 	c.secretKeyHTTP = secretKeyHTTPClient(config, c.http)
 	c.emails = newEmailSender(config, c.http.Transport)
 	c.emails.clientDisabled = &c.disabled
+	c.disabled.Store(config.Disabled)
 
 	c.decider, err = newFlagsClient(apiKey, config.Endpoint, c.http, config.FeatureFlagRequestTimeout, c.Logger, config.FeatureFlagRequestMaxRetries)
 	if err != nil {
@@ -355,7 +355,7 @@ func NewWithConfig(apiKey string, config Config) (cli Client, err error) {
 
 	secretKey := c.Config.effectiveSecretKey()
 	if len(secretKey) > 0 || c.FlagDefinitionCacheProvider != nil {
-		c.featureFlagsPoller, err = newFeatureFlagsPoller(
+		c.featureFlagsPoller, err = newStoppedFeatureFlagsPoller(
 			c.key,
 			secretKey,
 			c.Logger,
@@ -370,6 +370,11 @@ func NewWithConfig(apiKey string, config Config) (cli Client, err error) {
 		)
 		if err != nil {
 			return nil, err
+		}
+		if config.Disabled {
+			c.featureFlagsPoller.setPaused(true)
+		} else {
+			c.featureFlagsPoller.start()
 		}
 	}
 

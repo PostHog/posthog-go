@@ -284,6 +284,9 @@ type FeatureFlagsPoller struct {
 	paused      atomic.Bool
 	skippedPoll atomic.Bool
 	resume      chan struct{}
+	// startOnce runs either the polling goroutine or, when shutdown comes
+	// first, the shutdown that goroutine would have done.
+	startOnce sync.Once
 
 	// ctx covers polling work; cancel aborts it when shutdown outlives its deadline.
 	ctx    context.Context
@@ -852,6 +855,29 @@ func newFeatureFlagsPoller(
 	disableGeoIP bool,
 	cacheProvider FlagDefinitionCacheProvider,
 ) (*FeatureFlagsPoller, error) {
+	poller, err := newStoppedFeatureFlagsPoller(projectApiKey, personalApiKey, logger, endpoint, httpClient,
+		pollingInterval, nextPollTick, flagTimeout, decider, disableGeoIP, cacheProvider)
+	if err != nil {
+		return nil, err
+	}
+	poller.start()
+	return poller, nil
+}
+
+// newStoppedFeatureFlagsPoller builds a poller that loads nothing until start.
+func newStoppedFeatureFlagsPoller(
+	projectApiKey string,
+	personalApiKey string,
+	logger Logger,
+	endpoint string,
+	httpClient http.Client,
+	pollingInterval time.Duration,
+	nextPollTick func() time.Duration,
+	flagTimeout time.Duration,
+	decider decider,
+	disableGeoIP bool,
+	cacheProvider FlagDefinitionCacheProvider,
+) (*FeatureFlagsPoller, error) {
 	localEvaluationEndpoint := "/flags/definitions"
 	localEvalURL, err := url.Parse(endpoint + localEvaluationEndpoint)
 	if err != nil {
@@ -884,8 +910,13 @@ func newFeatureFlagsPoller(
 		cacheProvider:                   cacheProvider,
 	}
 
-	go poller.run()
 	return &poller, nil
+}
+
+// start begins loading and polling flag definitions. Only the first call, or
+// a shutdownPoller that comes first, has any effect.
+func (poller *FeatureFlagsPoller) start() {
+	poller.startOnce.Do(func() { go poller.run() })
 }
 
 func (poller *FeatureFlagsPoller) run() {
@@ -3505,6 +3536,11 @@ func (poller *FeatureFlagsPoller) reloadAndWait(ctx context.Context) error {
 func (poller *FeatureFlagsPoller) shutdownPoller(ctx context.Context) {
 	poller.shutdownCtx = ctx
 	close(poller.shutdown)
+	poller.startOnce.Do(func() {
+		close(poller.firstFeatureFlagRequestFinished)
+		poller.shutdownCacheProvider(ctx)
+		close(poller.shutdownDone)
+	})
 
 	select {
 	case <-poller.shutdownDone:

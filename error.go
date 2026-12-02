@@ -94,9 +94,9 @@ var (
 	// reported only through this returned error, not through Callback.Failure.
 	ErrQueueFull = errors.New("the message queue is full, the message was dropped")
 
-	// ErrSDKDisabled is returned by every method of a disabled client: one built
-	// with Config.Disabled, or with an empty or personal (phx_) project API key.
-	// A client disabled at runtime with Disabler.Disable returns it from the
+	// ErrSDKDisabled is returned by every method of a client built with an
+	// empty or personal (phx_) project API key. A client built with
+	// Config.Disabled or disabled with Disabler.Disable returns it from the
 	// methods that would send data or evaluate flags.
 	ErrSDKDisabled = errors.New("posthog SDK is disabled")
 )

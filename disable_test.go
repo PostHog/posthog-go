@@ -2,6 +2,7 @@ package posthog
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -115,17 +116,117 @@ func TestDisableKeepsQueuedEventsDeliverable(t *testing.T) {
 	require.Equal(t, int64(1), requests.Load(), "Disable stops new data, not data already queued")
 }
 
-func TestClientBuiltDisabledStaysDisabled(t *testing.T) {
-	client, err := NewWithConfig("test-api-key", Config{Disabled: true})
-	require.NoError(t, err)
-
+func TestClientBuiltDisabledSendsAfterEnable(t *testing.T) {
+	client, requests := newDisableTestClient(t, Config{Disabled: true, BatchSize: 100, Interval: time.Hour})
 	disabler, ok := client.(Disabler)
 	require.True(t, ok)
 	require.False(t, disabler.IsEnabled())
+	require.ErrorIs(t, client.Enqueue(Capture{DistinctId: "user-123", Event: "Ignored Event"}), ErrSDKDisabled)
+	require.NoError(t, client.Flush())
+	require.Zero(t, requests.Load(), "a client built disabled sends nothing")
 
 	disabler.Enable()
+	require.True(t, disabler.IsEnabled())
+	require.NoError(t, client.Enqueue(Capture{DistinctId: "user-123", Event: "Captured Event"}))
+	require.NoError(t, client.Flush())
+	require.Equal(t, int64(1), requests.Load())
+
+	require.NoError(t, client.Enqueue(Capture{DistinctId: "user-123", Event: "Queued Event"}))
+	disabler.Disable()
+	require.NoError(t, client.Close())
+	require.Equal(t, int64(2), requests.Load(), "Close delivers messages queued before Disable")
+	disabler.Enable()
 	require.False(t, disabler.IsEnabled())
-	require.ErrorIs(t, client.Enqueue(Capture{DistinctId: "user-123", Event: "Ignored Event"}), ErrSDKDisabled)
+}
+
+func TestClientWithoutValidKeyStaysDisabledAfterEnable(t *testing.T) {
+	for _, apiKey := range []string{"", " \n\t ", "phx_abc123"} {
+		for _, disabled := range []bool{false, true} {
+			client, err := NewWithConfig(apiKey, Config{Disabled: disabled, Logger: testLogger{}})
+			require.NoError(t, err)
+
+			disabler, ok := client.(Disabler)
+			require.True(t, ok)
+			disabler.Enable()
+			require.False(t, disabler.IsEnabled())
+			require.ErrorIs(t, client.Enqueue(Capture{DistinctId: "user-123", Event: "Ignored Event"}), ErrSDKDisabled)
+		}
+	}
+}
+
+func TestClientBuiltDisabledLoadsFlagDefinitionsOnceOnFirstEnable(t *testing.T) {
+	cases := map[string]func(*Config) func() int{
+		"secret key":       func(c *Config) func() int { c.SecretKey = "phs_test"; return nil },
+		"personal api key": func(c *Config) func() int { c.PersonalApiKey = "phx_personal"; return nil },
+		"definitions cache": func(c *Config) func() int {
+			provider := &fakeFlagDefinitionCache{cached: json.RawMessage(cachedFlagDefinitions)}
+			c.FlagDefinitionCacheProvider = provider
+			return func() int {
+				provider.mu.Lock()
+				defer provider.mu.Unlock()
+				return provider.getCalls
+			}
+		},
+	}
+	for name, configure := range cases {
+		t.Run(name, func(t *testing.T) {
+			var definitionRequests atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/flags/definitions" {
+					definitionRequests.Add(1)
+				}
+				_, _ = w.Write([]byte(`{"flags": []}`))
+			}))
+			defer server.Close()
+
+			config := Config{Endpoint: server.URL, Disabled: true, Logger: testLogger{}, DefaultFeatureFlagsPollingInterval: time.Hour}
+			loads := configure(&config)
+			if loads == nil {
+				loads = func() int { return int(definitionRequests.Load()) }
+			}
+			client, err := NewWithConfig("test-api-key", config)
+			require.NoError(t, err)
+			defer client.Close()
+
+			time.Sleep(50 * time.Millisecond)
+			require.Zero(t, loads(), "a client built disabled loads no flag definitions")
+
+			disabler := client.(Disabler)
+			disabler.Enable()
+			require.Eventually(t, func() bool { return loads() == 1 }, time.Second, time.Millisecond)
+			disabler.Disable()
+			disabler.Enable()
+			time.Sleep(50 * time.Millisecond)
+			require.Equal(t, 1, loads(), "flag definitions load once across Enable calls")
+		})
+	}
+}
+
+func TestClientBuiltDisabledClosesWithoutEnable(t *testing.T) {
+	provider := &fakeFlagDefinitionCache{}
+	client, err := NewWithConfig("test-api-key", Config{
+		Disabled:                    true,
+		SecretKey:                   "phs_test",
+		FlagDefinitionCacheProvider: provider,
+		Logger:                      testLogger{},
+	})
+	require.NoError(t, err)
+
+	closed := make(chan error, 1)
+	go func() { closed <- client.Close() }()
+	select {
+	case err := <-closed:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("Close blocked on a client that never started")
+	}
+	require.Equal(t, 1, provider.shutdownCalls)
+	require.ErrorIs(t, client.Close(), ErrClosed)
+
+	client.(Disabler).Enable()
+	require.False(t, client.(Disabler).IsEnabled())
+	_, err = client.GetFeatureFlag(FeatureFlagPayload{Key: "flag", DistinctId: "user-123"})
+	require.ErrorIs(t, err, ErrSDKDisabled)
 }
 
 func TestDisablePausesFlagDefinitionPolling(t *testing.T) {
