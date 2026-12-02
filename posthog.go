@@ -1398,6 +1398,7 @@ func (c *client) evaluateFlagsWithContext(ctx context.Context, payload EvaluateF
 	}
 
 	records := make(map[string]evaluatedFlagRecord)
+	failedRecords := make(map[string]evaluatedFlagRecord)
 	locallyEvaluated := make(map[string]struct{})
 	unresolved := make(map[string]UnresolvedFlagReason)
 	fallbackToRemote := true
@@ -1448,7 +1449,14 @@ func (c *client) evaluateFlagsWithContext(ctx context.Context, payload EvaluateF
 					if _, alreadyLocal := locallyEvaluated[key]; alreadyLocal {
 						continue
 					}
-					records[key] = recordFromFlagDetail(detail, flagsResponse.MinimalFlagCalledEvents)
+					record := recordFromFlagDetail(detail, flagsResponse.MinimalFlagCalledEvents)
+					if flagDetailFailed(detail) {
+						// TODO: move this strip into recordFromFlagDetail once #463 lands.
+						record.Payload = nil
+						failedRecords[key] = record
+						continue
+					}
+					records[key] = record
 				}
 			}
 		}
@@ -1467,6 +1475,7 @@ func (c *client) evaluateFlagsWithContext(ctx context.Context, payload EvaluateF
 		deviceId:             payload.DeviceId,
 		groups:               payload.Groups,
 		flags:                records,
+		failedFlags:          failedRecords,
 		unresolved:           unresolved,
 		requestId:            requestId,
 		evaluatedAt:          evaluatedAt,
@@ -1751,17 +1760,20 @@ func (c *client) sendBatch(l *lane, batch preparedBatch) bool {
 	batch.done = l.trackDelivery()
 	l.inFlight.Add(1)
 
+	// Try without a timer first: select picks randomly among ready cases, so an
+	// already-fired timer could otherwise drop a batch the queue has room for.
+	select {
+	case l.batches <- batch:
+		go c.processBatch(l)
+		return true
+	default:
+	}
+
 	// Negative timeout = non-blocking (immediate drop when queue is full)
 	if c.BatchSubmitTimeout < 0 {
-		select {
-		case l.batches <- batch:
-			go c.processBatch(l)
-			return true
-		default:
-			l.inFlight.Add(-1)
-			l.completeDelivery(batch.done)
-			return false
-		}
+		l.inFlight.Add(-1)
+		l.completeDelivery(batch.done)
+		return false
 	}
 
 	// Blocking send with timeout - allows in-flight requests to complete during latency spikes
@@ -2048,12 +2060,16 @@ func (c *client) makeRemoteConfigRequest(flagKey string) (string, error) {
 
 // isFeatureFlagsQuotaLimited checks if feature flags are quota limited in the flags response
 func (c *client) isFeatureFlagsQuotaLimited(flagsResponse *FlagsResponse) bool {
-	if flagsResponse.QuotaLimited == nil {
+	return isFeatureFlagsQuotaLimited(flagsResponse, c.Logger)
+}
+
+func isFeatureFlagsQuotaLimited(flagsResponse *FlagsResponse, logger Logger) bool {
+	if flagsResponse == nil {
 		return false
 	}
 	for _, limitedFeature := range flagsResponse.QuotaLimited {
 		if limitedFeature == "feature_flags" {
-			c.Logger.Warnf("[FEATURE FLAGS] PostHog feature flags quota limited. Learn more about billing limits at https://posthog.com/docs/billing/limits-alerts")
+			logger.Warnf("[FEATURE FLAGS] PostHog feature flags quota limited. Learn more about billing limits at https://posthog.com/docs/billing/limits-alerts")
 			return true
 		}
 	}
