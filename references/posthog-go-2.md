@@ -1245,6 +1245,13 @@ type EvaluateFlagsPayload struct {
 	PersonProperties Properties
 	// GroupProperties overrides group properties used during flag evaluation, keyed by group type.
 	GroupProperties map[string]Properties
+	// PersonPropertyKeysKnownAbsent lists person property keys known to be absent.
+	// See FeatureFlagPayload.PersonPropertyKeysKnownAbsent; an invalid list makes
+	// EvaluateFlags return a ConfigError without evaluating flags.
+	PersonPropertyKeysKnownAbsent []string
+	// GroupPropertyKeysKnownAbsent lists, per group type, group property keys known to be absent.
+	// See FeatureFlagPayload.GroupPropertyKeysKnownAbsent.
+	GroupPropertyKeysKnownAbsent map[string][]string
 	// OnlyEvaluateLocally prevents fallback to remote /flags requests. Flags
 	// that cannot be resolved from loaded local definitions are omitted, and
 	// FeatureFlagEvaluations.UnresolvedFlags lists them with a reason.
@@ -1579,7 +1586,7 @@ const (
 ```
 
 ```go
-const Version = "2.9.1"
+const Version = "2.10.0"
 ```
 
 Version of the client.
@@ -2455,6 +2462,21 @@ type FeatureFlagPayload struct {
 	PersonProperties Properties
 	// GroupProperties overrides group properties used during flag evaluation, keyed by group type.
 	GroupProperties map[string]Properties
+	// PersonPropertyKeysKnownAbsent lists person property keys the caller knows the person
+	// does not have. Local evaluation treats a listed key as absent even when
+	// PersonProperties has a value for it. For a supported operator, is_not_set and the
+	// negated operators (is_not, not_icontains, not_starts_with, not_ends_with, not_regex)
+	// match, and every other operator does not, without a remote fallback and without
+	// reading the condition value. An unsupported operator, or an omitted or null
+	// condition value, stays unresolved and can still fall back to /flags.
+	// Keys starting with __posthog_person_metadata__ are ignored. Remote /flags requests
+	// send the list as person_property_keys_known_absent. At most 1000 keys, counting duplicates;
+	// a longer list fails validation with a ConfigError and nothing is evaluated.
+	PersonPropertyKeysKnownAbsent []string
+	// GroupPropertyKeysKnownAbsent lists, per group type, group property keys the caller
+	// knows the group does not have. A key applies only to its own group type and
+	// otherwise follows PersonPropertyKeysKnownAbsent. At most 1000 keys per group type.
+	GroupPropertyKeysKnownAbsent map[string][]string
 	// OnlyEvaluateLocally prevents fallback to remote /flags requests.
 	OnlyEvaluateLocally bool
 	// SendFeatureFlagEvents controls whether $feature_flag_called is captured.
@@ -2479,6 +2501,21 @@ type FeatureFlagPayloadNoKey struct {
 	PersonProperties Properties
 	// GroupProperties overrides group properties used during flag evaluation, keyed by group type.
 	GroupProperties map[string]Properties
+	// PersonPropertyKeysKnownAbsent lists person property keys the caller knows the person
+	// does not have. Local evaluation treats a listed key as absent even when
+	// PersonProperties has a value for it. For a supported operator, is_not_set and the
+	// negated operators (is_not, not_icontains, not_starts_with, not_ends_with, not_regex)
+	// match, and every other operator does not, without a remote fallback and without
+	// reading the condition value. An unsupported operator, or an omitted or null
+	// condition value, stays unresolved and can still fall back to /flags.
+	// Keys starting with __posthog_person_metadata__ are ignored. Remote /flags requests
+	// send the list as person_property_keys_known_absent. At most 1000 keys, counting duplicates;
+	// a longer list fails validation with a ConfigError and nothing is evaluated.
+	PersonPropertyKeysKnownAbsent []string
+	// GroupPropertyKeysKnownAbsent lists, per group type, group property keys the caller
+	// knows the group does not have. A key applies only to its own group type and
+	// otherwise follows PersonPropertyKeysKnownAbsent. At most 1000 keys per group type.
+	GroupPropertyKeysKnownAbsent map[string][]string
 	// OnlyEvaluateLocally prevents fallback to remote /flags requests.
 	OnlyEvaluateLocally bool
 	// SendFeatureFlagEvents is reserved for parity with single-flag payloads.
@@ -2761,6 +2798,9 @@ type FlagProperty struct {
 	Negation bool `json:"negation"`
 	// DependencyChain tracks feature flag dependencies while evaluating nested flag properties.
 	DependencyChain []string `json:"dependency_chain"`
+	// GroupTypeIndex is the group type a "group" filter reads. When nil, the filter
+	// reads the group type its condition aggregates on.
+	GroupTypeIndex *int `json:"group_type_index,omitempty"`
 }
 ```
 
@@ -2850,6 +2890,10 @@ type FlagsRequestData struct {
 	DisableGeoIP bool `json:"geoip_disable,omitempty"`
 	// FlagKeysToEvaluate asks the server to evaluate only these flag keys when non-empty.
 	FlagKeysToEvaluate []string `json:"flag_keys_to_evaluate,omitempty"`
+	// PersonPropertyKeysKnownAbsent lists person property keys the caller knows are absent.
+	PersonPropertyKeysKnownAbsent []string `json:"person_property_keys_known_absent,omitempty"`
+	// GroupPropertyKeysKnownAbsent lists, per group type, group property keys the caller knows are absent.
+	GroupPropertyKeysKnownAbsent map[string][]string `json:"group_property_keys_known_absent,omitempty"`
 }
 ```
 
@@ -3350,6 +3394,15 @@ type SendFeatureFlagsOptions struct {
 	PersonProperties Properties
 	// GroupProperties provides explicit group properties for flag evaluation.
 	GroupProperties map[string]Properties
+	// PersonPropertyKeysKnownAbsent lists person property keys known to be absent.
+	// See FeatureFlagPayload.PersonPropertyKeysKnownAbsent. A list over the limit is
+	// logged as an error, and the event is sent without $feature/<key> properties
+	// and with an empty $active_feature_flags.
+	PersonPropertyKeysKnownAbsent []string
+	// GroupPropertyKeysKnownAbsent lists, per group type, group property keys known to be absent.
+	// See FeatureFlagPayload.GroupPropertyKeysKnownAbsent. An over-limit list is handled
+	// like PersonPropertyKeysKnownAbsent.
+	GroupPropertyKeysKnownAbsent map[string][]string
 }
 ```
 
