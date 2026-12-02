@@ -71,15 +71,17 @@ arguments. Middleware given after it sees them removed.
   recognized by its `User-Agent` or client name. The id itself is never sent.
   Otherwise, a `conversation_id` handle the agent echoes, or one the adapter
   mints for a call that has none (see Conversation anchoring), gives
-  `$mcp_session_source` `conversation`. Then the transport: on stateful
-  streamable HTTP, the `Mcp-Session-Id` becomes `ses_` plus a hash every
-  PostHog MCP SDK computes the same way, so replicas and SDKs in other
-  languages agree, and a PostHog session token another SDK issued gives its
-  session unchanged. On SSE, the transport's session id is hashed the same
-  way. A stateless call with neither a handle nor a transport session gets its own `ses_<UUIDv7>`. On a
-  one-client connection (stdio, in-process), the adapter generates
-  `ses_<UUIDv7>` per mcp-go session and starts a new one when a call arrives
-  30 minutes or more after the last call ended.
+  `$mcp_session_source` `conversation`. Then the transport: on streamable
+  HTTP, the `Mcp-Session-Id` becomes `ses_` plus a hash every PostHog MCP SDK
+  computes the same way, so replicas and SDKs in other languages agree, and a
+  PostHog session token another SDK issued gives its session unchanged.
+  mcp-go keeps the `Mcp-Session-Id` a stateless request replays, so a
+  stateless server honors it as well. On SSE, the transport's session id is
+  hashed the same way. A stateless call with neither a handle nor a transport
+  session gets its own `ses_<UUIDv7>`. On a one-client connection (stdio,
+  in-process), the adapter generates `ses_<UUIDv7>` per mcp-go session and
+  starts a new one when a call arrives 30 minutes or more after the last call
+  ended.
 - The client name, version, and protocol version, from the request's own
   `_meta` first, then the `MCP-Protocol-Version` header and a replayed PostHog
   session token, then the `initialize` handshake of the session that made it.
