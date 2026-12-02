@@ -643,16 +643,41 @@ func TestEmailsSendChecksArguments(t *testing.T) {
 }
 
 func TestEmailsSendPointsACategoryToWorkflows(t *testing.T) {
-	server := newEmailServer(t)
-	client := newEmailClient(t, server)
-	email := CodeEmail{To: " ", TemplateKey: "monthly-news", Subject: "This month", Category: "newsletter"}
+	tests := []struct {
+		name  string
+		email CodeEmail
+	}{
+		{
+			name:  "before other checks",
+			email: CodeEmail{To: " ", TemplateKey: "monthly-news", Subject: "This month", Category: "newsletter"},
+		},
+		{
+			name: "with attachment before upload",
+			email: CodeEmail{
+				To:          "user@example.com",
+				TemplateKey: "monthly-news",
+				Subject:     "This month",
+				HTML:        "<p>Hi</p>",
+				Category:    "newsletter",
+				Attachments: []EmailAttachment{{Filename: "a.txt", Content: []byte("hi")}},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := newEmailServer(t)
+			client := newEmailClient(t, server)
 
-	_, err := client.Emails().Send(context.Background(), email)
+			_, err := client.Emails().Send(context.Background(), tt.email)
 
-	emailErr := requireEmailError(t, err)
-	require.Equal(t, "Category", emailErr.Field)
-	require.Equal(t, "Send marketing email through a PostHog workflow.", emailErr.Fix)
-	require.Empty(t, server.received())
+			emailErr := requireEmailError(t, err)
+			require.Equal(t, "invalid_form", emailErr.Code)
+			require.Equal(t, "Category", emailErr.Field)
+			require.Equal(t, "Code-sent emails are transactional only.", emailErr.Why)
+			require.Equal(t, "Send marketing email through a PostHog workflow.", emailErr.Fix)
+			require.Empty(t, server.received())
+		})
+	}
 }
 
 func TestEmailsSendGeneratesOneIdempotencyKeyForEveryAttempt(t *testing.T) {
