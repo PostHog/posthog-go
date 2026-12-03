@@ -291,7 +291,6 @@ func TestGetFeatureFlag_Remote_FullEventWhenSignalMissing(t *testing.T) {
 		{name: "ungated flag without experiment", gated: false, flagKey: "plain-flag"},
 	}
 	for _, test := range tests {
-		test := test
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			server := newMinimalEventsRemoteServer(t, minimalEventsFlagsResponse(test.gated))
@@ -355,7 +354,6 @@ func TestGetFeatureFlag_LocalEvaluation_FullEventWhenSignalMissing(t *testing.T)
 		{name: "ungated flag without experiment", gated: false, flagKey: "plain-flag"},
 	}
 	for _, test := range tests {
-		test := test
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			server := newMinimalEventsLocalServer(t, minimalEventsLocalDefinitions(test.gated))
@@ -558,7 +556,6 @@ func TestGetFeatureFlag_RemoteFallback_GateComesFromFlagsResponse(t *testing.T) 
 		{name: "local gate off but gated remote response goes minimal", localGated: false, remoteGated: true, wantMinimal: true},
 	}
 	for _, test := range tests {
-		test := test
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			definitions := minimalEventsFallbackDefinitions(test.localGated)

@@ -611,7 +611,6 @@ func TestGetFeatureFlagResult(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		test := test
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if serveCaptureOK(w, r) {
 				return
