@@ -74,7 +74,14 @@ func normalizePayload(field string, value any) (normalized any, err error) {
 	}
 
 	data, err := encodePayload(value)
-	if err == nil && len(data) > maxNormalizeBytes {
+	if err != nil {
+		return nil, packageError("normalize "+field, err)
+	}
+	return normalizeEncoded(field, data)
+}
+
+func normalizeEncoded(field string, data []byte) (normalized any, err error) {
+	if len(data) > maxNormalizeBytes {
 		if field == "Response" {
 			if redacted, ok := redactOversizedResponse(data); ok {
 				return redacted, nil
@@ -84,9 +91,6 @@ func normalizePayload(field string, value any) (normalized any, err error) {
 			return oversizedPayloadValue, nil
 		}
 		return nil, fmt.Errorf("posthogmcp: %s exceeds MCP analytics input limit", field)
-	}
-	if err != nil {
-		return nil, packageError("normalize "+field, err)
 	}
 
 	normalized, err = decodeJSON(data)
@@ -294,7 +298,7 @@ func sanitizeKeyedValue(value any) any {
 		sort.Strings(keys)
 		result := make(map[string]any, len(value))
 		for _, key := range keys {
-			kept := sanitizeObjectKey(key)
+			kept := boundedName(key)
 			if _, taken := result[kept]; taken {
 				continue
 			}
@@ -308,15 +312,6 @@ func sanitizeKeyedValue(value any) any {
 	default:
 		return sanitizeCapturedValue(value)
 	}
-}
-
-// sanitizeObjectKey skips the entropy detector, which reads field names as
-// credentials.
-func sanitizeObjectKey(key string) string {
-	if isBinaryBlob(key) {
-		return binaryRedactedValue
-	}
-	return truncateUTF8(sanitizeResourceName(redactSensitiveJSONMembers(key)), maxObjectKeyBytes)
 }
 
 func redactIntent(value string) string {

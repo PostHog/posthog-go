@@ -1741,6 +1741,7 @@ func (a *Analytics) CaptureMissingCapability(ctx context.Context, event MissingC
 func (a *Analytics) CaptureToolCall(ctx context.Context, call ToolCall) error
 
 
+
 func (a *Analytics) CaptureUnknownTool(ctx context.Context, event UnknownTool) error
 
 type ClientConversation struct {

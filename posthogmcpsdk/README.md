@@ -112,13 +112,16 @@ not a tool asks first.
 A retry that asks again is another `$mcp_input_required`, with the choices for
 the round before it.
 
-- **What a round asks.** `$mcp_input_requests` holds each request's `method` and
-  `params`, at most 100, without `_meta`, `task`, or the `default` values a form
-  comes pre-filled with. Credentials are redacted as in `$mcp_response`. The
-  `message` also has emails, phone numbers, card numbers and IP addresses
-  removed, because a server often writes the user's details into its question,
-  and is cut to 2,048 bytes. With `WithCaptureResponses(false)`, each request
-  keeps only its `method` and an elicitation's `mode`.
+- **What a round asks.** `$mcp_input_requests` holds at most 100 requests. An
+  `elicitation/create` request keeps its `method` and `params`, without `_meta`,
+  `task`, or the `default` values a form comes pre-filled with. Any other request,
+  such as a sampling prompt, keeps only its `method`. Credentials are redacted as
+  in `$mcp_response`. The `message` also has emails, phone numbers, card numbers
+  and IP addresses removed, because a server often writes the user's details into
+  its question, and is cut to 2,048 characters. With
+  `WithCaptureResponses(false)`, an elicitation keeps only its `method` and `mode`.
+- **Ids and methods** are cut to 256 characters after tokens, known credential
+  formats, and URL passwords are redacted.
 - **What the user chose.** `$mcp_input_responses` keeps only an elicitation's
   `action` (`accept`, `decline` or `cancel`), and any other answer is `{}`. What
   the user typed, the client's roots, and sampled messages are never captured. Neither is `requestState`.

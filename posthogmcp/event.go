@@ -31,25 +31,21 @@ type preparedToolCall struct {
 	parameters            any
 	response              any
 	inputResponses        map[string]any
+	round                 bool
 	groups                posthog.Groups
 	setProperties         posthog.Properties
 	custom                posthog.Properties
 }
 
-func buildToolCallMessages(call ToolCall, cfg config) ([]namedMessage, error) {
-	prepared, err := prepareToolCall(call, cfg.captureErrorMessages)
-	if err != nil {
-		return nil, err
-	}
-
-	capture, err := prepared.buildCapture()
+func (p preparedToolCall) messages(cfg config) ([]namedMessage, error) {
+	capture, err := p.buildCapture()
 	if err != nil {
 		return nil, err
 	}
 	messages := []namedMessage{{name: eventToolCall, message: capture}}
 
-	if call.Error != nil && cfg.exceptionAutocapture {
-		exception, err := prepared.buildException()
+	if p.call.Error != nil && cfg.exceptionAutocapture {
+		exception, err := p.buildException()
 		if err != nil {
 			return nil, err
 		}
@@ -120,11 +116,11 @@ func prepareToolCall(call ToolCall, captureErrorMessages bool) (preparedToolCall
 	}
 
 	var err error
-	prepared.parameters, err = prepareValue("Parameters", call.Parameters, false)
+	prepared.parameters, err = prepareParameters(call.Parameters)
 	if err != nil {
 		return preparedToolCall{}, err
 	}
-	prepared.response, err = prepareValue("Response", call.Response, true)
+	prepared.response, prepared.round, err = prepareResponse(call.Response)
 	if err != nil {
 		return preparedToolCall{}, err
 	}
@@ -224,21 +220,35 @@ func boundedClientHeader(value string) string {
 	return truncateUTF8(sanitizeResourceName(value), maxMetadataBytes)
 }
 
-func prepareValue(field string, value any, response bool) (any, error) {
-	if value == nil {
-		return nil, nil
-	}
-	if response {
-		value = redactMediaBeforeNormalize(value)
-	}
-	normalized, err := normalizePayload(field, value)
+func prepareParameters(value any) (any, error) {
+	normalized, err := normalizePayload("Parameters", value)
 	if err != nil {
 		return nil, err
 	}
-	if response {
-		return truncateValue(sanitizeResponse(normalized)), nil
-	}
 	return truncateValue(sanitizeCapturedValue(normalized)), nil
+}
+
+// prepareResponse also reports whether value is an input_required round, which
+// is no response, so nothing of it is kept.
+func prepareResponse(value any) (response any, round bool, err error) {
+	if value == nil {
+		return nil, false, nil
+	}
+	if isRoundResult(value) {
+		return nil, true, nil
+	}
+	data, err := encodePayload(redactMediaBeforeNormalize(value))
+	if err != nil {
+		return nil, false, packageError("normalize Response", err)
+	}
+	if isEncodedRound(data) {
+		return nil, true, nil
+	}
+	normalized, err := normalizeEncoded("Response", data)
+	if err != nil {
+		return nil, false, err
+	}
+	return truncateValue(sanitizeResponse(normalized)), false, nil
 }
 
 func prepareProperties(field string, properties posthog.Properties) (posthog.Properties, error) {

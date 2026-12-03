@@ -59,7 +59,6 @@ const (
 	maxIntentBytes            = 2_048
 	maxErrorMessageBytes      = 2_048
 	maxResourceNameBytes      = 256
-	maxObjectKeyBytes         = 256
 	maxMetadataBytes          = 256
 	maxReturnedErrorBytes     = 512
 	largeBinaryGateBytes      = 10_240

@@ -2,7 +2,7 @@
 "posthog-go": minor
 ---
 
-posthogmcp: record what an `input_required` round asks and what the user chose. `$mcp_input_required` now carries `$mcp_input_requests`, the round's requests with personal data removed from each message and pre-filled form values dropped, and `$mcp_parameters`. The event a retry produces carries `$mcp_input_responses`, which keeps only each answer's `action`. `InputRequired` takes `InputRequests`, `InputResponses`, `Parameters` and `OmitRequestContent`, and `ToolCall` takes `InputResponses`. `InputRequired.Methods` still works.
+posthogmcp: record what an `input_required` round asks and what the user chose. `$mcp_input_required` now carries `$mcp_parameters` and `$mcp_input_requests`: each elicitation, with personal data removed from its message and pre-filled form values dropped, and only the method of any other request. The event a retry produces carries `$mcp_input_responses`, which keeps only each answer's `accept`, `decline` or `cancel`. `InputRequired` takes `InputRequests`, `InputResponses`, `Parameters` and `OmitRequestContent`, and `ToolCall` takes `InputResponses`. `InputRequired.Methods` still works. `CaptureToolCall` given a round as its `Response` logs one warning and sends nothing, or the failed call without the round.
 
 posthogmcpsdk: send the new properties, apply `WithProperties` and `WithEventOptions` to `$mcp_input_required`, and record rounds on go-sdk v1.9.0, where they were failed tool calls. A call from a client on an earlier revision that go-sdk cannot get the answer from now has `$mcp_error_type: "input_required"`. `requestState` no longer reaches `$mcp_response`.
 

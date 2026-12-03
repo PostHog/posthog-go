@@ -85,11 +85,37 @@ func TestCaptureInputRequiredRequests(t *testing.T) {
 		},
 		{
 			name:     "raw JSON keeps numbers",
-			requests: json.RawMessage(`{"ask":{"method":"sampling/createMessage","params":{"maxTokens":9007199254740993}}}`),
-			want: map[string]any{"ask": map[string]any{
-				"method": "sampling/createMessage", "params": map[string]any{"maxTokens": json.Number("9007199254740993")},
-			}},
-			wantMethods: []any{"sampling/createMessage"},
+			requests: json.RawMessage(`{"ask":{"method":"elicitation/create","params":{"requestedSchema":{"maximum":9007199254740993}}}}`),
+			want: map[string]any{"ask": elicitation(map[string]any{
+				"requestedSchema": map[string]any{"maximum": json.Number("9007199254740993")},
+			})},
+			wantMethods: []any{"elicitation/create"},
+		},
+		{
+			name: "any other request keeps only its method",
+			requests: map[string]any{
+				"a_sample": map[string]any{"method": "sampling/createMessage", "params": map[string]any{"systemPrompt": "Reply to Ada Lovelace"}},
+				"b_roots":  map[string]any{"method": "roots/list", "params": map[string]any{"message": "opaque-state"}},
+				"c_custom": map[string]any{"method": "custom/ask", "params": map[string]any{"mode": "form"}},
+			},
+			want: map[string]any{
+				"a_sample": map[string]any{"method": "sampling/createMessage"},
+				"b_roots":  map[string]any{"method": "roots/list"},
+				"c_custom": map[string]any{"method": "custom/ask"},
+			},
+			wantMethods: []any{"sampling/createMessage", "roots/list", "custom/ask"},
+		},
+		{
+			name:        "a message that is not text",
+			requests:    map[string]any{"ask": elicitation(map[string]any{"mode": "form", "message": map[string]any{"text": "opaque-state"}})},
+			want:        map[string]any{"ask": elicitation(map[string]any{"mode": "form"})},
+			wantMethods: []any{"elicitation/create"},
+		},
+		{
+			name:        "an empty message and method",
+			requests:    map[string]any{"ask": elicitation(map[string]any{"message": ""}), "z": map[string]any{"method": ""}},
+			want:        map[string]any{"ask": elicitation(map[string]any{"message": ""}), "z": map[string]any{"method": ""}},
+			wantMethods: []any{"elicitation/create", ""},
 		},
 		{
 			name:        "at most 100",
@@ -134,20 +160,6 @@ func TestCaptureInputRequiredRedactsRequests(t *testing.T) {
 			absent:  []string{"secret", "pw@", "pw%40"},
 		},
 		{
-			name:    "a message on a request that is not an elicitation",
-			request: map[string]any{"method": "custom/ask", "params": map[string]any{"message": "For ada@example.com?"}},
-			want:    map[string]any{"method": "custom/ask", "params": map[string]any{"message": "For [redacted]?"}},
-		},
-		{
-			name: "only the message gets the personal data pass",
-			request: map[string]any{"method": "sampling/createMessage", "params": map[string]any{
-				"messages": []any{map[string]any{"role": "user", "content": "Write to ada@example.com"}},
-			}},
-			want: map[string]any{"method": "sampling/createMessage", "params": map[string]any{
-				"messages": []any{map[string]any{"role": "user", "content": "Write to ada@example.com"}},
-			}},
-		},
-		{
 			name: "credentials in a URL-mode url",
 			request: elicitation(map[string]any{
 				"mode": "url", "url": "https://svc:hunter2@internal.test/ask?token=abc",
@@ -189,6 +201,31 @@ func TestCaptureInputRequiredRedactsRequests(t *testing.T) {
 			request: elicitation(map[string]any{"message": strings.Repeat("a ", 20_000) + "ada@example.com"}),
 			want:    elicitation(map[string]any{"message": strings.Repeat("a ", 20_000)[:2_045] + "..."}),
 		},
+		{
+			name:    "a message of the limit in characters",
+			request: elicitation(map[string]any{"message": strings.Repeat("字", 2_048)}),
+			want:    elicitation(map[string]any{"message": strings.Repeat("字", 2_048)}),
+		},
+		{
+			name:    "a message over the limit in characters",
+			request: elicitation(map[string]any{"message": strings.Repeat("字", 2_049)}),
+			want:    elicitation(map[string]any{"message": strings.Repeat("字", 2_045) + "..."}),
+		},
+		{
+			name:    "a URL password in the message whose end is out of reach",
+			request: elicitation(map[string]any{"message": "go https://hunter2" + longPassword + longPassword + "@host now"}),
+			want:    elicitation(map[string]any{"message": "go [redacted]..."}),
+		},
+		{
+			name:    "a private key in the message",
+			request: elicitation(map[string]any{"message": "use -----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA1234\n-----END RSA PRIVATE KEY----- now"}),
+			want:    elicitation(map[string]any{"message": "use [redacted] now"}),
+		},
+		{
+			name:    "a method of the limit in characters",
+			request: map[string]any{"method": strings.Repeat("字", 256)},
+			want:    map[string]any{"method": strings.Repeat("字", 256)},
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			capture := captureRound(t, InputRequired{InputRequests: map[string]any{"ask": test.request}})
@@ -207,7 +244,7 @@ func TestCaptureKeepsARoundUnderAnIDThatNamesACredential(t *testing.T) {
 	round := captureRound(t, InputRequired{
 		InputRequests: map[string]any{
 			"password": elicitation(map[string]any{"mode": "form"}),
-			"token":    map[string]any{"method": "custom/ask", "params": map[string]any{"api_key": "hunter2"}},
+			"token":    elicitation(map[string]any{"api_key": "hunter2"}),
 		},
 	})
 	call := captureCall(t, ToolCall{InputResponses: map[string]any{
@@ -216,7 +253,7 @@ func TestCaptureKeepsARoundUnderAnIDThatNamesACredential(t *testing.T) {
 
 	assert.Equal(t, map[string]any{
 		"password": elicitation(map[string]any{"mode": "form"}),
-		"token":    map[string]any{"method": "custom/ask", "params": map[string]any{"api_key": "[redacted]"}},
+		"token":    elicitation(map[string]any{"api_key": "[redacted]"}),
 	}, round.Properties["$mcp_input_requests"])
 	assert.Equal(t, map[string]any{"password": map[string]any{"action": "accept"}}, call.Properties["$mcp_input_responses"])
 	assert.NotContains(t, serialized(t, round)+serialized(t, call), "hunter2")
@@ -283,6 +320,24 @@ func TestCaptureRedactsAndCutsTheIDsOfARound(t *testing.T) {
 	}
 	assert.Equal(t, map[string]any{"method": "accept"}, round.Properties["$mcp_input_requests"].(map[string]any)[want[2]], "the id that sorts first wins")
 	assert.Equal(t, map[string]any{"action": "accept"}, call.Properties["$mcp_input_responses"].(map[string]any)[want[2]], "the id that sorts first wins")
+}
+
+// sdkRequests is shaped like go-sdk's InputRequestMap: the method of each request
+// is known only to the map's own encoding.
+type sdkRequests map[string]string
+
+func (r sdkRequests) MarshalJSON() ([]byte, error) {
+	wire := map[string]any{}
+	for id, message := range r {
+		wire[id] = elicitation(map[string]any{"message": message})
+	}
+	return json.Marshal(wire)
+}
+
+func TestCaptureInputRequiredTakesAnSDKsRequestMap(t *testing.T) {
+	capture := captureRound(t, InputRequired{InputRequests: sdkRequests{"ask": "Send it?"}})
+
+	assert.Equal(t, map[string]any{"ask": elicitation(map[string]any{"message": "Send it?"})}, capture.Properties["$mcp_input_requests"])
 }
 
 func TestCaptureInputRequiredRedactsAMethodBeforeCuttingIt(t *testing.T) {
@@ -362,7 +417,8 @@ func TestCaptureInputResponsesKeepsOnlyTheChoice(t *testing.T) {
 			map[string]any{"a": map[string]any{"action": "accept"}, "b": map[string]any{"action": "decline"}, "c": map[string]any{"action": "cancel"}}},
 		{"an action that is not a choice", json.RawMessage(`{"a":{"action":"Baker Street"},"b":{"action":"Accept"},"c":{"action":"accept "},"d":{"action":""}}`),
 			map[string]any{"a": map[string]any{}, "b": map[string]any{}, "c": map[string]any{}, "d": map[string]any{}}},
-		{"no answers", map[string]any{}, nil},
+		{"no answers", map[string]any{}, map[string]any{}},
+		{"no answers in raw JSON", json.RawMessage(`{}`), map[string]any{}},
 		{"none", nil, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {

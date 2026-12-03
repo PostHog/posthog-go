@@ -1,18 +1,23 @@
 package posthogmcp
 
 import (
+	"bytes"
 	"encoding/json"
+	"reflect"
 	"sort"
 
 	posthog "github.com/posthog/posthog-go/v2"
 )
 
 const (
-	maxInputEntries      = 100
-	maxInputMessageBytes = 2_048
-	// minInputTextBytes is what an event too large for anything more keeps of
-	// each id and method.
-	minInputTextBytes = 32
+	maxInputEntries = 100
+	maxInputName    = 256
+	maxInputMessage = 2_048
+	// minInputName is what an event too large for anything more keeps of each id
+	// and method.
+	minInputName = 32
+
+	resultTypeInputRequired = "input_required"
 
 	methodElicitation = "elicitation/create"
 	actionAccept      = "accept"
@@ -32,29 +37,64 @@ type inputEntry struct {
 	raw json.RawMessage
 }
 
-// inputRequest is a request as the client receives it, without _meta, task, or
-// the values a form comes pre-filled with.
+// inputRequest is an elicitation as the client receives it, without _meta, task,
+// or the values a form comes pre-filled with, and only the method of any other
+// request.
 type inputRequest struct {
 	id    string
 	value map[string]any
 }
 
 // readInputEntries returns the first entries, by id, of a JSON object: an MCP
-// SDK's map, a decoded object, or raw JSON. Anything else has no entries.
-func readInputEntries(value any) (entries []inputEntry, size int) {
-	if value == nil {
-		return nil, 0
+// SDK's map, a decoded object, or raw JSON, and whether value is one.
+func readInputEntries(value any) (entries []inputEntry, isObject bool) {
+	if object := reflect.ValueOf(value); isPlainMap(object) {
+		return readMapEntries(object), !object.IsNil()
 	}
 	data, err := encodePayload(value)
 	if err != nil || len(data) > maxRedactBytes {
-		return nil, 0
+		return nil, false
 	}
 	object := decodeRawObject(data)
-	for id, raw := range object {
+	ids := make([]string, 0, len(object))
+	for id := range object {
+		ids = append(ids, id)
+	}
+	for _, id := range firstIDs(ids) {
+		entries = append(entries, inputEntry{id: id, raw: object[id]})
+	}
+	return entries, object != nil
+}
+
+// isPlainMap reports whether object is a map JSON encodes key by key, so its
+// entries can be read without encoding the ones past the limit.
+func isPlainMap(object reflect.Value) bool {
+	if !object.IsValid() || object.Kind() != reflect.Map || object.Type().Key() != reflect.TypeOf("") {
+		return false
+	}
+	_, encodesItself := object.Interface().(json.Marshaler)
+	return !encodesItself
+}
+
+func readMapEntries(object reflect.Value) []inputEntry {
+	ids := make([]string, 0, object.Len())
+	for _, key := range object.MapKeys() {
+		ids = append(ids, key.String())
+	}
+	entries := make([]inputEntry, 0, min(len(ids), maxInputEntries))
+	for _, id := range firstIDs(ids) {
+		raw, err := encodePayload(object.MapIndex(reflect.ValueOf(id)).Interface())
+		if err != nil || len(raw) > maxRedactBytes {
+			raw = nil
+		}
 		entries = append(entries, inputEntry{id: id, raw: raw})
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].id < entries[j].id })
-	return entries[:min(len(entries), maxInputEntries)], len(data)
+	return entries
+}
+
+func firstIDs(ids []string) []string {
+	sort.Strings(ids)
+	return ids[:min(len(ids), maxInputEntries)]
 }
 
 // decodeRawObject is nil unless data is a JSON object.
@@ -78,27 +118,31 @@ func decodeRawString(data json.RawMessage) (string, bool) {
 // readInputRequests reads a round's input requests. Requests too large to
 // process keep only what requestKind keeps.
 func readInputRequests(value any, omitContent bool) []inputRequest {
-	entries, size := readInputEntries(value)
+	entries, _ := readInputEntries(value)
+	size := 0
+	for _, entry := range entries {
+		size += len(entry.raw)
+	}
 	omitContent = omitContent || size > maxNormalizeBytes
 	requests := make([]inputRequest, 0, len(entries))
 	for _, entry := range entries {
-		request := readInputRequest(entry.raw, omitContent)
-		if omitContent {
-			request = requestKind(request)
-		}
-		requests = append(requests, inputRequest{id: entry.id, value: request})
+		requests = append(requests, inputRequest{id: entry.id, value: readInputRequest(entry.raw, omitContent)})
 	}
 	return requests
 }
 
+// readInputRequest keeps the params of an elicitation only: it is a question to
+// the user, while a sampling request is a prompt built from the conversation.
 func readInputRequest(raw json.RawMessage, omitContent bool) map[string]any {
 	fields := decodeRawObject(raw)
 	request := map[string]any{}
-	if method, ok := decodeRawString(fields["method"]); ok {
-		request["method"] = method
+	method, ok := decodeRawString(fields["method"])
+	if !ok {
+		return request
 	}
+	request["method"] = method
 	rawParams := decodeRawObject(fields["params"])
-	if rawParams == nil {
+	if rawParams == nil || method != methodElicitation {
 		return request
 	}
 	params := make(map[string]any, len(rawParams))
@@ -116,6 +160,9 @@ func readInputRequest(raw json.RawMessage, omitContent bool) map[string]any {
 		params[name] = decoded
 	}
 	request["params"] = params
+	if omitContent {
+		return requestKind(request)
+	}
 	return request
 }
 
@@ -157,8 +204,6 @@ func requestKind(request map[string]any) map[string]any {
 	return kind
 }
 
-// inputRequestMethods is each request's method, redacted whole before it is
-// cut: a cut that drops a URL's `@` hides the password before it.
 func inputRequestMethods(requests []inputRequest) []string {
 	methods := make([]string, 0, len(requests))
 	for _, request := range requests {
@@ -172,7 +217,7 @@ func inputRequestMethods(requests []inputRequest) []string {
 func boundInputRequestMethods(methods []string) []string {
 	bounded := make([]string, 0, min(len(methods), maxInputEntries))
 	for _, method := range methods[:min(len(methods), maxInputEntries)] {
-		bounded = append(bounded, truncateUTF8(sanitizeString(method), maxMetadataBytes))
+		bounded = append(bounded, boundedName(method))
 	}
 	return bounded
 }
@@ -188,28 +233,31 @@ func capturedInputRequests(requests []inputRequest) map[string]any {
 // sanitizeInputRequest redacts a request like a response, and its message as
 // free text too, because a server often writes the user's own details into its
 // question. The message is sanitized as received: the URL pass percent-encodes
-// the `@` the email pattern needs.
+// the `@` the email pattern needs. A message that is not text is no question.
 func sanitizeInputRequest(request map[string]any) map[string]any {
-	params, _ := request["params"].(map[string]any)
+	sanitized := make(map[string]any, len(request))
+	if method, ok := request["method"].(string); ok {
+		sanitized["method"] = boundedName(method)
+	}
+	params, ok := request["params"].(map[string]any)
+	if !ok {
+		return sanitized
+	}
 	message, hasMessage := params["message"].(string)
+	delete(params, "message")
+	sanitizedParams, _ := sanitizeKeyedValue(params).(map[string]any)
 	if hasMessage {
-		delete(params, "message")
+		sanitizedParams["message"] = boundedMessage(message)
 	}
-	sanitized, _ := sanitizeKeyedValue(request).(map[string]any)
-	if hasMessage {
-		sanitized["params"].(map[string]any)["message"] = boundedFreeText(message, maxInputMessageBytes)
-	}
-	if method, ok := sanitized["method"].(string); ok {
-		sanitized["method"] = truncateUTF8(method, maxMetadataBytes)
-	}
+	sanitized["params"] = sanitizedParams
 	return sanitized
 }
 
 // capturedInputResponses is what the user chose for each request, never what
-// they answered. It is nil without answers.
+// they answered. It is nil when the request carries no answers object.
 func capturedInputResponses(value any) map[string]any {
-	entries, _ := readInputEntries(value)
-	if len(entries) == 0 {
+	entries, isObject := readInputEntries(value)
+	if !isObject {
 		return nil
 	}
 	captured := make(map[string]any, len(entries))
@@ -228,7 +276,7 @@ func capturedInputResponses(value any) map[string]any {
 // order of their ids, and the first to take a redacted id keeps it. An id such
 // as "password" names a question, not a credential, so its entry stays.
 func setCapturedEntry(captured map[string]any, id string, value map[string]any) {
-	key := sanitizeObjectKey(id)
+	key := boundedName(id)
 	if _, taken := captured[key]; !taken {
 		captured[key] = value
 	}
@@ -265,14 +313,14 @@ var inputRequiredStages = []optionalStage{
 		mapInputRequests(properties, func(request map[string]any) any {
 			kind := requestKind(request)
 			delete(kind, "params")
-			return cutStrings(kind, minInputTextBytes)
+			return cutStrings(kind, minInputName)
 		})
 		cutEntryIDs(properties, propertyInputRequests)
 		cutEntryIDs(properties, propertyInputResponses)
 		methods, _ := properties[propertyInputRequestMethods].([]string)
 		cut := make([]string, len(methods))
 		for i, method := range methods {
-			cut[i] = truncateUTF8(method, minInputTextBytes)
+			cut[i] = truncateRunes(method, minInputName)
 		}
 		properties[propertyInputRequestMethods] = cut
 	}},
@@ -313,7 +361,7 @@ func cutEntryIDs(properties posthog.Properties, property string) {
 	sort.Strings(ids)
 	cut := make(map[string]any, len(entries))
 	for _, id := range ids {
-		short := truncateUTF8(id, minInputTextBytes)
+		short := truncateRunes(id, minInputName)
 		if _, taken := cut[short]; !taken {
 			cut[short] = entries[id]
 		}
@@ -341,4 +389,40 @@ func cutStrings(value any, limit int) any {
 	default:
 		return value
 	}
+}
+
+// isRoundResult recognizes a round in an MCP SDK's result type. go-sdk v1.9 sets
+// the result type only on the way out, so its requests count too.
+func isRoundResult(value any) (round bool) {
+	defer func() {
+		if recover() != nil {
+			round = false
+		}
+	}()
+	result, ok := value.(interface{ NeedsInput() bool })
+	if !ok {
+		return false
+	}
+	fields := reflect.ValueOf(value)
+	if fields.Kind() == reflect.Pointer {
+		if fields.IsNil() {
+			return false
+		}
+		fields = fields.Elem()
+	}
+	if fields.Kind() == reflect.Struct {
+		if requests := fields.FieldByName("InputRequests"); requests.IsValid() && requests.Kind() == reflect.Map && !requests.IsNil() {
+			return true
+		}
+	}
+	return result.NeedsInput()
+}
+
+// isEncodedRound recognizes any other round once it is JSON.
+func isEncodedRound(data []byte) bool {
+	if len(data) > maxRedactBytes || !bytes.Contains(data, []byte(resultTypeInputRequired)) {
+		return false
+	}
+	resultType, _ := decodeRawString(decodeRawObject(data)["resultType"])
+	return resultType == resultTypeInputRequired
 }

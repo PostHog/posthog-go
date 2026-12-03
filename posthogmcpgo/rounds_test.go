@@ -244,6 +244,31 @@ func TestInputRequiredRecordsTheFirstChoiceOnASecondRound(t *testing.T) {
 	assert.JSONEq(t, `{"type_name":{"action":"accept"}}`, jsonString(t, queue.onlyToolCall(t)["$mcp_input_responses"]))
 }
 
+func TestInputRequiredKeepsOnlyTheMethodOfASamplingRequest(t *testing.T) {
+	queue := &fakeQueue{}
+	round := roundResult(t, `{"draft":{"method":"sampling/createMessage","params":{
+		"systemPrompt":"Reply to Ada Lovelace","maxTokens":10,
+		"messages":[{"role":"user","content":{"type":"text","text":"for Ada Lovelace"}}]}},"roots":{"method":"roots/list"}}`)
+	newRPCClient(t, newRoundServer(queue, func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return round, nil
+	}, false)).call(nil)
+
+	rounds := queue.captures("$mcp_input_required")
+	require.Len(t, rounds, 1)
+	assert.JSONEq(t, `{"draft":{"method":"sampling/createMessage"},"roots":{"method":"roots/list"}}`, jsonString(t, rounds[0].Properties["$mcp_input_requests"]))
+	assert.NotContains(t, jsonString(t, queue.messages), "Ada Lovelace")
+}
+
+func TestInputRequiredRecordsAnEmptyAnswersObject(t *testing.T) {
+	queue := &fakeQueue{}
+	asking := askingHandler(t, "confirm")
+	newRPCClient(t, newRoundServer(queue, asking, false)).call(map[string]any{})
+
+	rounds := queue.captures("$mcp_input_required")
+	require.Len(t, rounds, 1)
+	assert.JSONEq(t, `{}`, jsonString(t, rounds[0].Properties["$mcp_input_responses"]))
+}
+
 func TestInputRequiredRecordsADeclineOnAFailedRetry(t *testing.T) {
 	queue := &fakeQueue{}
 	asking := askingHandler(t, "confirm")
@@ -381,4 +406,13 @@ func TestInputRequiredThatMCPGoFulfilsForALegacyClientIsOneCall(t *testing.T) {
 			assert.NotContains(t, jsonString(t, queue.messages), opaqueState)
 		})
 	}
+}
+
+func TestInputRequiredRoundPassedToCaptureToolCallIsDropped(t *testing.T) {
+	queue := &fakeQueue{}
+	round := roundResult(t, `{"roots":{"method":"roots/list"}}`)
+
+	require.NoError(t, posthogmcp.New(queue).CaptureToolCall(t.Context(), posthogmcp.ToolCall{ToolName: "deploy", Response: round}))
+
+	assert.Empty(t, queue.eventNames())
 }

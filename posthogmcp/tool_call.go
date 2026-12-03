@@ -99,7 +99,8 @@ type ToolCall struct {
 	// {"request": {"method": "tools/call", "params": {"name": ..., "arguments": ...}}}.
 	Parameters any
 	// Response is captured as $mcp_response with credentials and media content
-	// redacted. A response too large to process is replaced by a marker.
+	// redacted. A response too large to process is replaced by a marker. A
+	// response that is an input_required round belongs to CaptureInputRequired.
 	Response any
 
 	// InputResponses is the request's inputResponses as the client sent them,

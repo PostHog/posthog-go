@@ -171,6 +171,40 @@ func TestCapturedResponseNeverHoldsTheRequestState(t *testing.T) {
 	assert.NotContains(t, captured, opaqueState)
 	assert.Contains(t, captured, "sent")
 	assert.Equal(t, opaqueState, requestState(result), "the client still gets it")
+	assert.Nil(t, capturedResponse(inputRequired(t, map[string]any{"ask": &mcpsdk.ElicitParams{Message: "Again?"}})), "a round is no response")
+}
+
+func TestInstrumentKeepsOnlyTheMethodOfASamplingRequest(t *testing.T) {
+	queue := &fakeQueue{}
+	server := newServer()
+	Instrument(server, posthogmcp.New(queue))
+	addAskingTool(t, server, map[string]any{
+		"draft": &mcpsdk.CreateMessageParams{
+			SystemPrompt: "Reply to Ada Lovelace", MaxTokens: 10,
+			Messages: []*mcpsdk.SamplingMessage{{Role: "user", Content: &mcpsdk.TextContent{Text: "for Ada Lovelace"}}},
+		},
+		"roots": &mcpsdk.ListRootsParams{},
+	})
+	client := connectClient(t, server, clientOptions{protocol: latestProtocol, manualRetry: true})
+
+	_, err := client.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "deploy"})
+	require.NoError(t, err)
+
+	rounds := queue.captures("$mcp_input_required")
+	require.Len(t, rounds, 1)
+	assert.JSONEq(t, `{"draft":{"method":"sampling/createMessage"},"roots":{"method":"roots/list"}}`, asJSON(t, rounds[0].Properties["$mcp_input_requests"]))
+	assert.NotContains(t, queue.serialized(t), "Ada Lovelace")
+}
+
+func TestInputResponsesOfARequest(t *testing.T) {
+	params := &mcpsdk.CallToolParamsRaw{}
+	field := reflect.ValueOf(params).Elem().FieldByName("InputResponses")
+	if !field.IsValid() {
+		t.Skip("this go-sdk has no input responses")
+	}
+	assert.Nil(t, inputResponses(params), "a request without answers")
+	require.NoError(t, json.Unmarshal([]byte(`{"name":"deploy","inputResponses":{}}`), params))
+	assert.Equal(t, 0, reflect.ValueOf(inputResponses(params)).Len(), "a request with an empty answers object")
 }
 
 func TestInstrumentRecordsADeclineOnAFailedRetry(t *testing.T) {
@@ -354,4 +388,13 @@ func TestInstrumentLegacyShimRecordsNoChoice(t *testing.T) {
 	sent := queue.serialized(t)
 	assert.NotContains(t, sent, opaqueState)
 	assert.NotContains(t, sent, "Baker Street")
+}
+
+func TestCaptureToolCallDropsARoundOfThisSDK(t *testing.T) {
+	queue := &fakeQueue{}
+	round := withRequestState(t, inputRequired(t, map[string]any{"confirm": &mcpsdk.ElicitParams{Message: "Deploy?"}}))
+
+	require.NoError(t, posthogmcp.New(queue).CaptureToolCall(t.Context(), posthogmcp.ToolCall{ToolName: "deploy", Response: round}))
+
+	assert.Empty(t, queue.eventNames())
 }

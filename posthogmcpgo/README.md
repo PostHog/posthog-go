@@ -185,10 +185,11 @@ answers. The round that asks is a `$mcp_input_required` event, not a tool call,
 and the retry that ends the call is the one `$mcp_tool_call`.
 
 - The round carries `$mcp_input_request_methods`, `$mcp_input_requests` (what it
-  asks), and `$mcp_parameters`. Each request's `message` has personal data
+  asks), and `$mcp_parameters`. An elicitation's `message` has personal data
   removed, the rest has credentials removed, and the `default` values a form comes
-  pre-filled with are dropped. With `WithCaptureResponses(false)`, each request
-  keeps only its `method` and an elicitation's `mode`.
+  pre-filled with are dropped. Any other request, such as a sampling prompt, keeps
+  only its `method`. With `WithCaptureResponses(false)`, an elicitation keeps only
+  its `method` and `mode`.
 - The retry carries `$mcp_input_responses`, what the user chose for each request,
   such as `{"confirm": {"action": "accept"}}`. What the user typed, the client's
   roots, sampled messages, and `requestState` are never captured.
@@ -197,7 +198,7 @@ and the retry that ends the call is the one `$mcp_tool_call`.
   answer, that call fails with `$mcp_error_type` of `input_required`. The adapter
   does not see that failure when a later `WithHooks` replaced its hooks.
 
-mcp-go v0.58.0 has no such rounds.
+Use this with mcp-go v1.0.0 or later: v0.58.0 has no such rounds.
 
 ## Not yet supported
 

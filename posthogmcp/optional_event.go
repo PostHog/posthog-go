@@ -85,11 +85,11 @@ type InputRequired struct {
 	// Duration is how long this round took, and must not be negative.
 	Duration time.Duration
 	// InputRequests is the round's inputRequests as the tool returned them: an
-	// MCP SDK's map, a decoded JSON object, or raw JSON. They are captured as
-	// $mcp_input_requests without _meta, task, or the default values of a form,
-	// with credentials redacted and personal data redacted from each message, and
-	// their methods as $mcp_input_request_methods. Never pass the result's
-	// requestState.
+	// MCP SDK's map, a decoded JSON object, or raw JSON. Their methods are captured
+	// as $mcp_input_request_methods. $mcp_input_requests keeps an elicitation
+	// without _meta, task, or the default values of a form, with credentials
+	// redacted and personal data redacted from its message, and only the method of
+	// any other request. Never pass the result's requestState.
 	InputRequests any
 	// OmitRequestContent keeps only each request's method and, for an
 	// elicitation, its mode, for a server that does not capture responses.
