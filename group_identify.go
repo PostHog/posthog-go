@@ -5,9 +5,23 @@ import (
 	"time"
 )
 
-// GroupIdentify represents a group analytics call that sets properties on a group.
+// GroupIdentify creates or updates a group and its properties (requires Group Analytics).
 // Enqueue validates Type and Key, fills Uuid, Timestamp, and DisableGeoIP, then
 // sends the message as a $groupidentify event.
+//
+// Projects support up to 5 group types. Set "name" in Properties for the group's
+// display name in PostHog, otherwise PostHog shows Key. If DistinctId is empty
+// outside a RequestContext, the event uses "$<Type>_<Key>". Set DistinctId
+// explicitly if "$<Type>_<Key>" exceeds 200 UTF-8 bytes. GroupIdentify never
+// inherits RequestContext.SessionId.
+//
+//	_ = client.Enqueue(posthog.GroupIdentify{
+//		Type: "company",
+//		Key:  "acme-corp",
+//		Properties: posthog.NewProperties().
+//			Set("name", "Acme Corporation").
+//			Set("plan", "enterprise"),
+//	})
 type GroupIdentify struct {
 	// Type is the group type, such as "company" or "organization".
 	Type string

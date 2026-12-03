@@ -102,7 +102,10 @@ type evaluatedFlagRecord struct {
 // drops Warnf calls.
 type featureFlagEvaluationsHost struct {
 	captureFlagCalledIfNeeded func(distinctId, key string, featureFlagResponse interface{}, deviceId *string, properties Properties, groups Groups, minimal bool)
-	logger                    Logger
+	// disabled reports whether the client is disabled at runtime. A read while
+	// disabled must not mark the key reported, so it still sends after Enable.
+	disabled func() bool
+	logger   Logger
 }
 
 // IsEnabled reports whether the flag is enabled for this snapshot's user.
@@ -308,7 +311,8 @@ func (e *FeatureFlagEvaluations) recordAccess(key string, sendFeatureFlagEvents 
 	if e.distinctId == "" {
 		return
 	}
-	send := sendFeatureFlagEvents == nil || *sendFeatureFlagEvents
+	send := (sendFeatureFlagEvents == nil || *sendFeatureFlagEvents) &&
+		(e.host.disabled == nil || !e.host.disabled())
 
 	e.mu.Lock()
 	if e.accessed == nil {

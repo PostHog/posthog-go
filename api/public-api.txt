@@ -152,6 +152,8 @@ type Alias struct {
 	IsServer bool
 }
 
+
+
 func (msg Alias) APIfy() APIMessage
 
 func (msg Alias) Validate() error
@@ -220,6 +222,10 @@ type Capture struct {
 	IsServer bool
 
 }
+
+
+
+
 
 func (msg Capture) APIfy() APIMessage
 
@@ -307,17 +313,19 @@ type Client interface {
 func New(apiKey string) (Client, error)
 
 
+
 func NewWithConfig(apiKey string, config Config) (cli Client, err error)
+
 
 
 
 type CodeEmail struct {
 	To string
 	TemplateKey string
-	Subject     string
+	Subject string
 	HTML string
 	Text string
-	From    string
+	From string
 	ReplyTo []string
 	Cc []string
 	Bcc []string
@@ -496,6 +504,15 @@ type DescriptionExtractor interface {
 }
 
 
+type Disabler interface {
+	Disable()
+
+	Enable()
+
+	IsEnabled() bool
+}
+
+
 type Email interface {
 }
 
@@ -507,13 +524,13 @@ type EmailAttachment struct {
 }
 
 type EmailError struct {
-	Name    EmailErrorName
-	Code    string
+	Name EmailErrorName
+	Code string
 	Message string
 	StatusCode int
-	Why        string
-	Fix        string
-	DocsURL    string
+	Why string
+	Fix string
+	DocsURL string
 	Field string
 	RetryAfter time.Duration
 
@@ -565,9 +582,9 @@ type EmailTrackingOptions struct {
 }
 
 type EmailWarning struct {
-	Code    string
+	Code string
 	Message string
-	Fix     string
+	Fix string
 }
 
 type Emails interface {
@@ -623,6 +640,7 @@ func NewDefaultException(
 	timestamp time.Time,
 	distinctID, title, description string,
 ) Exception
+
 
 
 func (msg Exception) APIfy() APIMessage
@@ -917,6 +935,8 @@ type GroupIdentify struct {
 	IsServer bool
 }
 
+
+
 func (msg GroupIdentify) APIfy() APIMessage
 
 func (msg GroupIdentify) Validate() error
@@ -955,6 +975,9 @@ type Identify struct {
 	DisableGeoIP bool
 	IsServer bool
 }
+
+
+
 
 func (msg Identify) APIfy() APIMessage
 
@@ -1108,6 +1131,7 @@ type SlogCaptureHandler struct {
 }
 
 func NewSlogCaptureHandler(next slog.Handler, client EnqueueClient, opts ...SlogOption) *SlogCaptureHandler
+
 
 
 

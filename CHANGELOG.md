@@ -1,5 +1,23 @@
 ## Unreleased
 
+## 2.12.1
+
+### Patch Changes
+
+- 400eb9c: Deprecate `CodeEmail.Category`. Code-sent emails are staying strictly transactional, and the server feature flag for categories on code sends is off. A `CodeEmail` that sets `Category` is now refused with `invalid_form` before any request and never sends the field; send marketing email through a PostHog workflow. Sends without `Category` are unchanged.
+
+## 2.12.0
+
+### Minor Changes
+
+- f3f1f9a: Disable and enable a client at runtime with the new `Disabler` interface (`client.(posthog.Disabler)`). While disabled, capture, feature flag and email methods send nothing and return `ErrSDKDisabled`. Messages queued before `Disable` are still delivered. A client built with `Config.Disabled` and a valid project API key now starts disabled and turns on with `Enable()`. It makes no requests and loads no flag definitions until the first `Enable()`. A client without a valid project API key stays disabled.
+
+### Patch Changes
+
+- 568a67d: Local evaluation now matches every `person` or `group` filter inside a dynamic cohort against the person properties and `PersonPropertyKeysKnownAbsent`, as the flags service does. This applies whatever the condition aggregates on and whatever the filter's `group_type_index`. A `group` filter in a cohort used to read the group properties of the condition's group, so a cohort in a group-aggregated condition could match on a group property the flags service never reads for cohorts.
+- 607ee3b: Local evaluation no longer buckets a device-bucketed flag on the distinct id or an empty device id when `DeviceId` is missing. A person condition whose result depends on the hash is now inconclusive with `missing_context`, so the flag falls back to `/flags` or is reported as unresolved, matching the flags service.
+- 9f09a12: `GetFeatureFlagResult` with `OnlyEvaluateLocally` now returns a nil result alongside the error when local evaluation is inconclusive, instead of a result with `Enabled: false`. The `$feature_flag_called` event for that read now reports no response instead of `false`.
+
 ## 2.11.0
 
 ### Minor Changes

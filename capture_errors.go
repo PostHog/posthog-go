@@ -7,7 +7,7 @@ import "fmt"
 // still asking to "retry" once the attempt budget is exhausted. Callers can use
 // errors.As to inspect the per-event outcome.
 //
-// This error type is produced exclusively on the 200-with-partial-results path —
+// This error type is produced exclusively on the 200-with-partial-results path,
 // when the batch-level HTTP exchange succeeds but individual events within the
 // batch are rejected or not persisted. It is never returned for batch-level
 // transport failures (use CaptureRequestError for those via errors.As).
@@ -26,6 +26,7 @@ type CaptureEventError struct {
 	Endpoint string
 }
 
+// Error formats the per-event rejection or retry-exhaustion summary.
 func (e *CaptureEventError) Error() string {
 	if e.Exhausted {
 		if e.Details != "" {
@@ -44,7 +45,7 @@ func (e *CaptureEventError) Error() string {
 // It carries the HTTP status and any structured error body the endpoint returned,
 // and unwraps to the underlying transport/parse error when there is one.
 //
-// This error type covers batch-level failures — transport errors, terminal HTTP
+// This error type covers batch-level failures: transport errors, terminal HTTP
 // statuses (400/401/402/...), retryable statuses (429, 5xx, ...) whose retry budget is
 // exhausted, and 2xx responses with unparseable bodies. For per-event failures
 // within a successful batch response, see CaptureEventError.
@@ -62,6 +63,7 @@ type CaptureRequestError struct {
 	Endpoint string
 }
 
+// Error formats the batch-level HTTP, API, or transport failure.
 func (e *CaptureRequestError) Error() string {
 	switch {
 	case e.Code != "" || e.Description != "":
@@ -75,6 +77,7 @@ func (e *CaptureRequestError) Error() string {
 	}
 }
 
+// Unwrap returns the underlying transport or body-parse error, if any.
 func (e *CaptureRequestError) Unwrap() error { return e.Err }
 
 // CaptureLocalError is delivered to Callback.Failure for an event the SDK
@@ -92,8 +95,10 @@ type CaptureLocalError struct {
 	Err error
 }
 
+// Error formats the pre-send drop with its capture endpoint and cause.
 func (e *CaptureLocalError) Error() string {
 	return fmt.Sprintf("capture dropped before sending (%s): %s", e.Endpoint, e.Err)
 }
 
+// Unwrap returns the underlying local validation, serialization, or size error.
 func (e *CaptureLocalError) Unwrap() error { return e.Err }

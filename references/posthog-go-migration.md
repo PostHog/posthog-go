@@ -87,7 +87,7 @@ If you send events through your own reverse proxy, update it before you upgrade:
 - **Pass the headers through unchanged.** Pass `Authorization`, every `PostHog-*` header, `Content-Type`, `Content-Encoding`, and `User-Agent`. `Authorization` holds the project API key, sent as `Bearer <key>`. PostHog answers `401` without `Authorization` and `400` without the others, and the batch fails.
 - **Keep the credentials.** If your proxy strips credentials, keep an `Authorization` header that starts with `Bearer phc_`, `Bearer phs_`, or `Bearer phx_`. PostHog SDKs send their keys there. Keys created before these prefixes need their exact `Bearer <key>` value allowed too.
 - **Accept request bodies up to 20 MB.** AI requests are often larger than 1 MB, the default limit in nginx and ingress-nginx. A `413` from the proxy fails the batch.
-- **Pass the capture response through.** A proxy or gateway that answers the capture path with its own `200` body shows up as failures (see [Update error handling](#update-error-handling)).
+- **Pass the capture response through.** Return PostHog's status code, `Retry-After` header, and response body unchanged. `Retry-After` sets the minimum wait before the SDK resends events, up to a cap (see [Check config values](#check-config-values)). A proxy or gateway that answers the capture path with its own `200` body shows up as failures (see [Update error handling](#update-error-handling)).
 
 PostHog's managed reverse proxy already does this. See the [proxy guides](https://posthog.com/docs/advanced/proxy).
 
@@ -546,6 +546,8 @@ PostHog reads common forms of an option's value, so `posthog.NewOptions().Set("p
 A value PostHog can't read is one such as `"maybe"` for `process_person_profile`. PostHog drops the event as `invalid_options`.
 
 1.x.x kept the event and ignored the value, except for cookieless mode, where any non-boolean value failed the whole batch.
+
+An event without person processing doesn't update a person profile. If its distinct ID already belongs to a person, PostHog still links it to that person and, unless PostHog has turned off person processing for your project, bills it as an identified event. See [anonymous vs identified events](https://posthog.com/docs/data/anonymous-vs-identified-events).
 
 ### Send AI events with EnqueueAI
 

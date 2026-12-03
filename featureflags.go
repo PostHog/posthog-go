@@ -296,6 +296,14 @@ type FeatureFlagsPoller struct {
 	shutdown                        chan bool
 	shutdownDone                    chan bool
 	forceReload                     chan reloadRequest
+	// paused skips scheduled polls while the client is disabled. skippedPoll
+	// records a skipped poll so resume can catch up once the client is enabled.
+	paused      atomic.Bool
+	skippedPoll atomic.Bool
+	resume      chan struct{}
+	// startOnce runs either the polling goroutine or, when shutdown comes
+	// first, the shutdown that goroutine would have done.
+	startOnce sync.Once
 
 	// ctx covers polling work; cancel aborts it when shutdown outlives its deadline.
 	ctx    context.Context
@@ -899,6 +907,29 @@ func newFeatureFlagsPoller(
 	disableGeoIP bool,
 	cacheProvider FlagDefinitionCacheProvider,
 ) (*FeatureFlagsPoller, error) {
+	poller, err := newStoppedFeatureFlagsPoller(projectApiKey, personalApiKey, logger, endpoint, httpClient,
+		pollingInterval, nextPollTick, flagTimeout, decider, disableGeoIP, cacheProvider)
+	if err != nil {
+		return nil, err
+	}
+	poller.start()
+	return poller, nil
+}
+
+// newStoppedFeatureFlagsPoller builds a poller that loads nothing until start.
+func newStoppedFeatureFlagsPoller(
+	projectApiKey string,
+	personalApiKey string,
+	logger Logger,
+	endpoint string,
+	httpClient http.Client,
+	pollingInterval time.Duration,
+	nextPollTick func() time.Duration,
+	flagTimeout time.Duration,
+	decider decider,
+	disableGeoIP bool,
+	cacheProvider FlagDefinitionCacheProvider,
+) (*FeatureFlagsPoller, error) {
 	localEvaluationEndpoint := "/flags/definitions"
 	localEvalURL, err := url.Parse(endpoint + localEvaluationEndpoint)
 	if err != nil {
@@ -915,6 +946,7 @@ func newFeatureFlagsPoller(
 		shutdown:                        make(chan bool),
 		shutdownDone:                    make(chan bool),
 		forceReload:                     make(chan reloadRequest),
+		resume:                          make(chan struct{}, 1),
 		ctx:                             ctx,
 		cancel:                          cancel,
 		personalApiKey:                  personalApiKey,
@@ -930,8 +962,13 @@ func newFeatureFlagsPoller(
 		cacheProvider:                   cacheProvider,
 	}
 
-	go poller.run()
 	return &poller, nil
+}
+
+// start begins loading and polling flag definitions. Only the first call, or
+// a shutdownPoller that comes first, has any effect.
+func (poller *FeatureFlagsPoller) start() {
+	poller.startOnce.Do(func() { go poller.run() })
 }
 
 func (poller *FeatureFlagsPoller) run() {
@@ -940,8 +977,11 @@ func (poller *FeatureFlagsPoller) run() {
 	_ = poller.fetchNewFeatureFlags()
 	close(poller.firstFeatureFlagRequestFinished)
 
+	var timer *time.Timer
 	for {
-		timer := time.NewTimer(poller.nextPollTick())
+		if timer == nil {
+			timer = time.NewTimer(poller.nextPollTick())
+		}
 		select {
 		case <-poller.shutdown:
 			timer.Stop()
@@ -949,9 +989,23 @@ func (poller *FeatureFlagsPoller) run() {
 			return
 		case req := <-poller.forceReload:
 			timer.Stop()
+			timer = nil
 			req.finish(poller.fetchNewFeatureFlags())
+		case <-poller.resume:
+			// Keep the running timer unless a poll was skipped, so frequent
+			// Disable/Enable calls cannot keep postponing the next poll.
+			if !poller.paused.Load() && poller.skippedPoll.Swap(false) {
+				timer.Stop()
+				timer = nil
+				_ = poller.fetchNewFeatureFlags()
+			}
 		case <-timer.C:
-			_ = poller.fetchNewFeatureFlags()
+			timer = nil
+			if poller.paused.Load() {
+				poller.skippedPoll.Store(true)
+			} else {
+				_ = poller.fetchNewFeatureFlags()
+			}
 		}
 	}
 }
@@ -1958,10 +2012,36 @@ func isDeviceBucketed(flag FeatureFlag) bool {
 }
 
 func getBucketingID(flag FeatureFlag, distinctId string, deviceId *string) string {
-	if isDeviceBucketed(flag) && deviceId != nil {
+	if isDeviceBucketed(flag) && deviceId != nil && *deviceId != "" {
 		return *deviceId
 	}
 	return distinctId
+}
+
+func isMissingDeviceID(flag FeatureFlag, deviceId *string) bool {
+	return isDeviceBucketed(flag) && (deviceId == nil || *deviceId == "")
+}
+
+// conditionNeedsBucketingHash mirrors condition_needs_bucketing_hash in
+// rust/feature-flags/src/flags/flag_operations.rs: a single reachable variant
+// still needs the hash, since hashes past its share map to no variant.
+func conditionNeedsBucketingHash(flag FeatureFlag, condition FeatureFlagCondition) bool {
+	if condition.RolloutPercentage != nil && *condition.RolloutPercentage < 100 {
+		return true
+	}
+	multivariate := flag.Filters.Multivariate
+	if multivariate == nil {
+		return false
+	}
+	if condition.Variant != nil && containsVariant(multivariate.Variants, *condition.Variant) {
+		return false
+	}
+	for _, variant := range multivariate.Variants {
+		if variant.RolloutPercentage != nil && *variant.RolloutPercentage > 0 {
+			return *variant.RolloutPercentage < 100
+		}
+	}
+	return false
 }
 
 func getVariantLookupTable(flag FeatureFlag) []FlagVariantMeta {
@@ -2013,6 +2093,7 @@ func (poller *FeatureFlagsPoller) matchFeatureFlagProperties(
 		return holdoutVariant, nil
 	}
 	bucketingId := getBucketingID(flag, distinctId, deviceId)
+	missingDeviceID := isMissingDeviceID(flag, inputs.deviceId)
 
 	flagAggregation := flag.Filters.AggregationGroupTypeIndex
 	groupTypeMapping := state.groups
@@ -2080,6 +2161,14 @@ func (poller *FeatureFlagsPoller) matchFeatureFlagProperties(
 			default:
 				return nil, err
 			}
+		}
+
+		// Without the device id, a person condition whose outcome depends on the hash
+		// can't be bucketed locally; the flags service skips it rather than hash the
+		// distinct id.
+		if err == nil && matchResult != conditionNoMatch && conditionAggregation == nil && missingDeviceID && conditionNeedsBucketingHash(flag, condition) {
+			inconclusiveReason = pickUnresolvedReason(inconclusiveReason, UnresolvedFlagReasonMissingContext)
+			continue
 		}
 
 		switch matchResult {
@@ -3533,7 +3622,7 @@ func getHoldoutVariant(flag FeatureFlag, distinctId string, deviceId *string) (v
 
 	percentage := math.Min(math.Max(*holdout.ExclusionPercentage, 0), 100)
 	if percentage != 100 {
-		if flag.Filters.AggregationGroupTypeIndex == nil && isDeviceBucketed(flag) && (deviceId == nil || *deviceId == "") {
+		if flag.Filters.AggregationGroupTypeIndex == nil && isMissingDeviceID(flag, deviceId) {
 			return "", false, errHoldoutMissingDeviceID.withReason(UnresolvedFlagReasonMissingContext)
 		}
 		if holdoutHash(getBucketingID(flag, distinctId, deviceId)) > percentage/100 {
@@ -3792,6 +3881,19 @@ func (poller *FeatureFlagsPoller) ForceReload() {
 	}
 }
 
+// setPaused pauses or resumes scheduled polls. Resuming after a skipped poll
+// reloads definitions on the polling goroutine without blocking the caller.
+func (poller *FeatureFlagsPoller) setPaused(paused bool) {
+	poller.paused.Store(paused)
+	if paused {
+		return
+	}
+	select {
+	case poller.resume <- struct{}{}:
+	default:
+	}
+}
+
 // reloadRequest asks the polling goroutine for a reload. When done is set, the
 // goroutine sends the reload's outcome on it; done must be buffered.
 type reloadRequest struct {
@@ -3830,6 +3932,11 @@ func (poller *FeatureFlagsPoller) reloadAndWait(ctx context.Context) error {
 func (poller *FeatureFlagsPoller) shutdownPoller(ctx context.Context) {
 	poller.shutdownCtx = ctx
 	close(poller.shutdown)
+	poller.startOnce.Do(func() {
+		close(poller.firstFeatureFlagRequestFinished)
+		poller.shutdownCacheProvider(ctx)
+		close(poller.shutdownDone)
+	})
 
 	select {
 	case <-poller.shutdownDone:

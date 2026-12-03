@@ -89,15 +89,13 @@ func TestNew_TrimsAPIKey(t *testing.T) {
 
 func TestNewWithConfig_DisabledClient(t *testing.T) {
 	cases := []struct {
-		name     string
-		apiKey   string
-		disabled bool
-		logged   string
+		name   string
+		apiKey string
+		logged string
 	}{
 		{name: "empty", apiKey: "", logged: "apiKey is empty after trimming whitespace"},
 		{name: "whitespace", apiKey: " \n\t ", logged: "apiKey is empty after trimming whitespace"},
 		{name: "personal_api_key", apiKey: " phx_abc123 ", logged: "apiKey is a personal API key"},
-		{name: "config_disabled", apiKey: "test-api-key", disabled: true},
 	}
 	for _, tc := range cases {
 		for _, secretConfig := range []Config{
@@ -110,7 +108,6 @@ func TestNewWithConfig_DisabledClient(t *testing.T) {
 				var failures atomic.Int64
 				var errorLogs []string
 				config := secretConfig
-				config.Disabled = tc.disabled
 				config.BatchSize = 1
 				config.Interval = time.Millisecond
 				config.Transport = roundTripperFunc(func(*http.Request) (*http.Response, error) {
@@ -128,14 +125,10 @@ func TestNewWithConfig_DisabledClient(t *testing.T) {
 				client, err := NewWithConfig(tc.apiKey, config)
 				require.NoError(t, err)
 				require.IsType(t, &noopClient{}, client)
-				if tc.logged == "" {
-					require.Empty(t, errorLogs)
-				} else {
-					require.Len(t, errorLogs, 1)
-					require.Contains(t, errorLogs[0], tc.logged)
-					require.Contains(t, errorLogs[0], ErrSDKDisabled.Error())
-					require.NotContains(t, errorLogs[0], "abc123")
-				}
+				require.Len(t, errorLogs, 1)
+				require.Contains(t, errorLogs[0], tc.logged)
+				require.Contains(t, errorLogs[0], ErrSDKDisabled.Error())
+				require.NotContains(t, errorLogs[0], "abc123")
 
 				requireDisabledClient(t, client)
 				require.Zero(t, requests.Load())
@@ -145,11 +138,52 @@ func TestNewWithConfig_DisabledClient(t *testing.T) {
 	}
 }
 
+func TestNewWithConfig_ConfigDisabledStartsNothing(t *testing.T) {
+	for _, secretConfig := range []Config{
+		{},
+		{SecretKey: "test-secret-key"},
+		{PersonalApiKey: "test-personal-key"},
+	} {
+		t.Run(fmt.Sprintf("secret=%s/personal=%s", secretConfig.SecretKey, secretConfig.PersonalApiKey), func(t *testing.T) {
+			var requests atomic.Int64
+			var errorLogs atomic.Int64
+			config := secretConfig
+			config.Disabled = true
+			config.BatchSize = 1
+			config.Interval = time.Millisecond
+			config.Transport = roundTripperFunc(func(*http.Request) (*http.Response, error) {
+				requests.Add(1)
+				return nil, testError
+			})
+			config.Logger = testLogger{logf: t.Logf, errorf: func(string, ...interface{}) { errorLogs.Add(1) }}
+
+			client, err := NewWithConfig("test-api-key", config)
+			require.NoError(t, err)
+			requireDisabledMethods(t, client)
+			require.NoError(t, client.Close())
+			require.ErrorIs(t, client.Close(), ErrClosed)
+			require.Zero(t, requests.Load())
+			require.Zero(t, errorLogs.Load())
+		})
+	}
+}
+
 // requireDisabledClient checks that every Client method returns its default
 // value and ErrSDKDisabled.
 func requireDisabledClient(t *testing.T, client Client) {
 	t.Helper()
 	ctx := context.Background()
+	requireDisabledMethods(t, client)
+	require.ErrorIs(t, client.Flush(), ErrSDKDisabled)
+	require.ErrorIs(t, client.FlushWithContext(ctx), ErrSDKDisabled)
+	require.ErrorIs(t, client.Close(), ErrSDKDisabled)
+	require.ErrorIs(t, client.CloseWithContext(ctx), ErrSDKDisabled)
+}
+
+// requireDisabledMethods checks that every Client method that sends data or
+// evaluates flags returns its default value and ErrSDKDisabled.
+func requireDisabledMethods(t *testing.T, client Client) {
+	t.Helper()
 	event := Capture{DistinctId: "test-user", Event: "test-event"}
 	require.ErrorIs(t, client.Enqueue(event), ErrSDKDisabled)
 	require.ErrorIs(t, client.EnqueueAI(Capture{DistinctId: "test-user", Event: "$ai_generation"}), ErrSDKDisabled)
@@ -191,10 +225,6 @@ func requireDisabledClient(t *testing.T, client Client) {
 	require.Empty(t, evaluations.Keys())
 
 	require.ErrorIs(t, client.ReloadFeatureFlags(), ErrSDKDisabled)
-	require.ErrorIs(t, client.Flush(), ErrSDKDisabled)
-	require.ErrorIs(t, client.FlushWithContext(ctx), ErrSDKDisabled)
-	require.ErrorIs(t, client.Close(), ErrSDKDisabled)
-	require.ErrorIs(t, client.CloseWithContext(ctx), ErrSDKDisabled)
 }
 
 func TestNewWithConfig_TrimsWhitespaceSensitiveInputsInRequests(t *testing.T) {

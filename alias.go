@@ -6,9 +6,19 @@ import (
 
 var _ Message = (*Alias)(nil)
 
-// Alias represents an alias call that links another distinct ID to an existing user.
-// Enqueue validates that DistinctId and Alias are both set, fills Type, Uuid,
+// Alias links a previous or secondary ID (Alias) to an existing primary user ID (DistinctId).
+// Enqueue validates that DistinctId and Alias are both non-blank, fills Type, Uuid,
 // Timestamp, and DisableGeoIP, then sends the message as a $create_alias event.
+//
+// Frontend posthog.identify() already links anonymous users, so backend Alias is
+// mainly for backend-only flows. Never alias shared placeholder values such as
+// "anonymous" or "null". Because Alias contains map fields (EventProperties and
+// Options), Alias values aren't comparable with == and can't be used as map keys.
+//
+//	_ = client.Enqueue(posthog.Alias{
+//		DistinctId: "user_456",
+//		Alias:      "anonymous_123",
+//	})
 type Alias struct {
 	// Type is reserved for SDK serialization and is overwritten by Enqueue.
 	// Deprecated: this field is ignored by PostHog ingestion and is kept for backwards compatibility.

@@ -29,9 +29,9 @@ const (
 	CompressionBrotli CompressionMode = 4
 )
 
-// String returns a human-readable codec name, used in config validation
-// errors and debug logs. It is not the on-the-wire Content-Encoding token
-// (brotli's token is "br"); see compressBody for wire tokens.
+// String returns a human-readable codec name for config validation errors and
+// debug logs ("none", "gzip", "zstd", "deflate", or "brotli"). On the wire,
+// Content-Encoding uses "gzip", "zstd", "deflate", or "br".
 func (m CompressionMode) String() string {
 	switch m {
 	case CompressionNone:
@@ -56,7 +56,8 @@ func (m CompressionMode) String() string {
 type Config struct {
 
 	// Endpoint is the PostHog API host used for event ingestion and feature flag requests.
-	// If empty, it defaults to DefaultEndpoint.
+	// If empty, it defaults to DefaultEndpoint ("https://us.i.posthog.com").
+	// Use "https://eu.i.posthog.com" for EU Cloud.
 	Endpoint string
 
 	// SecretKey is the credential used to fetch local feature flag definitions,
@@ -79,16 +80,20 @@ type Config struct {
 	// Deprecated: use SecretKey instead.
 	PersonalApiKey string
 
-	// Disabled makes NewWithConfig return a client that sends nothing: its
-	// methods return default values and ErrSDKDisabled. Use it in tests and
-	// local development.
+	// Disabled makes NewWithConfig return a client that starts disabled: it
+	// sends nothing, its methods return default values and ErrSDKDisabled,
+	// and it loads no feature flag definitions. Use it in tests, local
+	// development, or to keep a client off until it may send, such as until
+	// user consent. With a valid project API key, Disabler.Enable turns it on
+	// and starts what NewWithConfig skipped.
 	Disabled bool
 
 	// DisableGeoIP controls whether event and feature flag requests include
 	// $geoip_disable/geoip_disable. Nil defaults to true because this SDK usually
-	// runs server-side; set Ptr(false) to allow GeoIP lookup. On events it is a
-	// default: a $geoip_disable value in the event, the RequestContext or
-	// DefaultEventProperties wins.
+	// runs server-side. Set Ptr(false) (or pass $geoip_disable: false in event
+	// Properties) and set $ip to geolocate from a client IP. Setting $ip alone
+	// still skips GeoIP while DisableGeoIP is true. On events it is a default:
+	// a $geoip_disable value in the event, RequestContext, or DefaultEventProperties wins.
 	DisableGeoIP *bool
 
 	// IsServer controls whether events include the $is_server property.
@@ -117,9 +122,10 @@ type Config struct {
 	// DefaultFeatureFlagsPollingInterval.
 	DefaultFeatureFlagsPollingInterval time.Duration
 
-	// FeatureFlagRequestTimeout is the timeout for feature flag and remote config
-	// HTTP requests. If zero, it defaults to DefaultFeatureFlagRequestTimeout.
-	// Use time.Duration values such as 3 * time.Second.
+	// FeatureFlagRequestTimeout is the timeout for /flags evaluation and local
+	// flag definition polling HTTP requests. If zero, it defaults to
+	// DefaultFeatureFlagRequestTimeout (3s). GetRemoteConfigPayload uses
+	// BatchUploadTimeout instead.
 	FeatureFlagRequestTimeout time.Duration
 
 	// FeatureFlagRequestMaxRetries is the maximum number of retries after a transient
@@ -148,6 +154,9 @@ type Config struct {
 	// Transport is the HTTP transport used by the client. Set it to customize
 	// low-level request behavior such as connection pooling or proxies. If nil,
 	// the client uses a clone of http.DefaultTransport with SDK defaults.
+	//
+	// Capture requests follow only same-origin 307 and 308 redirects, up to 5 times.
+	// Other redirects fail the batch without retrying and report a *CaptureRequestError.
 	Transport http.RoundTripper
 
 	// Logger receives informational, warning, and error messages from background
@@ -245,7 +254,8 @@ type Config struct {
 	// not delayed.
 	MaxQueueSize int
 
-	// Verbose enables more frequent and detailed debug logging through Logger.
+	// Verbose enables debug logging through Logger. In v2 it logs batch counts
+	// and sizes rather than full event payloads.
 	Verbose bool
 
 	// RetryAfter returns the delay before retrying a failed batch upload. The int
@@ -256,6 +266,8 @@ type Config struct {
 
 	// MaxRetries is the maximum number of retries after the first send attempt.
 	// It must be in [0,9]. If nil, it defaults to 3 retries (4 total attempts).
+	// Capture retries HTTP 404, 408, 429, 500, 502, 503, 504, and network errors.
+	// HTTP 402 (billing limits) and other 4xx/5xx statuses are terminal.
 	MaxRetries *int
 
 	// MaxRetryBackoff caps how long a single retry waits. It bounds the default
@@ -283,9 +295,11 @@ type Config struct {
 	// invoked. If zero, it defaults to DefaultMaxEnqueuedRequests.
 	MaxEnqueuedRequests int
 
-	// Compression selects the compression mode for batch payloads. CompressionGzip
-	// compresses payloads and sets the matching Content-Encoding header. If zero,
-	// it defaults to CompressionNone.
+	// Compression selects the compression mode for analytics batch payloads
+	// (CompressionNone, CompressionGzip, CompressionZstd, CompressionDeflate, or
+	// CompressionBrotli) and sets the matching Content-Encoding header. If zero,
+	// it defaults to CompressionNone. If the codec fails at runtime, the batch
+	// is still sent uncompressed.
 	Compression CompressionMode
 
 	// AppHost is the PostHog app host that Client.Emails sends to, such as

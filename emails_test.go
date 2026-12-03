@@ -171,7 +171,6 @@ func TestEmailsSendCode(t *testing.T) {
 		Text:        "Reset and go",
 		From:        "Acme <security@example.com>",
 		ReplyTo:     []string{"support@example.com"},
-		Category:    "account-security",
 		DistinctID:  "user_123",
 	})
 
@@ -184,34 +183,9 @@ func TestEmailsSendCode(t *testing.T) {
 		"text":         "Reset and go",
 		"from":         "Acme <security@example.com>",
 		"reply_to":     []interface{}{"support@example.com"},
-		"category":     "account-security",
 		"distinct_id":  "user_123",
 	}, server.received()[0].Body)
 	require.Contains(t, server.received()[0].Raw, `"html":"<p>Reset & go</p>"`, "HTML goes out as written, not escaped")
-}
-
-func TestEmailsSendCodeCategoryRefusalIsNotRetried(t *testing.T) {
-	for _, code := range []string{"category_not_found", "marketing_copies_unsupported", "sandbox_fields_unsupported"} {
-		t.Run(code, func(t *testing.T) {
-			server := newEmailServer(t, failed(http.StatusBadRequest, code), accepted("msg_1"))
-			client := newEmailClient(t, server)
-
-			_, err := client.Emails().Send(context.Background(), CodeEmail{
-				To:          "user@example.com",
-				TemplateKey: "monthly-news",
-				Subject:     "This month",
-				HTML:        "<p>News {{ unsubscribe_url }}</p>",
-				Category:    "newsletter",
-			})
-
-			emailErr := requireEmailError(t, err)
-			require.Equal(t, code, emailErr.Code)
-			require.Equal(t, EmailErrorValidation, emailErr.Name)
-			require.Equal(t, http.StatusBadRequest, emailErr.StatusCode)
-			require.Len(t, server.received(), 1)
-			require.Equal(t, "newsletter", server.received()[0].Body["category"])
-		})
-	}
 }
 
 func TestEmailsSendCodeLeavesOutUnsetFields(t *testing.T) {
@@ -624,6 +598,7 @@ func TestEmailsSendChecksArguments(t *testing.T) {
 		{name: "template key too long", email: code(func(e *CodeEmail) { e.TemplateKey = strings.Repeat("k", 401) }), code: "invalid_template_key", field: "TemplateKey"},
 		{name: "no subject", email: code(func(e *CodeEmail) { e.Subject = "" }), code: "invalid_form", field: "Subject"},
 		{name: "no html or text", email: code(func(e *CodeEmail) { e.HTML = "" }), code: "invalid_form", field: "HTML"},
+		{name: "a category", email: code(func(e *CodeEmail) { e.Category = "newsletter" }), code: "invalid_form", field: "Category"},
 		{name: "blank reply-to", email: code(func(e *CodeEmail) { e.ReplyTo = []string{"a@example.com", " "} }), code: "invalid_reply_to", field: "ReplyTo"},
 		{name: "blank cc", email: code(func(e *CodeEmail) { e.Cc = []string{""} }), code: "invalid_cc", field: "Cc"},
 		{name: "blank bcc", email: code(func(e *CodeEmail) { e.Bcc = []string{"a@example.com", "\t"} }), code: "invalid_bcc", field: "Bcc"},
@@ -662,6 +637,44 @@ func TestEmailsSendChecksArguments(t *testing.T) {
 			require.Equal(t, tt.code, emailErr.Code)
 			require.Equal(t, EmailErrorValidation, emailErr.Name)
 			require.Equal(t, tt.field, emailErr.Field)
+			require.Empty(t, server.received())
+		})
+	}
+}
+
+func TestEmailsSendPointsACategoryToWorkflows(t *testing.T) {
+	tests := []struct {
+		name  string
+		email CodeEmail
+	}{
+		{
+			name:  "before other checks",
+			email: CodeEmail{To: " ", TemplateKey: "monthly-news", Subject: "This month", Category: "newsletter"},
+		},
+		{
+			name: "with attachment before upload",
+			email: CodeEmail{
+				To:          "user@example.com",
+				TemplateKey: "monthly-news",
+				Subject:     "This month",
+				HTML:        "<p>Hi</p>",
+				Category:    "newsletter",
+				Attachments: []EmailAttachment{{Filename: "a.txt", Content: []byte("hi")}},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := newEmailServer(t)
+			client := newEmailClient(t, server)
+
+			_, err := client.Emails().Send(context.Background(), tt.email)
+
+			emailErr := requireEmailError(t, err)
+			require.Equal(t, "invalid_form", emailErr.Code)
+			require.Equal(t, "Category", emailErr.Field)
+			require.Equal(t, "Code-sent emails are transactional only.", emailErr.Why)
+			require.Equal(t, "Send marketing email through a PostHog workflow.", emailErr.Fix)
 			require.Empty(t, server.received())
 		})
 	}

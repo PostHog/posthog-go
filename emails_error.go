@@ -53,21 +53,26 @@ const (
 // status, or that the client could not tell whether it did. Every error that
 // Emails returns is an *EmailError; read it with errors.As.
 //
-// Branch on Code, PostHog's stable error code such as "recipient_suppressed"
-// or "category_not_found", or an SDK code such as "network_error" or
-// "missing_app_host". Name is its coarse category. The error never holds the
-// secret key or the request body.
+// Branch on Code, PostHog's stable error code such as "recipient_suppressed",
+// or an SDK code such as "network_error" or "missing_app_host". Name is its
+// coarse category. The error never holds the secret key or the request body.
 type EmailError struct {
-	Name    EmailErrorName
-	Code    string
+	// Name is the coarse category of the failure (see EmailErrorName).
+	Name EmailErrorName
+	// Code is PostHog's stable error code or an SDK error code such as "network_error".
+	Code string
+	// Message is a human-readable summary of the failure.
 	Message string
 	// StatusCode is the HTTP status when PostHog, or file storage for an
 	// upload, answered, and 0 otherwise.
 	// A network_error keeps the status of an answer that broke off mid-body.
 	StatusCode int
-	Why        string
-	Fix        string
-	DocsURL    string
+	// Why explains why the request failed, when PostHog provided one.
+	Why string
+	// Fix suggests how to resolve the error, when PostHog provided one.
+	Fix string
+	// DocsURL links to documentation for the error, when PostHog provided one.
+	DocsURL string
 	// Field names the request field the error is about, when there is one.
 	Field string
 	// RetryAfter is how long PostHog, or file storage for an upload, asked the
@@ -77,6 +82,7 @@ type EmailError struct {
 	cause error
 }
 
+// Error formats the email error code, HTTP status (when present), and message.
 func (e *EmailError) Error() string {
 	if e.StatusCode != 0 {
 		return fmt.Sprintf("posthog emails: %s (HTTP %d): %s", e.Code, e.StatusCode, e.Message)
