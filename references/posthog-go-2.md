@@ -1037,12 +1037,11 @@ type CodeEmail struct {
 	// header other than X-PostHog- and X-SES- headers. A value is 1 to 870
 	// ASCII characters with no control characters, such as line breaks or
 	// tabs. Only an X- header takes non-ASCII text, at most 200 UTF-8 bytes.
-	// A header that PostHog sets itself, such as List-Unsubscribe on
-	// marketing email, keeps PostHog's value. PostHog refuses other headers
-	// with the code invalid_header. The client sends Headers as given and
-	// leaves out an empty map. TemplateEmail takes no headers, and the test
-	// sender refuses them with sandbox_fields_unsupported. Until PostHog
-	// turns headers on for the project, it refuses them with
+	// A header that PostHog sets itself keeps PostHog's value. PostHog refuses
+	// other headers with the code invalid_header. The client sends Headers as
+	// given and leaves out an empty map. TemplateEmail takes no headers, and
+	// the test sender refuses them with sandbox_fields_unsupported. Until
+	// PostHog turns headers on for the project, it refuses them with
 	// field_not_accepted. Added in posthog-go 2.11.0.
 	Headers map[string]string
 	// Tags label the email's events, such as {"plan": "pro"}. At most 10. A
@@ -1058,17 +1057,12 @@ type CodeEmail struct {
 	// project, it refuses them with field_not_accepted. Added in posthog-go
 	// 2.11.0.
 	Tags map[string]string
-	// Category is the key of one of the project's message categories, such
-	// as "newsletter". A marketing category skips recipients who opted out of
-	// it or of all marketing email, fills {{ unsubscribe_url }} with the
-	// recipient's preferences link, and adds List-Unsubscribe headers. A
-	// marketing email can't have Cc or Bcc. PostHog refuses a send with the
-	// error code "category_not_found" when the project has no category with
-	// this key, and "marketing_copies_unsupported" when a marketing email has
-	// Cc or Bcc. It refuses a marketing email with Attachments with
-	// "workflow_can_wait", and a marketing email from a project without a
-	// verified sending domain, which would go out from the PostHog test
-	// sender, with "sandbox_fields_unsupported".
+	// Category is refused: code-sent emails are transactional only, so Send
+	// returns an EmailError with the code "invalid_form" and the field
+	// "Category" before any other check or request, and sends no email. Send
+	// marketing email through a PostHog workflow.
+	//
+	// Deprecated: Leave Category empty.
 	Category string
 	// DistinctID is the recipient's distinct ID in your product. The email's
 	// events go to this person. Without it, they go to a person whose distinct
@@ -1083,7 +1077,7 @@ type CodeEmail struct {
 }
 ```
 
-CodeEmail sends content your code rendered, named by a key. PostHog sends the subject and bodies as is and never stores them; it keeps attachments, as Attachments says. To send a React email, render it to HTML in your app and pass the HTML. PostHog refuses a send whose TemplateKey names a template in a marketing category with the error code "marketing\_template".
+CodeEmail sends content your code rendered, named by a key. PostHog sends the subject and bodies as is and never stores them; it keeps attachments, as Attachments says. To send a React email, render it to HTML in your app and pass the HTML.
 
 ### `Email`
 
@@ -1145,7 +1139,7 @@ type EmailError struct {
 
 EmailError reports that PostHog did not queue the email or return its status, or that the client could not tell whether it did. Every error that Emails returns is an \*EmailError; read it with errors.As.
 
-Branch on Code, PostHog's stable error code such as "recipient\_suppressed" or "category\_not\_found", or an SDK code such as "network\_error" or "missing\_app\_host". Name is its coarse category. The error never holds the secret key or the request body.
+Branch on Code, PostHog's stable error code such as "recipient\_suppressed", or an SDK code such as "network\_error" or "missing\_app\_host". Name is its coarse category. The error never holds the secret key or the request body.
 
 #### `EmailError.Error`
 
@@ -1223,10 +1217,9 @@ type EmailStatus struct {
 	CreatedAt time.Time
 	// StatusAt is when the email reached its current status.
 	StatusAt time.Time
-	// Reason says why a failed email was not sent, such as "provider_error",
-	// "recipient_suppressed" or "recipient_opted_out", or gives the bounce
-	// type of a bounced email: "hard", "soft" or "unknown". It is empty
-	// otherwise.
+	// Reason says why a failed email was not sent, such as "provider_error" or
+	// "recipient_suppressed", or gives the bounce type of a bounced email:
+	// "hard", "soft" or "unknown". It is empty otherwise.
 	Reason string
 }
 ```
@@ -1334,7 +1327,7 @@ type Emails interface {
 }
 ```
 
-Emails sends transactional email, such as a password reset or a receipt, and marketing email in one of the project's message categories, to one recipient per call, and reads the status of an email it sent. CodeEmail.Category needs the first release whose CHANGELOG.md lists it, and CodeEmail.Headers and CodeEmail.Tags need 2.11.0 and are not on v1; every other field works on every v2 release. On v1, Emails needs 1.40.0 or later, CodeEmail.Sensitive and CodeEmail.Tracking need 1.43.0, and CodeEmail.Cc, CodeEmail.Bcc and CodeEmail.Attachments need 1.44.0. Every v1 release and v2 releases before 2.1.1 call /api/projects/@current/messaging/, which is going away; update to 2.1.1 or later. From 2.1.1, a self-hosted PostHog older than 2026-11-18 answers with a 404.
+Emails sends transactional email, such as a password reset or a receipt, to one recipient per call, and reads the status of an email it sent. CodeEmail.Headers and CodeEmail.Tags need 2.11.0 and are not on v1, and CodeEmail.Category was added in 2.9.0, sent by releases before the one whose CHANGELOG.md deprecates it, and refused by that release and later ones; every other field works on every v2 release. On v1, Emails needs 1.40.0 or later, CodeEmail.Sensitive and CodeEmail.Tracking need 1.43.0, and CodeEmail.Cc, CodeEmail.Bcc and CodeEmail.Attachments need 1.44.0. Every v1 release and v2 releases before 2.1.1 call /api/projects/@current/messaging/, which is going away; update to 2.1.1 or later. From 2.1.1, a self-hosted PostHog older than 2026-11-18 answers with a 404.
 
 It needs Config.SecretKey, a project secret API key (phs\_...) with the transactional\_email:write scope, the "Send transactional email" preset in your project settings. A key with only transactional\_email:read can read statuses but not send. Keys made with hog\_flow:write still work. Requests go to Config.AppHost, or to the PostHog Cloud app host of Config.Endpoint.
 
