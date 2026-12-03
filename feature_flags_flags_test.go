@@ -81,7 +81,6 @@ func TestFlags(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		test := test // Capture loop variable for Go 1.21 compatibility
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if serveCaptureOK(w, r) {
 				return
