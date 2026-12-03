@@ -3446,7 +3446,7 @@ func canonicalJSONValue(value interface{}) (string, bool) {
 	case nil:
 		return "null", true
 	case string:
-		encoded, err := json.MarshalNoEscape(typed)
+		encoded, err := json.Marshal(typed)
 		return string(encoded), err == nil
 	case bool:
 		return strconv.FormatBool(typed), true
@@ -3503,7 +3503,7 @@ func canonicalJSONValue(value interface{}) (string, bool) {
 
 		values := make([]string, 0, len(keys))
 		for _, key := range keys {
-			encodedKey, _ := json.MarshalNoEscape(key)
+			encodedKey, _ := json.Marshal(key)
 			encodedValue, ok := canonicalJSONValue(typed[key])
 			if !ok {
 				return "", false

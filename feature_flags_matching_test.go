@@ -3,7 +3,9 @@ package posthog
 import (
 	"errors"
 	"math"
+	"runtime"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -273,6 +275,48 @@ func TestMatchPropertyExactUsesBackendJSONRepresentation(t *testing.T) {
 			require.True(t, matched)
 		})
 	}
+}
+
+// go-json's MarshalNoEscape let the GC see stale stack pointers here, crashing
+// with "found bad pointer in Go heap" only under concurrent GC.
+func TestMatchPropertyExactNestedValuesConcurrentlyWithGC(t *testing.T) {
+	stop := make(chan struct{})
+	gcDone := make(chan struct{})
+	go func() {
+		defer close(gcDone)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				runtime.GC()
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-gcDone
+	}()
+
+	var wg sync.WaitGroup
+	for worker := 0; worker < 64; worker++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 1000; i++ {
+				tier := "<plan>-" + strconv.Itoa(worker*1000+i)
+				matched, err := matchProperty(
+					FlagProperty{Key: "k", Value: []interface{}{map[string]interface{}{"tier": tier}}, Operator: "exact"},
+					NewProperties().Set("k", map[string]interface{}{"tier": tier}),
+				)
+				if err != nil || !matched {
+					t.Errorf("worker %d iteration %d: matched=%v err=%v", worker, i, matched, err)
+					return
+				}
+			}
+		}(worker)
+	}
+	wg.Wait()
 }
 
 func TestMatchPropertyExactFallsBackForAmbiguousFilterNumbers(t *testing.T) {
