@@ -110,3 +110,66 @@ func TestSlogCaptureHandler_WithAttrsDoNotLeakBetweenLoggers(t *testing.T) {
 	require.NotContains(t, baseProperties, "service")
 	require.NotContains(t, baseProperties, "request")
 }
+
+func TestSlogCaptureHandler_CallSiteErrorWinsOverWithAttrs(t *testing.T) {
+	client := &fakeEnqueueClient{}
+	logger := newWithAttrsTestLogger(client,
+		WithDistinctIDFn(func(context.Context, slog.Record) string { return "user" }),
+	)
+
+	logger.With("error", errors.New("outer")).Error("retry failed", "error", errors.New("call-site"))
+
+	exception := capturedException(t, client, 0)
+	require.Equal(t, "call-site", exception.ExceptionList[0].Value)
+}
+
+func TestSlogCaptureHandler_LatestWithAttrsWin(t *testing.T) {
+	client := &fakeEnqueueClient{}
+	logger := newWithAttrsTestLogger(client,
+		WithDistinctIDFn(func(context.Context, slog.Record) string { return "user" }),
+		WithPropertiesFn(SlogAttrsAsProperties),
+	)
+
+	logger.
+		With("error", errors.New("first"), "stage", "first").
+		With("error", errors.New("second"), "stage", "second").
+		Error("retry failed")
+
+	exception := capturedException(t, client, 0)
+	require.Equal(t, "second", exception.ExceptionList[0].Value)
+	require.Equal(t, "second", exception.Properties["stage"])
+}
+
+func TestSlogCaptureHandler_CallSitePropertiesWinOverWithAttrs(t *testing.T) {
+	client := &fakeEnqueueClient{}
+	logger := newWithAttrsTestLogger(client,
+		WithDistinctIDFn(func(context.Context, slog.Record) string { return "user" }),
+		WithPropertiesFn(SlogAttrsAsProperties),
+	)
+
+	logger.
+		With("stage", "with", "service", "payments").
+		WithGroup("request").
+		With("id", "with", "method", "POST").
+		Error("payment failed", "stage", "call-site", slog.Group("request", "id", "call-site"))
+
+	exception := capturedException(t, client, 0)
+	require.Equal(t, "call-site", exception.Properties["stage"])
+	require.Equal(t, "payments", exception.Properties["service"])
+	require.Equal(t, Properties{"id": "call-site", "method": "POST"}, exception.Properties["request"])
+}
+
+func TestSlogCaptureHandler_LoggedMapIsNotChanged(t *testing.T) {
+	client := &fakeEnqueueClient{}
+	logger := newWithAttrsTestLogger(client,
+		WithDistinctIDFn(func(context.Context, slog.Record) string { return "user" }),
+		WithPropertiesFn(SlogAttrsAsProperties),
+	)
+	meta := Properties{"a": 1}
+
+	logger.Error("boom", "meta", meta, slog.Group("meta", "b", 2))
+	logger.With("meta", meta).WithGroup("meta").Error("boom", "c", 3)
+
+	require.Equal(t, Properties{"a": 1}, meta)
+	require.Equal(t, Properties{"a": 1, "b": int64(2)}, capturedException(t, client, 0).Properties["meta"])
+}
