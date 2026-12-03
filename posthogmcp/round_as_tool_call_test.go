@@ -79,7 +79,7 @@ func TestCaptureToolCallGivenARound(t *testing.T) {
 				assert.Equal(t, true, call.Properties["$mcp_is_error"])
 				assert.Equal(t, "input_required", call.Properties["$mcp_error_type"])
 				assert.NotContains(t, call.Properties, "$mcp_response")
-				for _, private := range []string{"opaque-state", "ada"} {
+				for _, private := range []string{"opaque-state", "example.com"} {
 					assert.NotContains(t, serialized(t, posthog.Capture{Properties: call.Properties}), private)
 				}
 			}

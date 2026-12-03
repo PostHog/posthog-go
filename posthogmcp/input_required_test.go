@@ -218,7 +218,7 @@ func TestCaptureInputRequiredRedactsRequests(t *testing.T) {
 		},
 		{
 			name:    "a private key in the message",
-			request: elicitation(map[string]any{"message": "use -----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA1234\n-----END RSA PRIVATE KEY----- now"}),
+			request: elicitation(map[string]any{"message": "use " + fakePrivateKey("RSA ") + " now"}),
 			want:    elicitation(map[string]any{"message": "use [redacted] now"}),
 		},
 		{
