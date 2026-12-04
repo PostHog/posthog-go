@@ -263,6 +263,9 @@ func TestMatchPropertyExactUsesBackendJSONRepresentation(t *testing.T) {
 		{name: "fixed small decimal", filter: "0.00001", actual: 1e-5},
 		{name: "fixed decimal", filter: "0.000099", actual: 9.9e-5},
 		{name: "nested values", filter: `[{"a":1},1e-7]`, actual: []interface{}{map[string]interface{}{"a": 1}, 1e-7}},
+		{name: "unescaped HTML characters", filter: `{"<k>":"<b>&"}`, actual: map[string]interface{}{"<k>": "<b>&"}},
+		{name: "unescaped line separators", filter: "[\"\u2028\u2029\"]", actual: []interface{}{"\u2028\u2029"}},
+		{name: "escaped control characters", filter: `["\b\f\n\r\t\u001f\"\\/"]`, actual: []interface{}{"\b\f\n\r\t\x1f\"\\/"}},
 	}
 
 	for _, test := range tests {
@@ -278,7 +281,8 @@ func TestMatchPropertyExactUsesBackendJSONRepresentation(t *testing.T) {
 }
 
 // go-json's MarshalNoEscape let the GC see stale stack pointers here, crashing
-// with "found bad pointer in Go heap" only under concurrent GC.
+// with "found bad pointer in Go heap" only under concurrent GC. It reliably
+// catches a regression only under -race (or GOGC=1).
 func TestMatchPropertyExactNestedValuesConcurrentlyWithGC(t *testing.T) {
 	stop := make(chan struct{})
 	gcDone := make(chan struct{})
