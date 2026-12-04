@@ -1342,3 +1342,15 @@ func TestCaptureToolCallRejectsAnUnknownSessionSource(t *testing.T) {
 	err := New(&fakeEnqueueClient{}).CaptureToolCall(context.Background(), ToolCall{ToolName: "query", SessionID: "s1", SessionSource: "mcp"})
 	require.EqualError(t, err, "posthogmcp: invalid SessionSource")
 }
+
+func TestCaptureToolCallErrorPlaceholderKeepsSnakeCaseToolName(t *testing.T) {
+	client := &fakeEnqueueClient{}
+	call := ToolCall{ToolName: "Get_Organization_Memberships", Error: errors.New("boom")}
+	require.NoError(t, New(client, WithCaptureErrorMessages(false)).CaptureToolCall(context.Background(), call))
+	require.Len(t, client.messages, 2)
+
+	assert.Equal(t, "Tool Get_Organization_Memberships returned an error",
+		requireCapture(t, client.messages[0]).Properties[propertyErrorMessage])
+	assert.Equal(t, "Tool Get_Organization_Memberships returned an error",
+		requireException(t, client.messages[1]).ExceptionList[0].Value)
+}
