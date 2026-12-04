@@ -47,10 +47,11 @@ func TestCaptureToolCallGivenARound(t *testing.T) {
 	require.NoError(t, err)
 
 	for name, response := range map[string]any{
-		"a decoded result":        round,
-		"a typed result type":     map[string]any{"resultType": resultType("input_required")},
-		"raw JSON":                json.RawMessage(encoded),
-		"raw JSON over the limit": json.RawMessage(oversized),
+		"a decoded result":              round,
+		"a typed result type":           map[string]any{"resultType": resultType("input_required")},
+		"raw JSON":                      json.RawMessage(encoded),
+		"raw JSON over the limit":       json.RawMessage(oversized),
+		"raw JSON with an escaped type": json.RawMessage(`{"resultType":"input_\u0072equired","inputRequests":{"confirm":{"method":"sampling/createMessage"}},"requestState":"opaque-state"}`),
 		"a struct": struct {
 			ResultType string `json:"resultType"`
 		}{"input_required"},
