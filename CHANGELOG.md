@@ -1,5 +1,11 @@
 ## Unreleased
 
+## 2.13.1
+
+### Patch Changes
+
+- 59c97cf: `GetRemoteConfigPayload` keeps the flag key within one URL path segment. It percent-encodes the key, so a key with `/`, `?`, `#` or `%` no longer changes the request path or query, and it returns an error without sending a request for a key that is empty, `.` or `..`.
+
 ## 2.13.0
 
 ### Minor Changes
