@@ -119,17 +119,22 @@ type Emails interface {
 	// is too large, which splitting doesn't help. The client checks only the
 	// recipient count, not the size. After a lost answer, recipients stay
 	// "unconfirmed" even when PostHog refuses the retry, since the lost
-	// attempt may have queued them. A 409 other than "batch_unavailable"
-	// leaves them "unconfirmed" too. An "unconfirmed" email's Error says
-	// PostHog didn't confirm it, with PostHog's detail in Why, and to send it
-	// again with the same IdempotencyKey. The error code "batch_unavailable"
+	// attempt may have queued them, and keep that lost answer as their
+	// Error's code. A 409 other than "batch_unavailable" leaves them
+	// "unconfirmed" too. An "unconfirmed" email's Error says PostHog didn't
+	// confirm it and to send it again with the same IdempotencyKey; it leaves
+	// out PostHog's own words, which can say the email wasn't sent. A
+	// recipient whose key an earlier request used for another email fails
+	// with "idempotency_key_reused", even after a lost answer, and a message
+	// ID on it names that earlier email. The error code "batch_unavailable"
 	// (409) means the project can't send batches yet. "not_found" means
 	// PostHog found no template with the TemplateID, or batch sends aren't
-	// available for the project: check TemplateID, and if it's right, send
-	// each email the batch didn't queue with Send and its recipient's
-	// IdempotencyKey, within 24 hours of the first request that used the
-	// key, so it goes out once. A result is nil only when the client sent
-	// nothing, such as for an argument it refuses before any request.
+	// available for the project: check TemplateID. For either, send each
+	// recipient on its own with Send, with the same template, To, DistinctID
+	// and IdempotencyKey, and its TemplateData merged over the batch's at the
+	// top level, within 24 hours of the first request that used the key, so
+	// it goes out once. A result is nil only when the client sent nothing,
+	// such as for an argument it refuses before any request.
 	Batch(ctx context.Context, batch EmailBatch) (*SendBatchResult, error)
 }
 
