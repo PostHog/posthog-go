@@ -75,7 +75,7 @@ tableOfContents:
 
 ## Getting started
 
-The Go SDK runs on your server and requires Go 1.21 or later.
+The Go SDK runs on your server and requires Go 1.24 or later.
 
 Create one client with the project token and host from your [project settings](https://app.posthog.com/project/settings). Call `Enqueue` with a `Capture` to send your first event.
 
@@ -1840,7 +1840,7 @@ const (
 ```
 
 ```go
-const Version = "2.12.1"
+const Version = "2.13.0"
 ```
 
 Version of the client.

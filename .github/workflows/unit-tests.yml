@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         # Test the minimum supported Go version from go.mod and the latest stable Go 1 release.
-        go-version: ['1.21', '1.x']
+        go-version: ['1.24', '1.x']
     steps:
       - name: Check out source code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -155,7 +155,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.21'
+          go-version: '1.24'
 
       - name: Check public API snapshot
         run: make api-diff
@@ -167,7 +167,7 @@ jobs:
       fail-fast: false
       matrix:
         # Test the minimum supported Go version from go.mod and the latest stable Go 1 release.
-        go-version: ['1.21', '1.x']
+        go-version: ['1.24', '1.x']
     steps:
       - name: Check out source code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -181,7 +181,7 @@ jobs:
         run: go test -count=1 -timeout=5m ./...
 
       - name: Test debug-image discovery
-        if: matrix.go-version == '1.21'
+        if: matrix.go-version == '1.24'
         env:
           BUILD_ID_SEED: ${{ github.sha }}-${{ github.job }}-${{ matrix.go-version }}
         run: |
@@ -197,7 +197,7 @@ jobs:
       fail-fast: false
       matrix:
         # Test the minimum supported Go version from go.mod and the latest stable Go 1 release.
-        go-version: ['1.21', '1.x']
+        go-version: ['1.24', '1.x']
     steps:
       - name: Check out source code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -211,7 +211,7 @@ jobs:
         run: go test -race -count=1 -timeout=5m ./...
 
       - name: Race-test debug-image discovery
-        if: matrix.go-version == '1.21'
+        if: matrix.go-version == '1.24'
         env:
           BUILD_ID_SEED: ${{ github.sha }}-${{ github.job }}-${{ matrix.go-version }}
         run: |
@@ -227,7 +227,7 @@ jobs:
       fail-fast: false
       matrix:
         # Test the minimum supported Go version from go.mod and the latest stable Go 1 release.
-        go-version: ['1.21', '1.x']
+        go-version: ['1.24', '1.x']
     steps:
       - name: Check out source code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

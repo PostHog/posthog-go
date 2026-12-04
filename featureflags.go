@@ -3441,13 +3441,50 @@ func isDirectCanonicalValue(value interface{}) bool {
 	}
 }
 
+// serdeJSONString quotes s with serde_json's escaping, which leaves HTML characters,
+// U+2028 and U+2029 unescaped. Invalid UTF-8 becomes U+FFFD, as it does when the
+// property is sent to PostHog.
+func serdeJSONString(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '"':
+			b.WriteString(`\"`)
+		case '\\':
+			b.WriteString(`\\`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\f':
+			b.WriteString(`\f`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if r < 0x20 {
+				const hex = "0123456789abcdef"
+				b.WriteString(`\u00`)
+				b.WriteByte(hex[r>>4])
+				b.WriteByte(hex[r&0xf])
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
 func canonicalJSONValue(value interface{}) (string, bool) {
 	switch typed := value.(type) {
 	case nil:
 		return "null", true
 	case string:
-		encoded, err := json.MarshalNoEscape(typed)
-		return string(encoded), err == nil
+		return serdeJSONString(typed), true
 	case bool:
 		return strconv.FormatBool(typed), true
 	case int:
@@ -3503,12 +3540,12 @@ func canonicalJSONValue(value interface{}) (string, bool) {
 
 		values := make([]string, 0, len(keys))
 		for _, key := range keys {
-			encodedKey, _ := json.MarshalNoEscape(key)
+			encodedKey := serdeJSONString(key)
 			encodedValue, ok := canonicalJSONValue(typed[key])
 			if !ok {
 				return "", false
 			}
-			values = append(values, string(encodedKey)+":"+encodedValue)
+			values = append(values, encodedKey+":"+encodedValue)
 		}
 		return "{" + strings.Join(values, ",") + "}", true
 	default:

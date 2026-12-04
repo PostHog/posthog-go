@@ -1222,7 +1222,6 @@ func TestCaptureFlagCalled_DedupesAcrossSameGroupContext(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			fs := newFlagsServer(t, "test-flags-v4.json")
@@ -1543,7 +1542,6 @@ func TestEvaluateFlags_EachInconclusiveCauseReportsItsReason(t *testing.T) {
 		{"missing person property and static cohort", checkout(planIsPro, staticCohort), nil, UnresolvedFlagReasonUnsupportedDefinition},
 	}
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			client, _, _ := newUnresolvedFlagsClient(t, localDefinitions(tt.definition), remoteNoFlags)
@@ -1569,7 +1567,6 @@ func TestEvaluateFlags_DependencyReasons(t *testing.T) {
 		{"dependency has no loaded definition", localDefinitions(betaUIDependsOnCheckout), UnresolvedFlagReasonUnsupportedDefinition},
 	}
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			client, _, _ := newUnresolvedFlagsClient(t, tt.definitions, remoteNoFlags)
@@ -1611,7 +1608,6 @@ func TestEvaluateFlags_GroupFlagWithoutGroupKey(t *testing.T) {
 		{"no remote fallback", companyCheckoutDefinitions(false), nil, false, remoteCheckoutEnabled, false, "", 0},
 	}
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			client, capture, remoteCalls := newUnresolvedFlagsClient(t, tt.definitions, tt.remote)
@@ -1637,7 +1633,6 @@ func TestLegacyGettersGroupFlagWithoutGroupKey(t *testing.T) {
 	t.Parallel()
 	payload := FeatureFlagPayload{Key: "checkout", DistinctId: "user-123"}
 	for _, localOnly := range []bool{true, false} {
-		localOnly := localOnly
 		t.Run("local only "+strconv.FormatBool(localOnly), func(t *testing.T) {
 			t.Parallel()
 			client, capture, remoteCalls := newUnresolvedFlagsClient(t, companyCheckoutDefinitions(false), remoteCheckoutEnabled)
@@ -1691,7 +1686,6 @@ func TestEvaluateFlags_DependencyThatNeedsServerForcesRemoteFallback(t *testing.
 		{"dependency resolves locally", propertyDependency, []string{"target"}, false, "a", "", 0},
 	}
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			client, _, remoteCalls := newUnresolvedFlagsClient(t, tt.definitions, remoteTargetA)
@@ -1744,7 +1738,6 @@ func TestEvaluateFlags_RemoteFallbackThatDoesNotResolveLeavesFlagUnresolved(t *t
 		{"remote returns no flags", remoteNoFlags, false},
 	}
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			client, capture, remoteCalls := newUnresolvedFlagsClient(t, localDefinitions(continuityCheckoutDefinition), tt.remote)
@@ -1896,7 +1889,6 @@ func TestGetFeatureFlagResult_InconclusiveLocalOnlyReturnsNoResult(t *testing.T)
 		{"experience continuity", `{"key": "checkout", "active": true, "ensure_experience_continuity": true, "filters": {"groups": [{"properties": [], "rollout_percentage": 100}]}}`, UnresolvedFlagReasonExperienceContinuity},
 	}
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			cli, capture, remoteCalls := newUnresolvedFlagsClient(t, localDefinitions(tt.definition), remoteNoFlags)

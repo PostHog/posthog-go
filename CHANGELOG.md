@@ -1,5 +1,25 @@
 ## Unreleased
 
+## 2.13.0
+
+### Minor Changes
+
+- 36af540: Raise the minimum supported Go version to 1.24 (`go 1.24` in `go.mod`). Go 1.24 is the first release with post-quantum TLS key exchange (`X25519MLKEM768`), which PostHog's servers accept. Apps get it by default when their own `go.mod` declares `go 1.24` or later, or sets `godebug tlsmlkem=1`. `go get` raises your module's `go` line to 1.24, which also changes Go's language and GODEBUG defaults for your app (for example per-iteration loop variables, `asynctimerchan`, and `tlsmlkem`).
+
+## 2.12.3
+
+### Patch Changes
+
+- ad3ab94: Fix a crash (`found bad pointer in Go heap` or a nil pointer panic) when local flag evaluation compares `exact` or `is_not` properties that hold lists or objects while other goroutines run. String encoding in that comparison no longer uses go-json's `MarshalNoEscape`.
+  
+  Local `exact` and `is_not` matching on lists and objects no longer escapes `<`, `>`, `&`, U+2028 or U+2029 inside strings, so it now matches the flags service.
+
+## 2.12.2
+
+### Patch Changes
+
+- 2b110fd: Minimal `$feature_flag_called` events keep the ingestion inputs `$ip`, `$raw_user_agent`, `$host`, `$timezone` and `$cookieless_extra` whenever the full event carries them. A flag read from an `EvaluateFlagsWithContext` snapshot with request context keeps the request's `$ip`, so with GeoIP enabled (`DisableGeoIP: posthog.Ptr(false)`) the flag call no longer gets the server's GeoIP location. `GetFeatureFlag`, `IsFeatureEnabled`, `GetFeatureFlagResult`, `GetFeatureFlagPayload` and `EvaluateFlags` don't read request context, so their minimal events carry `$ip` only when the app sets it, for example in `DefaultEventProperties`. A flag call in cookieless mode keeps the cookieless inputs the app attaches. `$current_url` and the other request properties are still stripped.
+
 ## 2.12.1
 
 ### Patch Changes

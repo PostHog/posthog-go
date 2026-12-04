@@ -164,7 +164,6 @@ func TestCaptureSendFeatureFlagsLocalEvaluation(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		tt := tt // Capture loop variable for Go 1.21 compatibility
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			server := newCaptureLocalEvalServer(t, tt.definitions, tt.decideResponse)

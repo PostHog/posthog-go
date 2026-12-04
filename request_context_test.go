@@ -798,7 +798,6 @@ func TestIdentifyStylePersonProfile(t *testing.T) {
 		}},
 	}
 	for _, event := range []string{"$identify", "$create_alias", "$merge_dangerously", "$groupidentify", "$set", "$set_once"} {
-		event := event
 		emitters = append(emitters, emitter{name: "Capture " + event, capture: true, build: func(distinctID string, o Options, p Properties) Message {
 			return Capture{DistinctId: distinctID, Event: event, Options: o, Properties: p}
 		}})
@@ -845,7 +844,6 @@ func TestIdentifyStylePersonProfile(t *testing.T) {
 				// Only Capture can generate a distinct ID.
 				continue
 			}
-			e, tt := e, tt
 			t.Run(e.name+"/"+tt.name, func(t *testing.T) {
 				t.Parallel()
 				body, server := mockServer()
@@ -991,7 +989,6 @@ func TestLayeredLegacyPersonProfileUnderAnOption(t *testing.T) {
 		{name: "other event hook that clears options sends the layered false", msg: Capture{DistinctId: "user-1", Event: "order completed"}, clearOptions: true, wantHookLegacy: false, want: false},
 	}
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			body, server := mockServer()

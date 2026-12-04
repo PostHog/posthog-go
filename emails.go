@@ -623,8 +623,8 @@ func (s *emailSender) Get(ctx context.Context, messageID string) (*EmailStatus, 
 
 // encodeEmailBody encodes a request body with the standard library, keeping
 // HTML as written. goccy/go-json's MarshalNoEscape hides its argument from
-// escape analysis, so a body built on the stack can move while it encodes;
-// the Go 1.21 race tests caught it reading such a body as garbage.
+// escape analysis, so a body built on the stack can move while it encodes
+// and be read as garbage ("found bad pointer in Go heap" on Go 1.21-1.26).
 func encodeEmailBody(body interface{}) ([]byte, error) {
 	var buf bytes.Buffer
 	encoder := json.NewEncoder(&buf)
