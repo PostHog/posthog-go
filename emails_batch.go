@@ -98,18 +98,15 @@ type BatchEmailResult struct {
 	To             string
 	IdempotencyKey string
 	Status         string
-	// MessageID is the email's message ID, when PostHog named it. For
-	// "idempotency_key_reused" it names the email of the earlier request
-	// that used the key, not this recipient's.
+	// MessageID is the email's message ID, when PostHog named it.
 	MessageID string
 	// Replayed is true when an earlier send with the same key had already
 	// queued the email, so no new email was sent.
 	Replayed bool
 	// Error says why the email is not "queued". For an "unconfirmed" email,
 	// its Code is "delivery_unavailable", "idempotency_key_in_flight" or
-	// "api_error", or, after a lost answer, the code of that lost answer,
-	// such as "network_error", whatever a retry answered. Its Fix says to
-	// send it again with the same key.
+	// "api_error", or PostHog's answer to a retry after a lost one, and its
+	// Fix says to send it again with the same key.
 	Error *EmailError
 }
 
@@ -208,11 +205,7 @@ type batchRun struct {
 	// lost is true once an attempt went out and PostHog may have queued the
 	// emails without saying so. Only an answer that queues an email settles
 	// it after that.
-	lost bool
-	// cause is the error of the attempt that may have queued the emails.
-	// Every recipient left unconfirmed keeps it, whatever a later attempt
-	// answers.
-	cause    *EmailError
+	lost     bool
 	results  []BatchEmailResult
 	warnings []EmailWarning
 }
@@ -287,38 +280,25 @@ func (r *batchRun) set(i int, status string, result BatchEmailResult) {
 }
 
 // failAll settles every recipient after the request failed as a whole. They
-// stay "unconfirmed" when an attempt that went out may have queued them.
-func (r *batchRun) failAll(err *EmailError) {
-	if !r.lost {
-		for i := range r.members {
-			r.set(i, "failed", BatchEmailResult{Error: err})
+// stay "unconfirmed" when an attempt that went out may have queued them;
+// answered is PostHog's last answer to an attempt, if any.
+func (r *batchRun) failAll(err, answered *EmailError) {
+	reason, status := err, "failed"
+	if r.lost {
+		status, reason = "unconfirmed", unconfirmedEmail("")
+		if answered != nil {
+			kept := *answered
+			kept.Fix = resendWithTheSameKey
+			kept.Message, kept.Why = unconfirmedAnswer(answered, true)
+			reason = &kept
 		}
-		return
-	}
-	unavailable := err.Code == "batch_unavailable" || batchNotFound(err)
-	callFix, eachFix := "Read each recipient's result, and send each unconfirmed email again with the same IdempotencyKey within 24 hours of the first request that used it, so it goes out once.", resendWithTheSameKey
-	if unavailable {
-		// Another batch would be refused too, so each email goes out on its
-		// own, as the batch would have sent it.
-		callFix = sendEachOnItsOwn(r.isTemplate, "each recipient", true)
-		eachFix = sendEachOnItsOwn(r.isTemplate, "it", true)
-		if batchNotFound(err) && r.isTemplate {
-			// The template may be gone since the first attempt.
-			callFix, eachFix = checkTemplateIDFirst+lowerFirst(callFix), checkTemplateIDFirst+lowerFirst(eachFix)
-		}
-	}
-	if err.StatusCode >= http.StatusMultipleChoices || err.transportFailed() {
-		why := ""
-		if err.transportFailed() {
-			why = err.Message
-		}
-		err.Message, err.Why, err.Fix = notConfirmedAll, why, callFix
-		if refusedAfterLost(err) {
-			err.Message = "PostHog refused a retry after an earlier attempt got no answer, so some emails may have gone out."
+		if err.StatusCode >= http.StatusMultipleChoices && !err.transportFailed() {
+			err.Message, err.Why = unconfirmedAnswer(err, false)
+			err.Fix = "Read each recipient's result, and send each unconfirmed email again with the same IdempotencyKey within 24 hours of the first request that used it, so it goes out once."
 		}
 	}
 	for i := range r.members {
-		r.set(i, "unconfirmed", BatchEmailResult{Error: unconfirmedBy(r.cause, "", eachFix)})
+		r.set(i, status, BatchEmailResult{Error: reason})
 	}
 }
 
@@ -346,47 +326,23 @@ func (r *batchRun) answer(reply emailReply) *EmailError {
 
 func (r *batchRun) settle(i int, slot emailReply) {
 	messageID := slot.text("message_id")
-	if strings.TrimSpace(messageID) == "" {
-		messageID = ""
-	}
 	if slot.fields["error"] == nil && slot.text("status") == "queued" && messageID != "" {
 		replayed, _ := slot.fields["replayed"].(bool)
 		r.set(i, "queued", BatchEmailResult{MessageID: messageID, Replayed: replayed})
 		return
 	}
 	answer := slotError(slot.fields["error"], messageID)
-	switch {
-	case answer.Code == "idempotency_key_reused":
-		// Sending it again with this key can't succeed, so it fails even
-		// after a lost answer.
-		r.set(i, "failed", BatchEmailResult{MessageID: messageID, Error: keyConflict(answer, messageID, r.lost)})
-	case r.lost:
-		r.set(i, "unconfirmed", BatchEmailResult{MessageID: messageID, Error: unconfirmedBy(r.cause, messageID, resendWithTheSameKey)})
-	case undecidedCode(answer.Code):
-		err := unconfirmedBy(answer, messageID, resendWithTheSameKey)
-		// slotError writes Why itself, never from PostHog's words.
-		err.Why = answer.Why
-		r.set(i, "unconfirmed", BatchEmailResult{MessageID: messageID, Error: err})
-	default:
+	undecided := undecidedCode(answer.Code)
+	if !r.lost && !undecided {
 		r.set(i, "failed", BatchEmailResult{MessageID: messageID, Error: answer})
+		return
 	}
-}
-
-// keyConflict is a recipient whose IdempotencyKey an earlier request used
-// for another email. A message ID names that request's email, not this one.
-func keyConflict(answer *EmailError, messageID string, lost bool) *EmailError {
-	err := *answer
-	err.MessageID = messageID
-	if messageID != "" {
-		err.Why = "The message ID " + messageID + " belongs to an earlier request that used this IdempotencyKey, not to this recipient's email. Emails.Get reads its status."
+	kept := *answer
+	kept.Fix = resendWithTheSameKey
+	if kept.Message != notConfirmed {
+		kept.Message, kept.Why = unconfirmedAnswer(answer, true)
 	}
-	if lost {
-		// PostHog's detail may advise a new key, but the attempt that got
-		// no answer may still have queued this email.
-		err.Message = "PostHog refused this recipient's IdempotencyKey because an earlier request used it for another email."
-		err.Fix = "Find which request used this IdempotencyKey, and whether it sent this recipient's email, before you send it again."
-	}
-	return &err
+	r.set(i, "unconfirmed", BatchEmailResult{MessageID: messageID, Error: &kept})
 }
 
 func (s *emailSender) Batch(ctx context.Context, batch EmailBatch) (*SendBatchResult, error) {
@@ -417,7 +373,7 @@ func (s *emailSender) Batch(ctx context.Context, batch EmailBatch) (*SendBatchRe
 	// client stops before sending it doesn't change what PostHog may have
 	// queued. answered is PostHog's last answer, which a later lost answer
 	// doesn't erase.
-	var sent *EmailError
+	var sent, answered *EmailError
 	err = s.retry(ctx, maxRetries, func(ctx context.Context) *EmailError {
 		if attempts++; attempts > 1 && s.isClosed() {
 			return newEmailError("client_closed", "The PostHog client is shut down, so it didn't retry the batch.", ErrClosed)
@@ -435,15 +391,17 @@ func (s *emailSender) Batch(ctx context.Context, batch EmailBatch) (*SendBatchRe
 			// broke off.
 			err = batchReplyError(emailReply{status: err.StatusCode, retryAfter: err.RetryAfter}, len(run.members), run.isTemplate, run.lost)
 		}
-		if err != nil && !run.lost && (mayHaveQueued(err) || openConflict(reply, err)) {
-			cause := *err
-			run.lost, run.cause = true, &cause
+		if err != nil && (mayHaveQueued(err) || openConflict(reply, err)) {
+			run.lost = true
+		}
+		if err != nil && err.StatusCode >= http.StatusMultipleChoices {
+			answered = err
 		}
 		sent = err
 		return err
 	})
 	if err != nil {
-		run.failAll(err)
+		run.failAll(err, answered)
 	}
 	s.logWarnings(run.warnings)
 	if err != nil {
@@ -478,57 +436,24 @@ func (s *emailSender) logWarnings(warnings []EmailWarning) {
 	}
 }
 
-// notConfirmed is the only message an unconfirmed recipient gets, and
-// notConfirmedAll the call's. PostHog's own words can say an email wasn't
-// sent, which holds only for the attempt they answered, so they are left out.
-const (
-	notConfirmed    = "PostHog didn't confirm this email, so it may still go out."
-	notConfirmedAll = "PostHog didn't confirm the emails, so they may still go out."
-)
-
-const checkTemplateIDFirst = "Check TemplateID first, since the template may be gone. If it's right, "
-
-// unconfirmedBy is the error of a recipient that cause left unconfirmed.
-func unconfirmedBy(cause *EmailError, messageID, fix string) *EmailError {
-	if cause == nil {
-		return unconfirmedEmail(messageID)
+// unconfirmedAnswer words PostHog's answer once an attempt may have queued
+// the emails. Its detail can say nothing was sent, which holds only for the
+// attempt it answered, so the detail moves to Why. one is a recipient's error,
+// not the call's.
+func unconfirmedAnswer(err *EmailError, one bool) (message, why string) {
+	why = "PostHog said: " + err.Message
+	if err.Why != "" {
+		why += " " + err.Why
 	}
-	return &EmailError{Name: cause.Name, Code: cause.Code, Message: notConfirmed, StatusCode: cause.StatusCode, Fix: fix, MessageID: messageID, cause: cause.cause}
-}
-
-// sendEachOnItsOwn says how to send what a batch would have sent with Send,
-// for when batch sends aren't available. again adds the 24 hours in which a
-// key keeps a second send from making a second email.
-func sendEachOnItsOwn(isTemplate bool, who string, again bool) string {
-	fix := "send " + who + " on its own with Emails.Send and a CodeEmail of the batch's content, with the same To, DistinctID and IdempotencyKey"
-	if isTemplate {
-		fix = "send " + who + " on its own with Emails.Send and a TemplateEmail, with the same TemplateID, To, DistinctID and IdempotencyKey, and the recipient's TemplateData merged over the batch's TemplateData at the top level"
+	if one {
+		return notConfirmed, why
 	}
-	fix += ", which is the email the batch would have sent"
-	if again {
-		fix += ", within 24 hours of the first request that used the key"
-	} else {
-		fix += ", until batch sends are available"
-	}
-	return strings.ToUpper(fix[:1]) + fix[1:] + "."
+	return "PostHog didn't confirm the emails, so they may still go out.", why
 }
 
-func lowerFirst(s string) string {
-	return strings.ToLower(s[:1]) + s[1:]
-}
-
-// batchNotFound is the 404 PostHog answers both for an unknown template and
-// for batch sends that are off, so it can't tell them apart.
-func batchNotFound(err *EmailError) bool {
-	return err.StatusCode == http.StatusNotFound && err.Code == "not_found" && err.Field == ""
-}
-
-// refusedAfterLost is a refusal that can't have queued an email itself, so
-// the attempt that got no answer is why some emails may have gone out.
-func refusedAfterLost(err *EmailError) bool {
-	return err.StatusCode >= http.StatusBadRequest && !err.transportFailed() && !mayHaveQueued(err) &&
-		(err.StatusCode != http.StatusConflict || err.Code == "batch_unavailable")
-}
+// notConfirmed is the only message an unconfirmed recipient gets. PostHog's
+// own words, which can say the email wasn't sent, go to Why.
+const notConfirmed = "PostHog didn't confirm this email, so it may still go out."
 
 // batchReplyError is a batch request that failed as a whole. lost says an
 // earlier attempt may have queued the emails.
@@ -547,30 +472,33 @@ func batchReplyError(reply emailReply, recipients int, isTemplate, lost bool) *E
 			err.Fix = "Split the recipients into smaller batches."
 		}
 	}
-	if code := strings.TrimSpace(reply.text("code")); reply.status == http.StatusNotFound && (code == "" || code == "not_found" || code == "api_error") && reply.text("attr") == "" {
+	if code := strings.TrimSpace(reply.text("code")); reply.status == http.StatusNotFound && (code == "" || code == "not_found") && reply.text("attr") == "" {
 		// PostHog answers an unknown template, batch sends being off and a
 		// server without the route with this same 404, so the error can't
 		// pick one. After launch a wrong template ID is the likely cause.
-		err.Code, err.Name, err.Field = "not_found", EmailErrorNotFound, ""
+		err.Code, err.Name = "not_found", EmailErrorNotFound
 		switch {
 		case lost:
-			// It answers only the retry; failAll words it as unconfirmed.
+			// It answers only the retry, so PostHog's detail stays for
+			// failAll to word as unconfirmed.
+			if reply.text("detail") == "" {
+				err.Message, err.Why = "PostHog found no batch send for the retry.", ""
+			}
 		case isTemplate:
 			err.Message, err.Why = "PostHog found no template with this TemplateID, or batch sends aren't available for this project, so it sent no email of this request.", ""
-			err.Fix = "Check TemplateID. If it's right, " + lowerFirst(sendEachOnItsOwn(true, "each recipient", false))
+			err.Fix = "Check TemplateID. If it's right, send each recipient on its own with Emails.Send and its IdempotencyKey until batch sends are available."
 		default:
 			err.Message, err.Why = "Batch sends from code aren't available for this project, so PostHog sent no email of this request.", ""
 			// PostHog answers this same 404 when email from code is off, and
 			// Send needs it too.
-			err.Fix = "If the project can send email from code, " + lowerFirst(sendEachOnItsOwn(false, "each recipient", false))
+			err.Fix = "If the project can send email from code, send each recipient on its own with Emails.Send and its IdempotencyKey until batch sends are available."
 		}
 	}
 	if err.Code == "not_found" && err.Fix == "" {
 		err.Fix = "Check TemplateID, or send each email the batch didn't queue with Emails.Send and its recipient's IdempotencyKey."
 	}
-	if err.Code == "batch_unavailable" && !lost {
-		err.Message, err.Why = "Batch sends aren't available for this project, so PostHog sent no email of this request.", ""
-		err.Fix = sendEachOnItsOwn(isTemplate, "each recipient", false)
+	if err.Code == "batch_unavailable" {
+		err.Fix = "Until batch sends are on for the project, send each email the batch didn't queue with Emails.Send and its recipient's IdempotencyKey."
 	}
 	return err
 }

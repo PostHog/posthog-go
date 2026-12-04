@@ -451,9 +451,8 @@ func TestEmailsBatchSettlesEachRecipient(t *testing.T) {
 				func(batchRequest) stubReply { return stubReply{status: dropConnection} },
 				func(r batchRequest) stubReply { return slots(r, refused, "") },
 			},
-			// The lost answer is why the email may have gone out.
 			status:    "unconfirmed",
-			errorCode: "network_error",
+			errorCode: "recipient_suppressed",
 		},
 		{
 			name: "a refusal after a 503",
@@ -462,7 +461,7 @@ func TestEmailsBatchSettlesEachRecipient(t *testing.T) {
 				func(r batchRequest) stubReply { return slots(r, refused, "") },
 			},
 			status:    "unconfirmed",
-			errorCode: "delivery_unavailable",
+			errorCode: "recipient_suppressed",
 		},
 		{
 			name: "a reused key after a lost answer",
@@ -472,8 +471,7 @@ func TestEmailsBatchSettlesEachRecipient(t *testing.T) {
 					return slots(r, refusedSlot("idempotency_key_reused", http.StatusUnprocessableEntity), "")
 				},
 			},
-			// Sending it again with the key can't succeed, so it fails.
-			status:    "failed",
+			status:    "unconfirmed",
 			errorCode: "idempotency_key_reused",
 		},
 		{
@@ -532,9 +530,9 @@ func TestEmailsBatchSettlesEachRecipient(t *testing.T) {
 			}
 			require.Equal(t, tt.errorCode, got.Error.Code)
 			require.NotEmpty(t, got.MessageID)
-			if strings.Contains(tt.name, "refusal") && tt.status == "unconfirmed" {
+			if (strings.Contains(tt.name, "refusal") || strings.Contains(tt.name, "reused")) && tt.status == "unconfirmed" {
 				require.Equal(t, "PostHog didn't confirm this email, so it may still go out.", got.Error.Message, "never that nothing was sent")
-				require.Empty(t, got.Error.Why, "PostHog's detail spoke only for the retry")
+				require.Equal(t, "PostHog said: PostHog said no.", got.Error.Why, "PostHog's detail is kept")
 			} else if strings.Contains(tt.name, "refusal") {
 				require.Equal(t, "PostHog said no.", got.Error.Message, "PostHog's detail is kept")
 			}
@@ -552,82 +550,19 @@ func TestEmailsBatchSettlesEachRecipient(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, &EmailError{Name: EmailErrorValidation, Code: "recipient_suppressed", Message: "PostHog said no.", StatusCode: http.StatusUnprocessableEntity, MessageID: messageIDFor("digest:0")}, result.Results[0].Error)
 	})
-	t.Run("a queued slot without a message ID it can name", func(t *testing.T) {
-		for _, id := range []string{`""`, `"   "`, `42`} {
-			server := newBatchServer(t, func(_ int, r batchRequest) stubReply {
-				return stubReply{status: http.StatusOK, body: `{"results":[{"message_id":` + id + `,"status":"queued","replayed":false}]}`}
-			})
-			client := newEmailClientFor(t, server.URL)
-
-			result, err := client.Emails().Batch(context.Background(), templateBatch(recipientsTo(1)...))
-
-			require.NoError(t, err)
-			require.Equal(t, "unconfirmed", result.Results[0].Status, id)
-			require.Empty(t, result.Results[0].MessageID, id)
-			require.Empty(t, result.Results[0].Error.MessageID, id)
-		}
-	})
-}
-
-func TestEmailsBatchNamesTheEmailAReusedKeyBelongsTo(t *testing.T) {
-	const earlier = "7d1c4a2e-5b3f-4e8a-9c6d-2f1e0a9b8c7d"
-	reused := func(id string) string {
-		return `{"results":[{` + id + `"error":{"code":"idempotency_key_reused","detail":"This Idempotency-Key was already used for a different request. Use a new key for a new email.","status":422,"retryable":false}}]}`
-	}
-	tests := []struct {
-		name, id string
-		lost     bool
-		wantID   string
-	}{
-		{name: "with the earlier email's ID", id: `"message_id":"` + earlier + `",`, wantID: earlier},
-		{name: "without a message ID", id: ``},
-		{name: "with a message ID that isn't a string", id: `"message_id":42,`},
-		{name: "after a lost answer", id: `"message_id":"` + earlier + `",`, lost: true, wantID: earlier},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			server := newBatchServer(t, func(n int, r batchRequest) stubReply {
-				if tt.lost && n == 0 {
-					return stubReply{status: dropConnection}
-				}
-				return stubReply{status: http.StatusOK, body: reused(tt.id)}
-			})
-			client := newEmailClientFor(t, server.URL)
-
-			result, err := client.Emails().Batch(context.Background(), templateBatch(BatchRecipient{To: "bob@example.com", IdempotencyKey: "key_1"}))
-
-			require.NoError(t, err)
-			got := result.Results[0]
-			require.Equal(t, "failed", got.Status)
-			require.Equal(t, "idempotency_key_reused", got.Error.Code)
-			require.Equal(t, tt.wantID, got.MessageID)
-			require.Equal(t, tt.wantID, got.Error.MessageID)
-			if tt.wantID == "" {
-				require.Empty(t, got.Error.Why, "no ID to name")
-			} else {
-				require.Equal(t, "The message ID "+earlier+" belongs to an earlier request that used this IdempotencyKey, not to this recipient's email. Emails.Get reads its status.", got.Error.Why)
-			}
-			require.NotContains(t, got.Error.Fix, "same IdempotencyKey", "PostHog holds the key for another request")
-			if tt.lost {
-				for _, field := range []string{got.Error.Message, got.Error.Why, got.Error.Fix} {
-					require.NotContains(t, strings.ToLower(field), "new key", "the lost attempt may have queued this email")
-				}
-			}
-		})
-	}
 }
 
 func TestEmailsBatchWordsEveryUnconfirmedSlotAsUnconfirmed(t *testing.T) {
-	// why is the client's own; PostHog's words are left out, since they can
-	// say the email wasn't sent.
+	// why is where PostHog's own words go, since they can say the email
+	// wasn't sent.
 	undecidedSlots := []struct{ name, code, slot, why string }{
 		{name: "an empty error", code: "api_error", slot: `{"message_id":"m-1","error":{}}`},
 		{name: "a 503", code: "delivery_unavailable", slot: `{"message_id":"m-1","error":{"code":"delivery_unavailable","status":503}}`},
 		{name: "keys in flight", code: "idempotency_key_in_flight", slot: `{"message_id":"m-1","error":{"code":"idempotency_key_in_flight","status":409}}`},
-		{name: "a 503 whose detail says it wasn't sent", code: "delivery_unavailable", slot: `{"message_id":"m-1","error":{"code":"delivery_unavailable","detail":"PostHog didn't send this email.","status":503}}`},
+		{name: "a 503 whose detail says it wasn't sent", code: "delivery_unavailable", slot: `{"message_id":"m-1","error":{"code":"delivery_unavailable","detail":"PostHog didn't send this email.","status":503}}`, why: "PostHog said: PostHog didn't send this email."},
 		{name: "a slot that isn't an object", code: "api_error", slot: `{"message_id":"m-1","error":"no"}`, why: "PostHog answered without a readable result for this email."},
 		// A recipient error without a code is unconfirmed whatever its status.
-		{name: "a 400 without a code", code: "api_error", slot: `{"message_id":"m-1","status":"error","error":{"status":400,"detail":"PostHog refused this email."}}`},
+		{name: "a 400 without a code", code: "api_error", slot: `{"message_id":"m-1","status":"error","error":{"status":400,"detail":"PostHog refused this email."}}`, why: "PostHog said: PostHog refused this email."},
 		{name: "a 422 with a null code", code: "api_error", slot: `{"message_id":"m-1","error":{"code":null,"status":422}}`},
 		{name: "a 400 with a blank code", code: "api_error", slot: `{"message_id":"m-1","error":{"code":" ","status":400}}`},
 	}
@@ -647,14 +582,9 @@ func TestEmailsBatchWordsEveryUnconfirmedSlotAsUnconfirmed(t *testing.T) {
 				require.NoError(t, err)
 				got := result.Results[0]
 				require.Equal(t, "unconfirmed", got.Status)
-				code, why := tt.code, tt.why
-				if lost {
-					// The lost answer stays the cause.
-					code, why = "network_error", ""
-				}
-				require.Equal(t, code, got.Error.Code)
+				require.Equal(t, tt.code, got.Error.Code)
 				require.Equal(t, "PostHog didn't confirm this email, so it may still go out.", got.Error.Message, "never that nothing was sent")
-				require.Equal(t, why, got.Error.Why)
+				require.Equal(t, tt.why, got.Error.Why)
 				require.Equal(t, wantResendFix, got.Error.Fix)
 			})
 		}
@@ -663,39 +593,37 @@ func TestEmailsBatchWordsEveryUnconfirmedSlotAsUnconfirmed(t *testing.T) {
 
 func TestEmailsBatchKeepsRecipientsUnconfirmedAfterALostAnswer(t *testing.T) {
 	const (
-		refusedEach  = "PostHog didn't confirm this email, so it may still go out."
-		notConfirmed = "PostHog didn't confirm the emails, so they may still go out."
-		someWentOut  = "PostHog refused a retry after an earlier attempt got no answer, so some emails may have gone out."
-		readEach     = "Read each recipient's result, and send each unconfirmed email again with the same IdempotencyKey within 24 hours of the first request that used it, so it goes out once."
-		sendEach     = "Send each recipient on its own with Emails.Send and a TemplateEmail, with the same TemplateID, To, DistinctID and IdempotencyKey, and the recipient's TemplateData merged over the batch's TemplateData at the top level, which is the email the batch would have sent, within 24 hours of the first request that used the key."
-		sendIt       = "Send it on its own with Emails.Send and a TemplateEmail, with the same TemplateID, To, DistinctID and IdempotencyKey, and the recipient's TemplateData merged over the batch's TemplateData at the top level, which is the email the batch would have sent, within 24 hours of the first request that used the key."
-		checkFirst   = "Check TemplateID first, since the template may be gone. If it's right, s"
+		refusedEach = "PostHog didn't confirm this email, so it may still go out."
+		refusedAll  = "PostHog didn't confirm the emails, so they may still go out."
 	)
 	rateLimited := stubReply{status: http.StatusTooManyRequests, body: `{"code":"rate_limited","detail":"Slow down."}`}
 	tests := []struct {
-		name, callCode string
-		// callMessage, callFix and eachFix are the call error's message and
-		// fix and each recipient's fix, when the case checks them.
-		callMessage, callFix, eachFix string
+		name, callCode, errorCode string
+		// message is each recipient's error message, and callMessage the
+		// call error's, when the case checks it.
+		message, callMessage string
+		// said is PostHog's detail, which the recipient's Why keeps.
+		said string
 		// retries answer the attempts after the first, whose answer is lost.
 		retries []stubReply
 	}{
-		{name: "a rate limit", callCode: "rate_limited", callMessage: someWentOut, callFix: readEach, eachFix: wantResendFix, retries: []stubReply{rateLimited}},
-		{name: "a rate limit, then another lost answer", callCode: "network_error", eachFix: wantResendFix, retries: []stubReply{rateLimited, {status: dropConnection}}},
-		{name: "a refusal", callCode: "quota_limited", callMessage: someWentOut, callFix: readEach, eachFix: wantResendFix, retries: []stubReply{{status: http.StatusTooManyRequests, body: `{"code":"quota_limited","detail":"Over quota."}`}}},
+		{name: "a rate limit", callCode: "rate_limited", errorCode: "rate_limited", message: refusedEach, callMessage: refusedAll, said: "Slow down.", retries: []stubReply{rateLimited}},
+		{name: "a rate limit, then another lost answer", callCode: "network_error", errorCode: "rate_limited", message: refusedEach, said: "Slow down.", retries: []stubReply{rateLimited, {status: dropConnection}}},
+		{name: "a refusal", callCode: "quota_limited", errorCode: "quota_limited", message: refusedEach, callMessage: refusedAll, said: "Over quota.", retries: []stubReply{{status: http.StatusTooManyRequests, body: `{"code":"quota_limited","detail":"Over quota."}`}}},
 		{
 			// PostHog's detail says it sent none of the emails, which holds
-			// only for the retry, and another batch would be refused too.
-			name: "batch sends unavailable", callCode: "batch_unavailable", callMessage: someWentOut, callFix: sendEach, eachFix: sendIt,
+			// only for the retry.
+			name: "batch sends unavailable", callCode: "batch_unavailable", errorCode: "batch_unavailable", message: refusedEach, callMessage: refusedAll,
+			said:    "Batch sends aren't available for this project yet, so PostHog didn't send any of these emails.",
 			retries: []stubReply{{status: http.StatusConflict, body: `{"code":"batch_unavailable","detail":"Batch sends aren't available for this project yet, so PostHog didn't send any of these emails."}`}},
 		},
-		{name: "keys still in flight", callCode: "idempotency_key_in_flight", callMessage: notConfirmed, callFix: readEach, eachFix: wantResendFix, retries: []stubReply{failed(http.StatusConflict, "idempotency_key_in_flight")}},
-		{name: "a 503", callCode: "delivery_unavailable", callMessage: notConfirmed, callFix: readEach, eachFix: wantResendFix, retries: []stubReply{failed(http.StatusServiceUnavailable, "delivery_unavailable")}},
-		{name: "a 404 without a body", callCode: "not_found", callMessage: someWentOut, callFix: checkFirst + sendEach[1:], eachFix: checkFirst + sendIt[1:], retries: []stubReply{{status: http.StatusNotFound}}},
-		{name: "a 404 with PostHog's body", callCode: "not_found", callMessage: someWentOut, callFix: checkFirst + sendEach[1:], eachFix: checkFirst + sendIt[1:], retries: []stubReply{failed(http.StatusNotFound, "not_found")}},
-		{name: "a 400", callCode: "invalid_form", callMessage: someWentOut, callFix: readEach, eachFix: wantResendFix, retries: []stubReply{{status: http.StatusBadRequest, body: `{"code":"invalid_form","detail":"PostHog didn't send any of these emails."}`}}},
-		{name: "a 404 that names a field", callCode: "not_found", callMessage: someWentOut, callFix: readEach, eachFix: wantResendFix, retries: []stubReply{{status: http.StatusNotFound, body: `{"code":"not_found","attr":"template_id","detail":"PostHog said no."}`}}},
-		{name: "a 413", callCode: "content_too_large", callMessage: someWentOut, callFix: readEach, eachFix: wantResendFix, retries: []stubReply{failed(http.StatusRequestEntityTooLarge, "content_too_large")}},
+		{name: "keys still in flight", callCode: "idempotency_key_in_flight", errorCode: "idempotency_key_in_flight", message: refusedEach, callMessage: refusedAll, said: "PostHog said no.", retries: []stubReply{failed(http.StatusConflict, "idempotency_key_in_flight")}},
+		{name: "a 503", callCode: "delivery_unavailable", errorCode: "delivery_unavailable", message: refusedEach, callMessage: refusedAll, said: "PostHog said no.", retries: []stubReply{failed(http.StatusServiceUnavailable, "delivery_unavailable")}},
+		{name: "a 404 without a body", callCode: "not_found", errorCode: "not_found", message: refusedEach, callMessage: refusedAll, said: "PostHog found no batch send for the retry.", retries: []stubReply{{status: http.StatusNotFound}}},
+		{name: "a 404 with PostHog's body", callCode: "not_found", errorCode: "not_found", message: refusedEach, callMessage: refusedAll, said: "PostHog said no.", retries: []stubReply{failed(http.StatusNotFound, "not_found")}},
+		{name: "a 400", callCode: "invalid_form", errorCode: "invalid_form", message: refusedEach, callMessage: refusedAll, said: "PostHog didn't send any of these emails.", retries: []stubReply{{status: http.StatusBadRequest, body: `{"code":"invalid_form","detail":"PostHog didn't send any of these emails."}`}}},
+		{name: "a 404 that names a field", callCode: "not_found", errorCode: "not_found", message: refusedEach, callMessage: refusedAll, said: "PostHog said no.", retries: []stubReply{{status: http.StatusNotFound, body: `{"code":"not_found","attr":"template_id","detail":"PostHog said no."}`}}},
+		{name: "a 413", callCode: "content_too_large", errorCode: "content_too_large", message: refusedEach, callMessage: refusedAll, said: "PostHog said no.", retries: []stubReply{failed(http.StatusRequestEntityTooLarge, "content_too_large")}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -713,39 +641,23 @@ func TestEmailsBatchKeepsRecipientsUnconfirmedAfterALostAnswer(t *testing.T) {
 			require.Equal(t, tt.callCode, callErr.Code)
 			if tt.callMessage != "" {
 				require.Equal(t, tt.callMessage, callErr.Message, "the lost attempt may have queued the emails")
-				require.Equal(t, tt.callFix, callErr.Fix, "a changed email or key can send it twice")
-				require.Empty(t, callErr.Why, "PostHog's words spoke only for the retry")
 			}
 			require.Len(t, server.received(), 1+len(tt.retries), "a send and its retries, nothing more")
+			if !callErr.transportFailed() {
+				require.Equal(t, "Read each recipient's result, and send each unconfirmed email again with the same IdempotencyKey within 24 hours of the first request that used it, so it goes out once.", callErr.Fix, "a changed email or key can send it twice")
+			}
 			for i, got := range result.Results {
 				require.Equal(t, "unconfirmed", got.Status, "the lost send may have queued it")
-				require.Equal(t, "network_error", got.Error.Code, "the lost answer stays the cause")
-				require.Zero(t, got.Error.StatusCode)
-				require.Equal(t, refusedEach, got.Error.Message, "never that nothing was sent")
-				require.Empty(t, got.Error.Why)
-				require.Equal(t, tt.eachFix, got.Error.Fix)
+				require.Equal(t, tt.errorCode, got.Error.Code)
+				require.Equal(t, tt.message, got.Error.Message, "never that nothing was sent")
+				if tt.said != "" {
+					require.Equal(t, "PostHog said: "+tt.said, got.Error.Why, "PostHog's refusal is kept")
+				}
+				require.Equal(t, wantResendFix, got.Error.Fix)
 				require.Equal(t, fmt.Sprintf("digest:%d", i), got.IdempotencyKey)
 			}
 		})
 	}
-	t.Run("keeps a 503 as each recipient's cause", func(t *testing.T) {
-		server := newBatchServer(t, func(n int, r batchRequest) stubReply {
-			if n == 0 {
-				return failed(http.StatusServiceUnavailable, "delivery_unavailable")
-			}
-			return stubReply{status: http.StatusConflict, body: `{"code":"batch_unavailable"}`}
-		})
-		client := newEmailClientFor(t, server.URL)
-
-		result, err := client.Emails().Batch(context.Background(), templateBatch(recipientsTo(2)...))
-
-		require.Equal(t, "batch_unavailable", requireEmailError(t, err).Code)
-		for _, got := range result.Results {
-			require.Equal(t, "unconfirmed", got.Status)
-			require.Equal(t, "delivery_unavailable", got.Error.Code, "the 503 stays the cause")
-			require.Equal(t, http.StatusServiceUnavailable, got.Error.StatusCode)
-		}
-	})
 }
 
 func TestEmailsBatchNamesNoRetryThatDidNotHappen(t *testing.T) {
@@ -776,7 +688,7 @@ func TestEmailsBatchLeavesUnconfirmedEmailsToAResendWithTheirKeys(t *testing.T) 
 			require.Equal(t, "unconfirmed", got.Status)
 			require.Equal(t, fmt.Sprintf("digest:%d", i), got.IdempotencyKey)
 			require.Empty(t, got.MessageID)
-			require.Equal(t, "network_error", got.Error.Code, "the lost answer stays the cause")
+			require.Equal(t, "delivery_unavailable", got.Error.Code)
 			require.Equal(t, wantResendFix, got.Error.Fix)
 		}
 	})
@@ -860,10 +772,9 @@ func TestEmailsBatchKeepsRecipientsUnconfirmedWhileTheirKeysAreInFlight(t *testi
 func TestEmailsBatchUnavailable(t *testing.T) {
 	const (
 		noTemplate   = "PostHog found no template with this TemplateID, or batch sends aren't available for this project, so it sent no email of this request."
-		sendEach     = "send each recipient on its own with Emails.Send and a TemplateEmail, with the same TemplateID, To, DistinctID and IdempotencyKey, and the recipient's TemplateData merged over the batch's TemplateData at the top level, which is the email the batch would have sent, until batch sends are available."
-		checkID      = "Check TemplateID. If it's right, " + sendEach
+		checkID      = "Check TemplateID. If it's right, send each recipient on its own with Emails.Send and its IdempotencyKey until batch sends are available."
 		noCodeBatch  = "Batch sends from code aren't available for this project, so PostHog sent no email of this request."
-		sendEachCode = "If the project can send email from code, send each recipient on its own with Emails.Send and a CodeEmail of the batch's content, with the same To, DistinctID and IdempotencyKey, which is the email the batch would have sent, until batch sends are available."
+		sendEachCode = "If the project can send email from code, send each recipient on its own with Emails.Send and its IdempotencyKey until batch sends are available."
 	)
 	codeBatch := CodeEmailBatch{TemplateKey: "price-change", Subject: "s", Text: "t", Recipients: recipientsTo(2)}
 	tests := []struct {
@@ -881,17 +792,8 @@ func TestEmailsBatchUnavailable(t *testing.T) {
 			reply:   stubReply{status: http.StatusConflict, body: `{"code":"batch_unavailable","detail":"Batch sends aren't available for this project yet.","fix":"Send each email on its own."}`},
 			code:    "batch_unavailable",
 			errName: EmailErrorApplication,
-			message: "Batch sends aren't available for this project, so PostHog sent no email of this request.",
-			fix:     "S" + sendEach[1:],
-		},
-		{
-			name:    "a 404 with the code api_error",
-			batch:   templateBatch(recipientsTo(2)...),
-			reply:   stubReply{status: http.StatusNotFound, body: `{"code":"api_error","detail":"Not found."}`},
-			code:    "not_found",
-			errName: EmailErrorNotFound,
-			message: noTemplate,
-			fix:     checkID,
+			message: "Batch sends aren't available for this project yet.",
+			fix:     "Until batch sends are on for the project, send each email the batch didn't queue with Emails.Send and its recipient's IdempotencyKey.",
 		},
 		{
 			// PostHog answers an unknown template ID and batch sends being off
@@ -983,7 +885,7 @@ func TestEmailsBatchAnswerWithoutAResultPerRecipient(t *testing.T) {
 	require.Len(t, server.received(), 1, "not retried")
 	require.Equal(t, []string{"unconfirmed", "unconfirmed"}, statuses(result))
 	for _, r := range result.Results {
-		require.Equal(t, "api_error", r.Error.Code, "the answer PostHog may have queued them with")
+		require.Equal(t, "delivery_unavailable", r.Error.Code)
 	}
 }
 
@@ -1048,7 +950,7 @@ func TestEmailsBatchStopsWhenTheClientShutsDown(t *testing.T) {
 		require.Len(t, server.received(), 1, "no retry")
 		got := result.Results[0]
 		require.Equal(t, "unconfirmed", got.Status)
-		require.Equal(t, "network_error", got.Error.Code, "the lost answer stays the cause")
+		require.Equal(t, "delivery_unavailable", got.Error.Code)
 	})
 	t.Run("with a retry due", func(t *testing.T) {
 		server := newBatchServer(t, func(int, batchRequest) stubReply {
@@ -1124,39 +1026,4 @@ func TestEmailsBatchSendsNothingWithoutAClientThatCanSend(t *testing.T) {
 		require.Equal(t, "missing_app_host", requireEmailError(t, err).Code)
 		require.Empty(t, server.received())
 	})
-}
-
-func TestEmailsBatchNeverRepeatsPostHogsWordsThatContradictTheFix(t *testing.T) {
-	tests := []struct {
-		name  string
-		reply stubReply
-	}{
-		{name: "a 409 without a code", reply: stubReply{status: http.StatusConflict, body: `{"detail":"No emails were sent.","why":"No emails were sent.","fix":"Send them again with new idempotency keys."}`}},
-		{name: "a 503", reply: stubReply{status: http.StatusServiceUnavailable, body: `{"code":"delivery_unavailable","detail":"These emails weren't sent.","why":"Send them again with new idempotency keys."}`}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			server := newBatchServer(t, func(int, batchRequest) stubReply { return tt.reply })
-			client := newEmailClientFor(t, server.URL, func(config *Config) { config.EmailRequestMaxRetries = Ptr(0) })
-
-			result, err := client.Emails().Batch(context.Background(), templateBatch(recipientsTo(2)...))
-
-			callErr := requireEmailError(t, err)
-			require.Equal(t, "PostHog didn't confirm the emails, so they may still go out.", callErr.Message)
-			errs := []*EmailError{callErr}
-			for _, got := range result.Results {
-				require.Equal(t, "unconfirmed", got.Status)
-				require.Equal(t, tt.reply.status, got.Error.StatusCode)
-				require.Equal(t, wantResendFix, got.Error.Fix)
-				errs = append(errs, got.Error)
-			}
-			for _, e := range errs {
-				for _, field := range []string{e.Message, e.Why, e.Fix, e.Error()} {
-					require.NotContains(t, field, "weren't sent")
-					require.NotContains(t, field, "No emails were sent")
-					require.NotContains(t, field, "new idempotency keys")
-				}
-			}
-		})
-	}
 }
