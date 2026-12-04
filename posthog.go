@@ -2132,15 +2132,22 @@ func (c *client) getFeatureVariantsWithOptions(distinctId string, groups Groups,
 }
 
 func (c *client) makeRemoteConfigRequest(flagKey string) (string, error) {
-	baseURL, err := url.JoinPath(c.Config.secretKeyHost(), "api/projects/@current/feature_flags", flagKey, "remote_config")
-	if err != nil {
-		return "", fmt.Errorf("building URL: %v", err)
+	if flagKey == "" || flagKey == "." || flagKey == ".." {
+		return "", fmt.Errorf("remote config requires a non-empty, non-dot flag key, got %q", flagKey)
 	}
 
-	parsedURL, err := url.Parse(baseURL)
+	hostURL, err := url.Parse(c.Config.secretKeyHost())
 	if err != nil {
 		return "", fmt.Errorf("parsing URL: %v", err)
 	}
+
+	// Set RawPath so the escaped key goes out as one segment instead of being re-split on '/'.
+	parsedURL := hostURL.JoinPath("api/projects/@current/feature_flags")
+	rawPath := parsedURL.EscapedPath() + "/" + url.PathEscape(flagKey) + "/remote_config"
+	if parsedURL.Path, err = url.PathUnescape(rawPath); err != nil {
+		return "", fmt.Errorf("building URL: %v", err)
+	}
+	parsedURL.RawPath = rawPath
 
 	secretKey := c.Config.effectiveSecretKey()
 	if secretKey == "" {
