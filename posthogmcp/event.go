@@ -248,6 +248,10 @@ func prepareResponse(value any) (response any, round bool, err error) {
 	if err != nil {
 		return nil, false, err
 	}
+	// Server state the client echoes back, never part of what the tool returned.
+	if result, ok := normalized.(map[string]any); ok {
+		delete(result, "requestState")
+	}
 	return truncateValue(sanitizeResponse(normalized)), false, nil
 }
 

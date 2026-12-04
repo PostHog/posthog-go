@@ -109,3 +109,17 @@ func TestCaptureToolCallGivenAnythingElseIsACall(t *testing.T) {
 		})
 	}
 }
+
+// go-sdk v1.9 labels a round only on the way out, and earlier versions send a
+// result with only its state as a complete one. Either way the state stays out.
+func TestCaptureToolCallNeverSendsTheRequestState(t *testing.T) {
+	client := &fakeEnqueueClient{}
+	response := &sdkResult{RequestState: "opaque-state"}
+
+	require.NoError(t, New(client).CaptureToolCall(context.Background(), ToolCall{ToolName: "send_invoice", Response: response}))
+
+	require.Len(t, client.messages, 1)
+	encoded, err := json.Marshal(requireCapture(t, client.messages[0]).Properties)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "opaque-state")
+}
