@@ -92,6 +92,17 @@ jobs:
           go vet ./...
           go test -race -count=1 -timeout=5m ./...
 
+      # v1.9.0 labels input_required rounds after middleware. The copy stays in
+      # this directory so go.mod's relative replace still resolves.
+      - name: Test input_required rounds on go-sdk v1.9.0
+        if: matrix.go-sdk == 'v1.8.0'
+        run: |
+          cp -r posthogmcpsdk posthogmcpsdk-v1.9
+          cd posthogmcpsdk-v1.9
+          go get github.com/modelcontextprotocol/go-sdk@v1.9.0
+          go mod tidy
+          go test -race -count=1 -timeout=5m -run 'InputRequired|InputResponses|Round|Choice|Decline|Legacy|CapturedResponse|Sampling' ./...
+
       - name: Build and vet against the pinned posthog-go
         run: bin/build-against-pinned-core posthogmcpsdk
 
@@ -118,6 +129,16 @@ jobs:
           go build ./...
           go vet ./...
           go test -race -count=1 -timeout=5m ./...
+
+      # The mcp-go floor from go.mod has no input_required rounds; v1 has. The copy
+      # stays in this directory so go.mod's relative replaces still resolve.
+      - name: Test input_required rounds on mcp-go v1.7.0
+        run: |
+          cp -r posthogmcpgo posthogmcpgo-v1
+          cd posthogmcpgo-v1
+          go get github.com/mark3labs/mcp-go@v1.7.0
+          go mod tidy
+          go test -race -count=1 -timeout=5m -run InputRequired ./...
 
       # Consumers ignore go.mod's replace and get the pinned posthog-go release,
       # so prove the adapter builds against it and not only the checkout.

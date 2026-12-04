@@ -28,8 +28,7 @@ const (
 
 func connectHTTPAs(t *testing.T, s *server.MCPServer, userAgent, clientName string, opts ...server.StreamableHTTPOption) *client.Client {
 	t.Helper()
-	httpServer := server.NewTestStreamableHTTPServer(s, opts...)
-	t.Cleanup(httpServer.Close)
+	httpServer := newStreamableHTTPServer(t, s, opts...)
 	c, err := client.NewStreamableHttpClient(httpServer.URL+"/mcp",
 		transport.WithHTTPHeaders(map[string]string{"User-Agent": userAgent}))
 	require.NoError(t, err)

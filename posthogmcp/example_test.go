@@ -26,3 +26,39 @@ func ExampleAnalytics_CaptureToolCall() {
 		log.Printf("capture MCP analytics: %v", err)
 	}
 }
+
+// A server that dispatches tools itself captures each round that asks the user
+// for input, and the retry that ends the call.
+func ExampleAnalytics_CaptureInputRequired() {
+	client, err := posthog.New("phc_project_key")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer client.Close()
+
+	analytics := posthogmcp.New(client)
+	ctx := context.Background()
+
+	// The tool answers with an input_required result.
+	err = analytics.CaptureInputRequired(ctx, posthogmcp.InputRequired{
+		ToolName: "send_invoice",
+		Duration: 3 * time.Millisecond,
+		InputRequests: map[string]any{"confirm": map[string]any{
+			"method": "elicitation/create",
+			"params": map[string]any{"mode": "form", "message": "Send the invoice to ada@example.com?"},
+		}},
+	})
+	if err != nil {
+		log.Printf("capture MCP analytics: %v", err)
+	}
+
+	// The client retries with the request's inputResponses.
+	err = analytics.CaptureToolCall(ctx, posthogmcp.ToolCall{
+		ToolName:       "send_invoice",
+		Duration:       184 * time.Millisecond,
+		InputResponses: map[string]any{"confirm": map[string]any{"action": "accept"}},
+	})
+	if err != nil {
+		log.Printf("capture MCP analytics: %v", err)
+	}
+}
