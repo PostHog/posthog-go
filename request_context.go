@@ -162,6 +162,8 @@ func WithCaptureTracingHeaders(enabled bool) RequestContextOption {
 
 // WithCapturePanics configures request context middleware to capture downstream panics as
 // PostHog exception events using client, then re-panic with the original value.
+// Captured panic events set $exception_source to "panic" and $response_status_code to the
+// written 4xx/5xx status, or 500 when no error status was written yet.
 func WithCapturePanics(client EnqueueClient) RequestContextOption {
 	return func(options *RequestContextOptions) {
 		options.CapturePanics = client != nil
@@ -526,8 +528,8 @@ func EnqueueWithContext(ctx context.Context, client EnqueueClient, msg Message) 
 
 // EnqueueAIWithContext queues a message for the dedicated AI capture endpoint and applies any
 // PostHog request context attached to ctx. It is EnqueueWithContext for the AI lane, and takes
-// the full Client because only a real client has an AI lane -- an AI event must never silently
-// fall back to the analytics endpoint.
+// the full Client because only a real client has an AI lane, so an AI event never silently
+// falls back to the analytics endpoint.
 func EnqueueAIWithContext(ctx context.Context, client Client, msg Message) error {
 	if client == nil {
 		return fmt.Errorf("posthog: nil enqueue client")

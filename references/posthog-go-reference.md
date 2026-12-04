@@ -75,29 +75,38 @@ tableOfContents:
 
 ## Getting started
 
-The Go SDK runs on your server, on Go 1.21 or later.
+The Go SDK runs on your server and requires Go 1.24 or later.
 
-To send your first event, create a client with your project token and host from your [project settings](https://app.posthog.com/project/settings), then call `Enqueue` with a `Capture`.
+Create one client with the project token and host from your [project settings](https://app.posthog.com/project/settings). Call `Enqueue` with a `Capture` to send your first event.
 
-The client queues events and sends them in batches, so call `Close` before your program exits, or the last events are lost.
+The client queues events and sends them in batches, so call `Close` before your program exits. If you don't, the last events are lost.
 
-Install the module (Go 1.21 or later):
+### Install
 
 ```bash
 go get github.com/posthog/posthog-go/v2
 ```
 
-Create a client with your project API key, send an event, and close the client to flush the queue:
+### Initialize and capture
+
+Create one client for your server's lifetime, check the error from `NewWithConfig`, and close it on exit. Use `https://eu.i.posthog.com` for EU Cloud.
 
 ```go
 package main
 
-import "github.com/posthog/posthog-go/v2"
+import (
+	"log"
+
+	"github.com/posthog/posthog-go/v2"
+)
 
 func main() {
-	client, _ := posthog.NewWithConfig("<ph_project_api_key>", posthog.Config{
-		Endpoint: "<ph_client_api_host>",
+	client, err := posthog.NewWithConfig("<ph_project_api_key>", posthog.Config{
+		Endpoint: "https://us.i.posthog.com",
 	})
+	if err != nil {
+		log.Fatal(err)
+	}
 	defer client.Close() // flushes queued events
 
 	client.Enqueue(posthog.Capture{
@@ -108,6 +117,79 @@ func main() {
 }
 ```
 
+### Share context across HTTP requests
+
+Wrap your `net/http` handler with `NewRequestContextMiddleware` to put user, session, and request metadata on `r.Context()`. Downstream captures, exceptions, and flag evaluations share that context.
+
+```go
+handler := posthog.NewRequestContextMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ctx := posthog.WithRequestContext(r.Context(), posthog.RequestContext{
+		DistinctId: userID, // override with your authenticated user ID
+	})
+
+	flags, err := posthog.EvaluateFlagsWithContext(ctx, client, posthog.EvaluateFlagsPayload{})
+	if err == nil && flags.IsEnabled("new-checkout") {
+		// branch on flag
+	}
+
+	_ = posthog.EnqueueWithContext(ctx, client, posthog.Capture{
+		Event: "checkout_started",
+		Flags: flags.OnlyAccessed(),
+	})
+}))
+```
+
+The middleware attaches `$current_url`, `$request_method`, `$request_path`, `$user_agent`, and `$ip`. It also reads `X-PostHog-Distinct-Id` and `X-PostHog-Session-Id` by default.
+
+Pass `WithCapturePanics(client)` to capture handler panics as exceptions before re-panicking.
+
+Calls inside a request context inherit these fields:
+
+| Call | Inherited from `RequestContext` |
+| --- | --- |
+| `EnqueueWithContext` (`Capture`, `Exception`) | `DistinctId` (else personless UUID by default), `SessionId` (`$session_id`), `Properties`, `Options` |
+| `EnqueueWithContext` (`Identify`, `Alias`) | `SessionId` (`$session_id`), `Properties` (into `EventProperties`), `Options` (never `DistinctId` or `process_person_profile`) |
+| `EnqueueWithContext` (`GroupIdentify`) | `DistinctId` (else `$<Type>_<Key>`), `Properties` (into `EventProperties`), `Options` (never `SessionId` or `process_person_profile`) |
+| `EvaluateFlagsWithContext` | `DistinctId` when empty (never generates a personless ID, returns `ErrNoDistinctID`) |
+
+Tracing headers are untrusted client data, so don't treat them as authentication. Pass an authenticated `DistinctId` for authorization or sensitive decisions, or disable header capture with `WithCaptureTracingHeaders(false)` while keeping request metadata.
+
+### Flush in short-lived runtimes
+
+Serverless Go runtimes (AWS Lambda, Cloud Run) can freeze right after a handler returns. Reuse one client across invocations and call `client.FlushWithContext(ctx)` before returning.
+
+Save `Close()` or `CloseWithContext(ctx)` for process exit. After `Close`, `Enqueue`, `EnqueueAI`, `Flush`, `FlushWithContext`, configured flag reloads, and repeated `Close` calls return `ErrClosed`, and `Emails()` requests fail with `client_closed`.
+
+### Handle delivery errors
+
+`Enqueue` only returns synchronous queue or validation errors (`ErrClosed`, `FieldError`, `ErrQueueFull`, or `ErrSDKDisabled`). When the queue is full, `Enqueue` drops the event, returns `ErrQueueFull`, and doesn't trigger `Callback.Failure`.
+
+Async delivery failures, per-event capture drops (including HTTP 200 partial rejections), and local serialization or size errors go to `Config.Callback`. Inspect them with `errors.As`:
+
+```go
+func (c myCallback) Failure(msg posthog.APIMessage, err error) {
+	var eventErr *posthog.CaptureEventError
+	var reqErr *posthog.CaptureRequestError
+	var localErr *posthog.CaptureLocalError
+
+	switch {
+	case errors.As(err, &eventErr):
+		// One event rejected on HTTP 200 (Result "drop" or retries exhausted)
+	case errors.As(err, &reqErr):
+		// Whole batch request failed (HTTP status, redirect, or network error)
+	case errors.As(err, &localErr):
+		// Refused before sending (unwraps ErrMessageTooBig and serialization errors)
+	}
+}
+```
+
+### Companion modules
+
+Optional integrations live in separate Go modules in this repository, so they don't add dependencies to the core module:
+
+- **OpenTelemetry (`github.com/posthog/posthog-go/otel/v2`).** Exports AI spans (`SpanProcessor`, `Exporter`) and attaches PostHog context IDs to application spans (`ContextSpanProcessor`, `NewRequestContextMiddleware`).
+- **MCP analytics (`github.com/posthog/posthog-go/v2/posthogmcp`, `posthogmcpsdk/v2`, `posthogmcpgo/v2`).** Instruments Model Context Protocol tool calls and server events.
+
 ## Setup
 
 ### `Config`
@@ -115,7 +197,8 @@ func main() {
 ```go
 type Config struct {
 	// Endpoint is the PostHog API host used for event ingestion and feature flag requests.
-	// If empty, it defaults to DefaultEndpoint.
+	// If empty, it defaults to DefaultEndpoint ("https://us.i.posthog.com").
+	// Use "https://eu.i.posthog.com" for EU Cloud.
 	Endpoint string
 
 	// SecretKey is the credential used to fetch local feature flag definitions,
@@ -124,7 +207,11 @@ type Config struct {
 	// also use definitions from FlagDefinitionCacheProvider without this key.
 	// Without either, feature flag methods fall back to the /flags endpoint unless
 	// the method requires local-only behavior. When both SecretKey and PersonalApiKey
-	// are set, SecretKey takes precedence.
+	// are set, SecretKey takes precedence. Client.Emails uses it too, which needs
+	// a Project Secret API Key with the transactional_email:write scope to send,
+	// and transactional_email:read or transactional_email:write for Get.
+	// Whenever it is set, the client polls flag definitions with it, so give
+	// the key the feature flag read scope too, or each poll logs an error.
 	// See https://posthog.com/docs/api/overview for how to create these keys.
 	SecretKey string
 
@@ -134,16 +221,20 @@ type Config struct {
 	// Deprecated: use SecretKey instead.
 	PersonalApiKey string
 
-	// Disabled makes NewWithConfig return a client that sends nothing: its
-	// methods return default values and ErrSDKDisabled. Use it in tests and
-	// local development.
+	// Disabled makes NewWithConfig return a client that starts disabled: it
+	// sends nothing, its methods return default values and ErrSDKDisabled,
+	// and it loads no feature flag definitions. Use it in tests, local
+	// development, or to keep a client off until it may send, such as until
+	// user consent. With a valid project API key, Disabler.Enable turns it on
+	// and starts what NewWithConfig skipped.
 	Disabled bool
 
 	// DisableGeoIP controls whether event and feature flag requests include
 	// $geoip_disable/geoip_disable. Nil defaults to true because this SDK usually
-	// runs server-side; set Ptr(false) to allow GeoIP lookup. On events it is a
-	// default: a $geoip_disable value in the event, the RequestContext or
-	// DefaultEventProperties wins.
+	// runs server-side. Set Ptr(false) (or pass $geoip_disable: false in event
+	// Properties) and set $ip to geolocate from a client IP. Setting $ip alone
+	// still skips GeoIP while DisableGeoIP is true. On events it is a default:
+	// a $geoip_disable value in the event, RequestContext, or DefaultEventProperties wins.
 	DisableGeoIP *bool
 
 	// IsServer controls whether events include the $is_server property.
@@ -172,9 +263,10 @@ type Config struct {
 	// DefaultFeatureFlagsPollingInterval.
 	DefaultFeatureFlagsPollingInterval time.Duration
 
-	// FeatureFlagRequestTimeout is the timeout for feature flag and remote config
-	// HTTP requests. If zero, it defaults to DefaultFeatureFlagRequestTimeout.
-	// Use time.Duration values such as 3 * time.Second.
+	// FeatureFlagRequestTimeout is the timeout for /flags evaluation and local
+	// flag definition polling HTTP requests. If zero, it defaults to
+	// DefaultFeatureFlagRequestTimeout (3s). GetRemoteConfigPayload uses
+	// BatchUploadTimeout instead.
 	FeatureFlagRequestTimeout time.Duration
 
 	// FeatureFlagRequestMaxRetries is the maximum number of retries after a transient
@@ -203,6 +295,9 @@ type Config struct {
 	// Transport is the HTTP transport used by the client. Set it to customize
 	// low-level request behavior such as connection pooling or proxies. If nil,
 	// the client uses a clone of http.DefaultTransport with SDK defaults.
+	//
+	// Capture requests follow only same-origin 307 and 308 redirects, up to 5 times.
+	// Other redirects fail the batch without retrying and report a *CaptureRequestError.
 	Transport http.RoundTripper
 
 	// Logger receives informational, warning, and error messages from background
@@ -300,7 +395,8 @@ type Config struct {
 	// not delayed.
 	MaxQueueSize int
 
-	// Verbose enables more frequent and detailed debug logging through Logger.
+	// Verbose enables debug logging through Logger. In v2 it logs batch counts
+	// and sizes rather than full event payloads.
 	Verbose bool
 
 	// RetryAfter returns the delay before retrying a failed batch upload. The int
@@ -311,6 +407,8 @@ type Config struct {
 
 	// MaxRetries is the maximum number of retries after the first send attempt.
 	// It must be in [0,9]. If nil, it defaults to 3 retries (4 total attempts).
+	// Capture retries HTTP 404, 408, 429, 500, 502, 503, 504, and network errors.
+	// HTTP 402 (billing limits) and other 4xx/5xx statuses are terminal.
 	MaxRetries *int
 
 	// MaxRetryBackoff caps how long a single retry waits. It bounds the default
@@ -338,9 +436,11 @@ type Config struct {
 	// invoked. If zero, it defaults to DefaultMaxEnqueuedRequests.
 	MaxEnqueuedRequests int
 
-	// Compression selects the compression mode for batch payloads. CompressionGzip
-	// compresses payloads and sets the matching Content-Encoding header. If zero,
-	// it defaults to CompressionNone.
+	// Compression selects the compression mode for analytics batch payloads
+	// (CompressionNone, CompressionGzip, CompressionZstd, CompressionDeflate, or
+	// CompressionBrotli) and sets the matching Content-Encoding header. If zero,
+	// it defaults to CompressionNone. If the codec fails at runtime, the batch
+	// is still sent uncompressed.
 	Compression CompressionMode
 
 	// AppHost is the PostHog app host that Client.Emails sends to, such as
@@ -348,10 +448,13 @@ type Config struct {
 	// PostHog Cloud Endpoint maps to its region's app host, us.posthog.com or
 	// eu.posthog.com. Any other Endpoint may be a reverse proxy for ingestion,
 	// so email requests never go there: without AppHost, they fail with the
-	// code missing_app_host. It must use https unless AllowInsecureAppHost is
+	// code missing_app_host. Set it when Endpoint is a reverse proxy or a
+	// self-hosted PostHog; a self-hosted PostHog needs a version from
+	// 2026-11-18 or later. It must use https unless AllowInsecureAppHost is
 	// set. When AppHost is set, every request that carries SecretKey goes to
 	// it: email requests, flag definitions for local evaluation, and remote
-	// config payloads. Without AppHost, flag requests use Endpoint.
+	// config payloads, so a proxy at Endpoint never sees SecretKey. Without
+	// AppHost, flag requests use Endpoint.
 	AppHost string
 
 	// AllowInsecureAppHost lets Client.Emails send to an http AppHost, such as
@@ -361,7 +464,8 @@ type Config struct {
 	AllowInsecureAppHost bool
 
 	// EmailRequestTimeout is the timeout of each Client.Emails request to
-	// PostHog. If zero, it defaults to DefaultEmailRequestTimeout. Uploading
+	// PostHog. If zero, it defaults to DefaultEmailRequestTimeout, 15 seconds.
+	// Each retry gets its own timeout. Uploading
 	// an attachment to file storage isn't such a request: each upload may take
 	// up to 15 minutes, the life of its upload URL. Bound a whole Send with
 	// its context.
@@ -369,7 +473,7 @@ type Config struct {
 
 	// EmailRequestMaxRetries is the number of retries of a Client.Emails
 	// request after its first attempt, and of each attachment upload, 0 to 9.
-	// If nil, it defaults to DefaultEmailRequestMaxRetries. Set Ptr(0) when a
+	// If nil, it defaults to DefaultEmailRequestMaxRetries, 2. Set Ptr(0) when a
 	// job runner already retries the send, and pass an IdempotencyKey that
 	// names the email.
 	EmailRequestMaxRetries *int
@@ -414,9 +518,17 @@ Validate verifies that fields that don't have zero-values are set to valid value
 func New(apiKey string) (Client, error)
 ```
 
-New creates a Client with the default Config and the provided PostHog project API key.
+New creates a Client with the default Config (Endpoint: [https://us.i.posthog.com](https://us.i.posthog.com)) and the provided PostHog project API key (phc\_...).
 
-The apiKey parameter is trimmed before use. A missing or personal API key gives a disabled client, as described on NewWithConfig.
+```go
+client, err := posthog.New("<ph_project_api_key>")
+if err != nil {
+	return err
+}
+defer client.Close()
+```
+
+The apiKey parameter is trimmed before use. A missing or personal (phx\_...) API key gives a disabled client with a nil error, as described on NewWithConfig.
 
 ### `posthog.NewWithConfig`
 
@@ -424,11 +536,22 @@ The apiKey parameter is trimmed before use. A missing or personal API key gives 
 func NewWithConfig(apiKey string, config Config) (cli Client, err error)
 ```
 
-NewWithConfig creates a Client with the provided PostHog project API key and Config.
+NewWithConfig creates a Client with the provided PostHog project API key (phc\_...) and Config. Keep one client for your server's lifetime and call Close on exit.
 
-The apiKey, Config.Endpoint, Config.SecretKey, and Config.PersonalApiKey values are trimmed before use. It returns a ConfigError when config contains invalid values such as negative intervals or out-of-range retry settings; in that case the returned Client is nil.
+```go
+client, err := posthog.NewWithConfig("<ph_project_api_key>", posthog.Config{
+	Endpoint:  "https://us.i.posthog.com",
+	SecretKey: "phs_...", // optional, for local flag evaluation, remote config, and emails
+})
+if err != nil {
+	return err
+}
+defer client.Close()
+```
 
-A disabled client sends nothing; its methods return default values and ErrSDKDisabled. NewWithConfig returns one with a nil error when Config.Disabled is set, or when apiKey is empty or a personal API key (phx\_...). The last two log an error, so a missing key never stops the app.
+The apiKey, Config.Endpoint, Config.SecretKey, and Config.PersonalApiKey values are trimmed before use. It returns a ConfigError when config contains invalid values such as negative intervals or out-of-range retry settings, with a nil Client.
+
+A disabled client sends nothing. Its methods return default values and ErrSDKDisabled, and its Emails methods fail with client\_disabled. NewWithConfig returns one with a nil error when Config.Disabled is set, or when apiKey is empty or a personal API key (phx\_...). The last two log an error so a missing key never stops the app, and stay disabled. A client built with Config.Disabled and a valid apiKey can be enabled with Disabler.Enable.
 
 ## Capture
 
@@ -444,10 +567,12 @@ type Capture struct {
 	// If set, it must be a valid UUID; invalid values are replaced with a generated UUID.
 	// Set it only when you need idempotency, for example to prevent duplicate events.
 	Uuid string
-	// DistinctId identifies the user or entity that performed Event.
-	// When using EnqueueWithContext, this can be inherited from RequestContext.
+	// DistinctId identifies the user or entity that performed Event (200 UTF-8 bytes or fewer).
+	// When using EnqueueWithContext, an empty or whitespace-only value inherits
+	// from RequestContext, or generates a personless UUIDv7. Without a request
+	// context, Enqueue rejects empty or whitespace-only values with FieldError.
 	DistinctId string
-	// Event is the event name to capture. It must be non-empty.
+	// Event is the event name to capture (non-empty, 200 UTF-8 bytes or fewer).
 	Event string
 	// Timestamp is the event timestamp. UTC is preferred; non-UTC values are
 	// converted to the equivalent UTC instant. If zero, Enqueue uses the current time.
@@ -486,6 +611,35 @@ type Capture struct {
 
 Capture represents a custom event to send to PostHog. Enqueue validates Event and DistinctId (or obtains DistinctId from request context), fills Type, Uuid, and Timestamp, fills request-context and default properties and options the event left unset, runs Config.BeforeSend, and queues the event for a future batch upload.
 
+Events with a DistinctId create or update person profiles by default unless process\_person\_profile is set to false on Options, RequestContext.Options, or Config.DefaultEventOptions. For identify-style events ($identify, $create\_alias, $merge\_dangerously, $groupidentify, $set, and $set\_once) with a caller or request-context DistinctId, RequestContext and Config defaults are ignored, so set process\_person\_profile on the event's own Options instead. Event names and distinct IDs over 200 UTF-8 bytes are dropped by PostHog and reported as \*CaptureEventError.
+
+```go
+// Capture with person properties and groups
+_ = client.Enqueue(posthog.Capture{
+	DistinctId: "user_123",
+	Event:      "movie_played",
+	Properties: posthog.NewProperties().
+		Set("movie_id", "123").
+		Set("$set", map[string]interface{}{"name": "Max Hedgehog"}).
+		Set("$set_once", map[string]interface{}{"initial_url": "/blog"}),
+	Groups: posthog.NewGroups().Set("company", "acme"),
+})
+
+// Personless event for a known user
+_ = client.Enqueue(posthog.Capture{
+	DistinctId: "user_123",
+	Event:      "background_job",
+	Options:    posthog.NewOptions().Set("process_person_profile", false),
+})
+
+// Backend-only pageview
+_ = client.Enqueue(posthog.Capture{
+	DistinctId: "user_123",
+	Event:      "$pageview",
+	Properties: posthog.NewProperties().Set("$current_url", "https://example.com/pricing"),
+})
+```
+
 #### `Capture.APIfy`
 
 ```go
@@ -508,22 +662,22 @@ Validate checks that the capture message has a non-empty Event and DistinctId.
 Enqueue(Message) error
 ```
 
-Enqueue queues a message to be sent by the client when the conditions for a batch upload are met. This is the main method you'll be using, a typical flow would look like this:
+Enqueue queues a message to be sent by the client when the conditions for a batch upload are met. This is the main method you'll use:
 
 ```go
-client, err := posthog.New(apiKey)
+client, err := posthog.NewWithConfig(apiKey, posthog.Config{
+	Endpoint: "https://us.i.posthog.com",
+})
 if err != nil {
-    return err
+	return err
 }
-...
-client.Enqueue(posthog.Capture{ ... })
-...
-client.Close()
+defer client.Close()
+_ = client.Enqueue(posthog.Capture{DistinctId: "user_123", Event: "signed_up"})
 ```
 
-Enqueue returns an error if the message could not be queued, which happens when the client is closed, the message is invalid, or the in-memory queue is full (ErrQueueFull) -- in the latter case the message is dropped rather than blocking the caller. A full-queue drop is reported only through this returned error, not through Callback.Failure.
+Enqueue returns an error if the message couldn't be queued: ErrClosed when closed, FieldError when required fields are blank, ErrSDKDisabled when disabled, or ErrQueueFull when the in-memory queue is full. A full-queue drop returns ErrQueueFull without blocking and isn't reported through Callback.Failure.
 
-Bulk or backfill workloads that can enqueue faster than the client uploads should check the returned error for ErrQueueFull and throttle or retry (or raise Config.MaxQueueSize); otherwise events are dropped, not delayed.
+Bulk or backfill workloads that can enqueue faster than the client uploads should check the returned error for ErrQueueFull and throttle or retry (or raise Config.MaxQueueSize), otherwise events are dropped rather than delayed. Enqueue never reroutes $ai\_ events to the AI lane; use Client.EnqueueAI instead.
 
 ### `posthog.EnqueueWithContext`
 
@@ -574,7 +728,20 @@ type Identify struct {
 }
 ```
 
-Identify represents an identify call that sets person properties for a user. Enqueue validates that DistinctId is set, fills Type, Uuid, Timestamp, and DisableGeoIP, then sends the message as a $identify event.
+Identify represents an identify call that sets person properties for a user. Enqueue validates that DistinctId is non-blank, fills Type, Uuid, Timestamp, and DisableGeoIP, then sends the message as a $identify event.
+
+Use the same DistinctId your frontend passes to posthog.identify() so server events, session replays, error tracking, and flags link to one person. Prefer $set or $set\_once on Capture when you only need to update person properties.
+
+Properties is sent directly as $set. Put event-level keys such as $anon\_distinct\_id or $set\_once in EventProperties instead.
+
+```go
+_ = client.Enqueue(posthog.Identify{
+	DistinctId: "user_123",
+	Properties: posthog.NewProperties().
+		Set("email", "john@example.com").
+		Set("plan", "pro"),
+})
+```
 
 #### `Identify.APIfy`
 
@@ -631,7 +798,16 @@ type Alias struct {
 }
 ```
 
-Alias represents an alias call that links another distinct ID to an existing user. Enqueue validates that DistinctId and Alias are both set, fills Type, Uuid, Timestamp, and DisableGeoIP, then sends the message as a $create\_alias event.
+Alias links a previous or secondary ID (Alias) to an existing primary user ID (DistinctId). Enqueue validates that DistinctId and Alias are both non-blank, fills Type, Uuid, Timestamp, and DisableGeoIP, then sends the message as a $create\_alias event.
+
+Frontend posthog.identify() already links anonymous users, so backend Alias is mainly for backend-only flows. Never alias shared placeholder values such as "anonymous" or "null". Because Alias contains map fields (EventProperties and Options), Alias values aren't comparable with == and can't be used as map keys.
+
+```go
+_ = client.Enqueue(posthog.Alias{
+	DistinctId: "user_456",
+	Alias:      "anonymous_123",
+})
+```
 
 #### `Alias.APIfy`
 
@@ -671,7 +847,7 @@ It returns the same errors as Enqueue.
 func EnqueueAIWithContext(ctx context.Context, client Client, msg Message) error
 ```
 
-EnqueueAIWithContext queues a message for the dedicated AI capture endpoint and applies any PostHog request context attached to ctx. It is EnqueueWithContext for the AI lane, and takes the full Client because only a real client has an AI lane -- an AI event must never silently fall back to the analytics endpoint.
+EnqueueAIWithContext queues a message for the dedicated AI capture endpoint and applies any PostHog request context attached to ctx. It is EnqueueWithContext for the AI lane, and takes the full Client because only a real client has an AI lane, so an AI event never silently falls back to the analytics endpoint.
 
 ## Capture exception
 
@@ -746,6 +922,17 @@ NewDefaultException builds an Exception with a default stack trace.
 
 The timestamp parameter becomes Exception.Timestamp; UTC is preferred, and Enqueue converts non-UTC values to the equivalent UTC instant. distinctID becomes Exception.DistinctId, title becomes the first ExceptionItem.Type, and description becomes the first ExceptionItem.Value. The returned Exception is ready to pass to Client.Enqueue. Build Exception manually if you need custom properties, fingerprints, mechanisms, or stack frames.
 
+```go
+if err := doWork(); err != nil {
+	_ = client.Enqueue(posthog.NewDefaultException(
+		time.Now().UTC(),
+		"user_123",
+		"work_failed",
+		err.Error(),
+	))
+}
+```
+
 ### `posthog.NewSlogCaptureHandler`
 
 ```go
@@ -756,6 +943,8 @@ NewSlogCaptureHandler wraps next and mirrors qualifying slog records to PostHog.
 
 The next parameter receives all records as your normal handler. The client parameter receives captured Exception messages. The opts parameters customize capture level, distinct ID resolution, stack traces, descriptions, fingerprints, and extra properties.
 
+By default, records at slog.LevelWarn and above qualify, stack traces skip 5 frames, and descriptions are extracted from the "err" or "error" attribute with "&lt;no linked error>" as the fallback. The default distinct ID function returns "", which drops every record before EnqueueWithContext runs, even inside NewRequestContextMiddleware. Pass WithDistinctIDFn to capture records.
+
 You typically wrap your existing handler:
 
 ```go
@@ -763,9 +952,12 @@ client, err := posthog.NewWithConfig(...)
 // error handling and `defer client.Close()` call
 base := slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})
 logger := slog.New(posthog.NewSlogCaptureHandler(base, client,
-  posthog.WithDistinctIDFn(func(ctx context.Context, r slog.Record) string {
-    return "my-user-id" // or pull from ctx
-  }),
+	posthog.WithDistinctIDFn(func(ctx context.Context, r slog.Record) string {
+		if rc, ok := posthog.RequestContextFromContext(ctx); ok && rc.DistinctId != "" {
+			return rc.DistinctId
+		}
+		return "service-backend"
+	}),
 ))
 ```
 
@@ -778,6 +970,414 @@ Emails() Emails
 ```
 
 Emails sends transactional email from PostHog email templates or from content your code rendered, and reads the status of each email it sent. It needs Config.SecretKey, a project secret API key with the transactional\_email:write scope. Close waits for email requests in flight, and a request after Close fails with the code client\_closed.
+
+### `CodeEmail`
+
+```go
+type CodeEmail struct {
+	// To is one recipient email address.
+	To string
+	// TemplateKey names the email, such as "password-reset", so its metrics,
+	// logs and status group under it in PostHog. Letters, digits, hyphens and
+	// underscores, at most 400.
+	TemplateKey string
+	// Subject is the email subject line.
+	Subject string
+	// HTML is the HTML body. Set HTML, Text or both.
+	HTML string
+	// Text is the plain-text body. Without it, PostHog derives it from HTML.
+	Text string
+	// From is a verified sender, such as "Acme <security@example.com>".
+	// Without it, PostHog sends from the project's default sender.
+	From string
+	// ReplyTo lists addresses that receive replies to the email.
+	ReplyTo []string
+	// Cc are bare addresses, such as "finance@example.com", that get a copy
+	// the other recipients see. At most 10.
+	Cc []string
+	// Bcc are bare addresses that get a copy the other recipients never see.
+	// At most 10.
+	Bcc []string
+	// Attachments are files sent with the email: at most 10, and at most 40 MB
+	// for the whole message after Base64 encoding, which leaves about 29 MB
+	// for the files. Send checks both before any request. It then hashes each
+	// file, uploads the files PostHog doesn't have yet straight to PostHog's
+	// file storage, and sends the email naming them, so the network must
+	// allow uploads to the storage host the upload URL names. A file PostHog
+	// already has isn't uploaded again. PostHog refuses file types that
+	// mailbox providers block, such as .exe. PostHog can't fetch a file from a
+	// path or URL: read the file and pass its bytes. PostHog keeps each
+	// uploaded file in its file storage for its retention period, and a later
+	// send of the same bytes, from any of the project's code, reuses it.
+	Attachments []EmailAttachment
+	// Sensitive marks an email that carries a login link, a reset token or a
+	// code. PostHog keeps a sensitive email's links unchanged, leaves its
+	// subject off engagement events and keeps its content out of logs. Nil
+	// takes the setting of the saved template whose key is TemplateKey, or
+	// true when no template has that key.
+	Sensitive *bool
+	// Tracking says what PostHog tracks for this email. Nil keeps the
+	// defaults: PostHog counts opens and captures engagement events, and
+	// rewrites links to count clicks only when the email isn't Sensitive. Use
+	// EmailTrackingOn, EmailTrackingOff or EmailTrackingWith.
+	Tracking *EmailTracking
+	// CaptureEngagement says whether PostHog captures the email's engagement
+	// events as events of the recipient. Nil means true. A project whose
+	// admin turned engagement capture off captures nothing, whatever the send
+	// asks. PostHog refuses a send that sets both CaptureEngagement and
+	// Tracking.
+	//
+	// Deprecated: Use Tracking with EmailTrackingOptions.Engagement.
+	CaptureEngagement *bool
+	// Headers are header names and values that PostHog puts on the email
+	// itself, not on the HTTP request, such as
+	// {"X-Entity-Ref-ID": "order-1234"}. At most 8, each name once, ignoring
+	// case. A name is at most 77 letters, digits and hyphens: In-Reply-To,
+	// References, List-Unsubscribe, List-Unsubscribe-Post, List-Id, or an X-
+	// header other than X-PostHog- and X-SES- headers. A value is 1 to 870
+	// ASCII characters with no control characters, such as line breaks or
+	// tabs. Only an X- header takes non-ASCII text, at most 200 UTF-8 bytes.
+	// A header that PostHog sets itself keeps PostHog's value. PostHog refuses
+	// other headers with the code invalid_header. The client sends Headers as
+	// given and leaves out an empty map. TemplateEmail takes no headers, and
+	// the test sender refuses them with sandbox_fields_unsupported. Until
+	// PostHog turns headers on for the project, it refuses them with
+	// field_not_accepted. Added in posthog-go 2.11.0.
+	Headers map[string]string
+	// Tags label the email's events, such as {"plan": "pro"}. At most 10. A
+	// name is 1 to 64 letters, digits, underscores (_) and hyphens (-), and
+	// starts with a letter or digit. A value is 1 to 256 of the same
+	// characters. PostHog adds them as $email_tags to the email's sent,
+	// delivered, opened, clicked and bounced events, such as
+	// $workflows_email_sent, so you can break them down by
+	// properties.$email_tags.plan. PostHog refuses other tags with the code
+	// invalid_tag. The client sends Tags as given and leaves out an empty
+	// map. TemplateEmail takes no tags, and the test sender refuses them with
+	// sandbox_fields_unsupported. Until PostHog turns tags on for the
+	// project, it refuses them with field_not_accepted. Added in posthog-go
+	// 2.11.0.
+	Tags map[string]string
+	// Category is refused: code-sent emails are transactional only, so Send
+	// returns an EmailError with the code "invalid_form" and the field
+	// "Category" before any other check or request, and sends no email. Send
+	// marketing email through a PostHog workflow.
+	//
+	// Deprecated: Leave Category empty.
+	Category string
+	// DistinctID is the recipient's distinct ID in your product. The email's
+	// events go to this person. Without it, they go to a person whose distinct
+	// ID is the email address.
+	DistinctID string
+	// IdempotencyKey is 1 to 255 visible ASCII characters. See
+	// TemplateEmail.IdempotencyKey.
+	IdempotencyKey string
+	// MaxRetries overrides Config.EmailRequestMaxRetries for this send and its
+	// attachment uploads, 0 to 9. Ptr(0) turns retries off.
+	MaxRetries *int
+}
+```
+
+CodeEmail sends content your code rendered, named by a key. PostHog sends the subject and bodies as is and never stores them; it keeps attachments, as Attachments says. To send a React email, render it to HTML in your app and pass the HTML.
+
+### `Email`
+
+```go
+type Email interface {
+	// contains filtered or unexported methods
+}
+```
+
+Email is the content of one send: a TemplateEmail or a CodeEmail.
+
+### `EmailAttachment`
+
+```go
+type EmailAttachment struct {
+	// Filename is the name the recipient sees, such as "invoice.pdf", with no
+	// path.
+	Filename string
+	// Content is the file's bytes.
+	Content []byte
+	// ContentType is a MIME type, such as "application/pdf". Without it, the
+	// type follows from Filename.
+	ContentType string
+	// ContentID shows the file inline: the HTML references it as
+	// <img src="cid:logo"> when ContentID is "logo".
+	ContentID string
+}
+```
+
+EmailAttachment is a file sent with a CodeEmail.
+
+### `EmailError`
+
+```go
+type EmailError struct {
+	// Name is the coarse category of the failure (see EmailErrorName).
+	Name EmailErrorName
+	// Code is PostHog's stable error code or an SDK error code such as "network_error".
+	Code string
+	// Message is a human-readable summary of the failure.
+	Message string
+	// StatusCode is the HTTP status when PostHog, or file storage for an
+	// upload, answered, and 0 otherwise.
+	// A network_error keeps the status of an answer that broke off mid-body.
+	StatusCode int
+	// Why explains why the request failed, when PostHog provided one.
+	Why string
+	// Fix suggests how to resolve the error, when PostHog provided one.
+	Fix string
+	// DocsURL links to documentation for the error, when PostHog provided one.
+	DocsURL string
+	// Field names the request field the error is about, when there is one.
+	Field string
+	// RetryAfter is how long PostHog, or file storage for an upload, asked the
+	// client to wait before it tries again, and 0 when it did not ask.
+	RetryAfter time.Duration
+}
+```
+
+EmailError reports that PostHog did not queue the email or return its status, or that the client could not tell whether it did. Every error that Emails returns is an \*EmailError; read it with errors.As.
+
+Branch on Code, PostHog's stable error code such as "recipient\_suppressed", or an SDK code such as "network\_error" or "missing\_app\_host". Name is its coarse category. The error never holds the secret key or the request body.
+
+#### `EmailError.Error`
+
+```go
+func (e *EmailError) Error() string
+```
+
+Error formats the email error code, HTTP status (when present), and message.
+
+#### `EmailError.Unwrap`
+
+```go
+func (e *EmailError) Unwrap() error
+```
+
+Unwrap returns the cause, such as a network error, context.DeadlineExceeded, ErrSDKDisabled or ErrClosed.
+
+### `EmailErrorName`
+
+```go
+type EmailErrorName string
+```
+
+EmailErrorName is a coarse category of an EmailError, for code that branches on the kind of failure rather than the exact code. The names follow Resend's error names, so code moved from Resend keeps working.
+
+```go
+const (
+	// EmailErrorValidation: PostHog or the client refused the email as sent,
+	// such as an unverified sender, a suppressed recipient or an argument the
+	// client checks before any request.
+	EmailErrorValidation EmailErrorName = "validation_error"
+	// EmailErrorMissingAPIKey: the client has no secret key, or PostHog
+	// refused it.
+	EmailErrorMissingAPIKey EmailErrorName = "missing_api_key"
+	// EmailErrorInvalidPermission: the secret key lacks the scope.
+	EmailErrorInvalidPermission EmailErrorName = "invalid_permission"
+	// EmailErrorNotFound: no template or email with this ID, or the API is not
+	// enabled for the project. On Attachments it can also mean this PostHog
+	// can't take attachments yet; the client can't tell which.
+	EmailErrorNotFound EmailErrorName = "not_found"
+	// EmailErrorConcurrentIdempotentRequests: a send with the same idempotency
+	// key is still in flight.
+	EmailErrorConcurrentIdempotentRequests EmailErrorName = "concurrent_idempotent_requests"
+	// EmailErrorInvalidIdempotentRequest: the idempotency key was used with
+	// another request.
+	EmailErrorInvalidIdempotentRequest EmailErrorName = "invalid_idempotent_request"
+	// EmailErrorRateLimitExceeded: PostHog, or file storage for an upload,
+	// rate limited the request.
+	EmailErrorRateLimitExceeded EmailErrorName = "rate_limit_exceeded"
+	// EmailErrorMonthlyQuotaExceeded: the project is over its email quota.
+	EmailErrorMonthlyQuotaExceeded EmailErrorName = "monthly_quota_exceeded"
+	// EmailErrorDailyQuotaExceeded: the project uploaded as many attachment
+	// bytes as it can today, counted in UTC. Files PostHog already has don't
+	// count, and emails without new attachments still go out.
+	EmailErrorDailyQuotaExceeded EmailErrorName = "daily_quota_exceeded"
+	// EmailErrorServiceUnavailable: PostHog, file storage for an upload, or
+	// the network was unavailable.
+	EmailErrorServiceUnavailable EmailErrorName = "service_unavailable"
+	// EmailErrorApplication: anything else.
+	EmailErrorApplication EmailErrorName = "application_error"
+)
+```
+
+### `EmailStatus`
+
+```go
+type EmailStatus struct {
+	// ID is the message ID that Send returned.
+	ID string
+	// Status is "queued", "sent", "failed", "delivered", "bounced" or
+	// "complained" today. Later SDK versions can see values this list does not
+	// have yet.
+	Status string
+	// CreatedAt is when PostHog queued the email.
+	CreatedAt time.Time
+	// StatusAt is when the email reached its current status.
+	StatusAt time.Time
+	// Reason says why a failed email was not sent, such as "provider_error" or
+	// "recipient_suppressed", or gives the bounce type of a bounced email:
+	// "hard", "soft" or "unknown". It is empty otherwise.
+	Reason string
+}
+```
+
+EmailStatus is what happened to an email that Emails.Send queued.
+
+### `EmailTracking`
+
+```go
+type EmailTracking struct {
+	// contains filtered or unexported fields
+}
+```
+
+EmailTracking says what PostHog tracks for a CodeEmail. Make one with EmailTrackingOn, EmailTrackingOff or EmailTrackingWith.
+
+#### `EmailTracking.MarshalJSON`
+
+```go
+func (t EmailTracking) MarshalJSON() ([]byte, error)
+```
+
+MarshalJSON encodes the tracking as true, false or an object of the kinds that are set.
+
+#### `posthog.EmailTrackingOff`
+
+```go
+func EmailTrackingOff() *EmailTracking
+```
+
+EmailTrackingOff turns off every kind of tracking, including kinds PostHog adds later. PostHog then can't count the email's opens and clicks, and captures no engagement events.
+
+#### `posthog.EmailTrackingOn`
+
+```go
+func EmailTrackingOn() *EmailTracking
+```
+
+EmailTrackingOn tracks opens and clicks and captures engagement events. Use it only when the email's links are safe to send through a redirect.
+
+#### `posthog.EmailTrackingWith`
+
+```go
+func EmailTrackingWith(options EmailTrackingOptions) *EmailTracking
+```
+
+EmailTrackingWith sets each kind of tracking on its own.
+
+### `EmailTrackingOptions`
+
+```go
+type EmailTrackingOptions struct {
+	// Opens says whether PostHog adds its open pixel to count opens. Nil
+	// means true. With Opens false, PostHog counts no clicks, and refuses
+	// Clicks true.
+	Opens *bool `json:"opens,omitempty"`
+	// Clicks says whether PostHog rewrites the email's links to count clicks.
+	// Nil means true when the email isn't Sensitive and false when it is.
+	// Turn it on only when the links are safe to send through a redirect, so
+	// not for a login or password reset link. A link with a data-ph-no-track
+	// attribute is never rewritten.
+	Clicks *bool `json:"clicks,omitempty"`
+	// Engagement says whether PostHog captures the email's engagement events,
+	// such as opens and clicks, as events of the recipient. Nil means true.
+	Engagement *bool `json:"engagement,omitempty"`
+}
+```
+
+EmailTrackingOptions turns each kind of tracking on or off. A nil field keeps its default.
+
+### `EmailWarning`
+
+```go
+type EmailWarning struct {
+	// Code is PostHog's machine-readable warning code.
+	Code string
+	// Message describes the warning.
+	Message string
+	// Fix suggests how to address the warning, when present.
+	Fix string
+}
+```
+
+EmailWarning is a warning PostHog returned with a queued email.
+
+### `Emails`
+
+```go
+type Emails interface {
+	// Send queues one email, from a TemplateEmail made in PostHog or from a
+	// CodeEmail your code rendered. A result means PostHog queued the email,
+	// not that it was delivered. An argument the client checks, such as a
+	// TemplateID that isn't a UUID, fails before any request. A network_error
+	// or a 503 doesn't mean that PostHog didn't queue the email: retry with
+	// the same IdempotencyKey. Only a key you set can be reused; without one,
+	// each Send makes a new key, so a second Send can queue the email twice.
+	Send(ctx context.Context, email Email) (*SendEmailResult, error)
+
+	// Get reads the status of an email that Send queued, for 30 days after the
+	// send. The error code is "not_found" when no email of the project has the
+	// ID, when the email is older than 30 days, or for a few seconds after the
+	// send. The client doesn't retry not_found, so right after a send, try
+	// again after a short wait before you treat the email as missing.
+	Get(ctx context.Context, messageID string) (*EmailStatus, error)
+}
+```
+
+Emails sends transactional email, such as a password reset or a receipt, to one recipient per call, and reads the status of an email it sent. CodeEmail.Headers and CodeEmail.Tags need 2.11.0 and are not on v1, and CodeEmail.Category was added in 2.9.0, sent by releases before the one whose CHANGELOG.md deprecates it, and refused by that release and later ones; every other field works on every v2 release. On v1, Emails needs 1.40.0 or later, CodeEmail.Sensitive and CodeEmail.Tracking need 1.43.0, and CodeEmail.Cc, CodeEmail.Bcc and CodeEmail.Attachments need 1.44.0. Every v1 release and v2 releases before 2.1.1 call /api/projects/@current/messaging/, which is going away; update to 2.1.1 or later. From 2.1.1, a self-hosted PostHog older than 2026-11-18 answers with a 404.
+
+It needs Config.SecretKey, a project secret API key (phs\_...) with the transactional\_email:write scope, the "Send transactional email" preset in your project settings. A key with only transactional\_email:read can read statuses but not send. Keys made with hog\_flow:write still work. Requests go to Config.AppHost, or to the PostHog Cloud app host of Config.Endpoint.
+
+Every error is an \*EmailError. The client retries a network error or timeout, a 409 with the code idempotency\_key\_in\_flight, a 429 other than a quota error, a 503, and an attachment upload that file storage throttled or could not serve. It retries up to Config.EmailRequestMaxRetries times, 2 by default. Before retry n, counting from 0, it waits about 2^n seconds with 20% jitter, at most 30 seconds, or the Retry-After that PostHog sent when that is longer. A Retry-After over 30 seconds returns the error at once. Every attempt of a send carries the same idempotency key, so a retry never queues a second email.
+
+### `SendEmailResult`
+
+```go
+type SendEmailResult struct {
+	// ID is the queued email's message ID.
+	ID string
+	// Replayed is true when PostHog had already accepted this idempotency key
+	// and returned the first send's result.
+	Replayed bool
+	// Warnings are logged through Config.Logger as well.
+	Warnings []EmailWarning
+}
+```
+
+SendEmailResult is an email that PostHog queued.
+
+### `TemplateEmail`
+
+```go
+type TemplateEmail struct {
+	// To is one recipient email address.
+	To string
+	// TemplateID is the UUID of the template.
+	TemplateID string
+	// TemplateData fills the template's {{ variables.* }} placeholders.
+	TemplateData map[string]interface{}
+	// DistinctID is the recipient's distinct ID in your product. The email's
+	// events go to this person. Without it, they go to a person whose distinct
+	// ID is the email address.
+	DistinctID string
+	// IdempotencyKey is 1 to 255 visible ASCII characters. A send with a key
+	// that PostHog already accepted queues nothing and returns the first send's
+	// result. Without it, the client makes a UUID that covers its own retries.
+	// Pass a key derived from what the email is for, such as
+	// "welcome:user_123", to cover retries outside this call too. PostHog
+	// keeps a key for 7 days after it queues the email, so finish every retry
+	// within 7 days, or a later one can send the email twice.
+	IdempotencyKey string
+	// MaxRetries overrides Config.EmailRequestMaxRetries for this send, 0 to
+	// 9. Ptr(0) turns retries off.
+	MaxRetries *int
+}
+```
+
+TemplateEmail sends an email template made transactional in PostHog, by its ID. The template sets its own sender, subject and content, and follows the project's engagement setting. A template made in PostHog sends transactional email only: PostHog refuses a send of a template in a marketing category with the error code "marketing\_template".
 
 ## Flush
 
@@ -815,7 +1415,7 @@ GetFeatureFlag evaluates one feature flag for a user. It returns a variant strin
 GetFeatureFlagPayload(FeatureFlagPayload) (string, error)
 ```
 
-GetFeatureFlagPayload returns the payload for the matching flag value, or an empty string when no payload is configured or the flag is missing/disabled. Deprecated: Use GetFeatureFlagResult instead, which returns both the flag value and payload while properly tracking feature flag usage.
+GetFeatureFlagPayload returns the payload for the matching flag value, or an empty string when no payload is configured, the configured payload is not valid JSON, or the flag is missing/disabled. Deprecated: Use GetFeatureFlagResult instead, which returns both the flag value and payload while properly tracking feature flag usage.
 
 ## Get feature flag result
 
@@ -825,7 +1425,7 @@ GetFeatureFlagPayload returns the payload for the matching flag value, or an emp
 GetFeatureFlagResult(FeatureFlagPayload) (*FeatureFlagResult, error)
 ```
 
-GetFeatureFlagResult evaluates one feature flag and returns its value and payload together. Use this instead of calling GetFeatureFlag and GetFeatureFlagPayload separately. It returns ErrFlagNotFound when the flag cannot be found or evaluated and ErrNoSecretKey when OnlyEvaluateLocally is true without SecretKey or a FlagDefinitionCacheProvider.
+GetFeatureFlagResult evaluates one feature flag and returns its value and payload together. Use this instead of calling GetFeatureFlag and GetFeatureFlagPayload separately. An existing flag that evaluates to false returns &FeatureFlagResult{Enabled: false} with a nil error. It returns ErrFlagNotFound when the flag doesn't exist or is omitted from the response, ErrNoSecretKey when OnlyEvaluateLocally is true without SecretKey or a FlagDefinitionCacheProvider, and the underlying evaluation error when definition loading, local matching, or the remote /flags request fails.
 
 ## Get feature flags
 
@@ -845,7 +1445,22 @@ GetAllFlags evaluates all flags for a user. Returned values are booleans for boo
 EvaluateFlags(EvaluateFlagsPayload) (*FeatureFlagEvaluations, error)
 ```
 
-EvaluateFlags returns a snapshot of feature-flag evaluations for the given distinct\_id using at most one /flags request. Returns ErrNoDistinctID if DistinctId is empty. Pass the returned snapshot to a Capture event via Capture.Flags to attach $feature/&lt;key> properties without another network call. Calls to IsEnabled and GetFlag on the snapshot fire deduped $feature\_flag\_called events; GetFlagPayload does not.
+EvaluateFlags returns a snapshot of feature-flag evaluations for the given distinct\_id using at most one /flags request. Returns ErrNoDistinctID if DistinctId is empty. Pass the returned snapshot to a Capture event via Capture.Flags (or flags.OnlyAccessed() / flags.Only(...)) to attach $feature/&lt;key> and $active\_feature\_flags properties without another network call. Calls to IsEnabled and GetFlag on the snapshot fire deduped $feature\_flag\_called events, while GetFlagPayload doesn't.
+
+```go
+flags, err := client.EvaluateFlags(posthog.EvaluateFlagsPayload{
+	DistinctId: "user_123",
+})
+if err == nil && flags.IsEnabled("new-checkout") {
+	payload := flags.GetFlagPayload("new-checkout")
+	_ = payload
+}
+_ = client.Enqueue(posthog.Capture{
+	DistinctId: "user_123",
+	Event:      "checkout_started",
+	Flags:      flags.OnlyAccessed(),
+})
+```
 
 If FlagKeys contains a key missing from loaded local definitions, EvaluateFlags includes it in the remote /flags fallback unless OnlyEvaluateLocally is true. If the remote request fails after some flags were resolved locally, EvaluateFlags returns a non-nil snapshot containing the locally-evaluated flags alongside the error so the caller can still branch on what was resolved. If OnlyEvaluateLocally is true and neither SecretKey nor a FlagDefinitionCacheProvider is configured, returns ErrNoSecretKey.
 
@@ -864,6 +1479,13 @@ type EvaluateFlagsPayload struct {
 	PersonProperties Properties
 	// GroupProperties overrides group properties used during flag evaluation, keyed by group type.
 	GroupProperties map[string]Properties
+	// PersonPropertyKeysKnownAbsent lists person property keys known to be absent.
+	// See FeatureFlagPayload.PersonPropertyKeysKnownAbsent; an invalid list makes
+	// EvaluateFlags return a ConfigError without evaluating flags.
+	PersonPropertyKeysKnownAbsent []string
+	// GroupPropertyKeysKnownAbsent lists, per group type, group property keys known to be absent.
+	// See FeatureFlagPayload.GroupPropertyKeysKnownAbsent.
+	GroupPropertyKeysKnownAbsent map[string][]string
 	// OnlyEvaluateLocally prevents fallback to remote /flags requests. Flags
 	// that cannot be resolved from loaded local definitions are omitted, and
 	// FeatureFlagEvaluations.UnresolvedFlags lists them with a reason.
@@ -935,7 +1557,19 @@ type GroupIdentify struct {
 }
 ```
 
-GroupIdentify represents a group analytics call that sets properties on a group. Enqueue validates Type and Key, fills Uuid, Timestamp, and DisableGeoIP, then sends the message as a $groupidentify event.
+GroupIdentify creates or updates a group and its properties (requires Group Analytics). Enqueue validates Type and Key, fills Uuid, Timestamp, and DisableGeoIP, then sends the message as a $groupidentify event.
+
+Projects support up to 5 group types. Set "name" in Properties for the group's display name in PostHog, otherwise PostHog shows Key. If DistinctId is empty outside a RequestContext, the event uses "$&lt;Type>\_&lt;Key>". Set DistinctId explicitly if "$&lt;Type>\_&lt;Key>" exceeds 200 UTF-8 bytes. GroupIdentify never inherits RequestContext.SessionId.
+
+```go
+_ = client.Enqueue(posthog.GroupIdentify{
+	Type: "company",
+	Key:  "acme-corp",
+	Properties: posthog.NewProperties().
+		Set("name", "Acme Corporation").
+		Set("plan", "enterprise"),
+})
+```
 
 #### `GroupIdentify.APIfy`
 
@@ -971,7 +1605,9 @@ IsFeatureEnabled evaluates one feature flag for a user and returns the same valu
 ReloadFeatureFlags() error
 ```
 
-ReloadFeatureFlags forces a reload of feature flags. If neither SecretKey nor a FlagDefinitionCacheProvider is configured, returns ErrNoSecretKey.
+ReloadFeatureFlags schedules an asynchronous reload of local feature flag definitions and returns immediately without waiting for the fetch. If neither SecretKey nor a FlagDefinitionCacheProvider is configured, returns ErrNoSecretKey. Returns ErrClosed after Close when flags are configured.
+
+To wait for the reload and inspect fetch errors such as ErrFlagDefinitionsQuotaLimited, assert Client to FlagReloader and call ReloadFeatureFlagsWithContext.
 
 ## Shutdown
 
@@ -981,7 +1617,9 @@ ReloadFeatureFlags forces a reload of feature flags. If neither SecretKey nor a 
 Close() error
 ```
 
-Close gracefully shuts down the client and flushes pending messages. If Config.ShutdownTimeout is positive, Close uses it as the shutdown deadline; otherwise it waits indefinitely. Repeated calls return ErrClosed.
+Close shuts down the client, drains pending analytics and AI batches, stops feature flag polling (calling FlagDefinitionCacheProvider.Shutdown when set), and waits for in-flight Emails requests under one shared deadline.
+
+If Config.ShutdownTimeout is positive, Close uses it as the deadline, returning a wrapped context error if it expires. Otherwise it waits indefinitely. Repeated Close calls and later Enqueue, EnqueueAI, Flush, FlushWithContext, and configured flag reload calls return ErrClosed, and later Emails requests fail with client\_closed.
 
 ### `Client.CloseWithContext`
 
@@ -989,7 +1627,9 @@ Close gracefully shuts down the client and flushes pending messages. If Config.S
 CloseWithContext(context.Context) error
 ```
 
-CloseWithContext gracefully shuts down the client with the provided context. The context can be used to control the shutdown deadline.
+CloseWithContext shuts down the client under ctx's deadline, draining pending analytics and AI batches, stopping feature flag polling (calling FlagDefinitionCacheProvider.Shutdown when set), and waiting for in-flight Emails requests under one shared deadline.
+
+If ctx expires before shutdown completes, in-flight requests are aborted and CloseWithContext returns a wrapped context error. Repeated calls return ErrClosed.
 
 ## Before send hook
 
@@ -1012,6 +1652,8 @@ GetRemoteConfigPayload(string) (string, error)
 ```
 
 GetRemoteConfigPayload returns the decrypted payload for a remote config flag key. It requires Config.SecretKey and returns ErrNoSecretKey when missing.
+
+Requests go to Config.AppHost when set (otherwise Config.Endpoint) and use Config.BatchUploadTimeout rather than Config.FeatureFlagRequestTimeout. Non-200 HTTP responses and unreadable JSON bodies return an error.
 
 ### `posthog.NewRequestContextMiddleware`
 
@@ -1198,7 +1840,7 @@ const (
 ```
 
 ```go
-const Version = "2.1.1"
+const Version = "2.13.1"
 ```
 
 Version of the client.
@@ -1239,8 +1881,10 @@ var (
 	// reported only through this returned error, not through Callback.Failure.
 	ErrQueueFull = errors.New("the message queue is full, the message was dropped")
 
-	// ErrSDKDisabled is returned by every method of a disabled client: one built
-	// with Config.Disabled, or with an empty or personal (phx_) project API key.
+	// ErrSDKDisabled is returned by every method of a client built with an
+	// empty or personal (phx_) project API key. A client built with
+	// Config.Disabled or disabled with Disabler.Disable returns it from the
+	// methods that would send data or evaluate flags.
 	ErrSDKDisabled = errors.New("posthog SDK is disabled")
 )
 ```
@@ -1255,7 +1899,7 @@ ErrFlagDefinitionsQuotaLimited is returned by ReloadFeatureFlagsWithContext when
 var ErrFlagNotFound = errors.New("feature flag not found")
 ```
 
-ErrFlagNotFound is returned when a feature flag does not exist or is disabled. Use errors.Is(err, ErrFlagNotFound) to check for this error.
+ErrFlagNotFound is returned by GetFeatureFlagResult when a feature flag does not exist or is omitted from /flags. An existing flag that evaluates to false returns &FeatureFlagResult{Enabled: false} with a nil error. Evaluation failures (such as failed definition loading, inconclusive local matching under OnlyEvaluateLocally, or remote API errors) return their underlying error rather than ErrFlagNotFound. Use errors.Is(err, ErrFlagNotFound) to check for this error.
 
 ## `FeatureFlagEvaluations`
 
@@ -1267,7 +1911,7 @@ type FeatureFlagEvaluations struct {
 
 FeatureFlagEvaluations is a snapshot of feature-flag evaluations for a single distinct\_id, returned by Client.EvaluateFlags. It is the recommended way to evaluate many flags for a single user with a single network request: the snapshot can power any number of IsEnabled / GetFlag checks and can be attached to a Capture event via Capture.Flags so the event carries the exact values the application branched on, with no additional /flags call.
 
-Calls to IsEnabled and GetFlag fire $feature\_flag\_called (deduped per (distinct\_id, key, device\_id)). GetFlagPayload does not fire an event.
+Calls to IsEnabled and GetFlag fire $feature\_flag\_called (deduped per (distinct\_id, key, device\_id)). GetFlagPayload does not fire an event. IsEnabledWithOptions and GetFlagWithOptions make the same reads and let a single read skip the event.
 
 ### `FeatureFlagEvaluations.GetFlag`
 
@@ -1275,7 +1919,7 @@ Calls to IsEnabled and GetFlag fire $feature\_flag\_called (deduped per (distinc
 func (e *FeatureFlagEvaluations) GetFlag(key string) interface{}
 ```
 
-GetFlag returns the value of the flag: a string for multivariate flags, true or false for boolean flags, or nil for unknown flags. The first call for a given key fires $feature\_flag\_called with full evaluation metadata; subsequent calls with the same response are deduped.
+GetFlag returns the value of the flag: a string for multivariate flags, true or false for boolean flags, or nil for unknown flags and flags the server could not evaluate. The first call for a given key fires $feature\_flag\_called with full evaluation metadata; subsequent calls with the same response are deduped.
 
 ### `FeatureFlagEvaluations.GetFlagPayload`
 
@@ -1283,7 +1927,15 @@ GetFlag returns the value of the flag: a string for multivariate flags, true or 
 func (e *FeatureFlagEvaluations) GetFlagPayload(key string) string
 ```
 
-GetFlagPayload returns the raw JSON payload string for the flag, or "" if no payload is configured or the flag is unknown. Unlike IsEnabled and GetFlag, it does not record an access and does not fire an event.
+GetFlagPayload returns the raw JSON payload string for the flag, or "" if no payload is configured, the configured payload is not valid JSON, the flag is unknown, or the server could not evaluate it. Unlike IsEnabled and GetFlag, it does not record an access and does not fire an event.
+
+### `FeatureFlagEvaluations.GetFlagWithOptions`
+
+```go
+func (e *FeatureFlagEvaluations) GetFlagWithOptions(key string, options GetFlagOptions) interface{}
+```
+
+GetFlagWithOptions is GetFlag with per-read options. Use it to read a flag value without sending $feature\_flag\_called.
 
 ### `FeatureFlagEvaluations.IsEnabled`
 
@@ -1292,6 +1944,20 @@ func (e *FeatureFlagEvaluations) IsEnabled(key string) bool
 ```
 
 IsEnabled reports whether the flag is enabled for this snapshot's user. Unknown flags return false. The first call for a given key fires $feature\_flag\_called with full evaluation metadata; subsequent calls with the same response are deduped against the client's per-distinct\_id cache.
+
+### `FeatureFlagEvaluations.IsEnabledWithOptions`
+
+```go
+func (e *FeatureFlagEvaluations) IsEnabledWithOptions(key string, options IsEnabledOptions) bool
+```
+
+IsEnabledWithOptions is IsEnabled with per-read options. Use it to read a flag without sending $feature\_flag\_called:
+
+```go
+flags.IsEnabledWithOptions("new-dashboard", posthog.IsEnabledOptions{
+	SendFeatureFlagEvents: posthog.Ptr(false),
+})
+```
 
 ### `FeatureFlagEvaluations.Keys`
 
@@ -1317,7 +1983,7 @@ The returned snapshot tracks access independently from the receiver.
 func (e *FeatureFlagEvaluations) OnlyAccessed() *FeatureFlagEvaluations
 ```
 
-OnlyAccessed returns a filtered copy of this snapshot containing only the flags that were accessed via IsEnabled or GetFlag before this call.
+OnlyAccessed returns a filtered copy of this snapshot containing only the flags that were accessed via IsEnabled or GetFlag before this call, including reads that sent no $feature\_flag\_called event.
 
 The method honors its name: if nothing has been accessed yet, the returned snapshot is empty. Pre-access the flags you want to attach before calling.
 
@@ -1346,7 +2012,7 @@ type APIError struct {
 }
 ```
 
-APIError represents an HTTP API error with a status code. This allows classifyError to generate api\_error\_{status} strings.
+APIError represents an HTTP API error with a status code. Feature flag diagnostics use StatusCode to report api\_error\_&lt;status> values in $feature\_flag\_error.
 
 #### `APIError.Error`
 
@@ -1425,6 +2091,8 @@ AliasInApiProperties is the wire-format properties object for an Alias message.
 ```go
 func (ctx AliasInApiProperties) ToProperties() Properties
 ```
+
+ToProperties returns the cached system properties ($os, $go\_version, and when available $os\_version and $os\_distro).
 
 ### `Backoff`
 
@@ -1523,13 +2191,15 @@ type CaptureEventError struct {
 
 CaptureEventError is delivered to Callback.Failure for a single event that the capture endpoint rejected: either a terminal "drop" result, or an event still asking to "retry" once the attempt budget is exhausted. Callers can use errors.As to inspect the per-event outcome.
 
-This error type is produced exclusively on the 200-with-partial-results path — when the batch-level HTTP exchange succeeds but individual events within the batch are rejected or not persisted. It is never returned for batch-level transport failures (use CaptureRequestError for those via errors.As).
+This error type is produced exclusively on the 200-with-partial-results path, when the batch-level HTTP exchange succeeds but individual events within the batch are rejected or not persisted. It is never returned for batch-level transport failures (use CaptureRequestError for those via errors.As).
 
 #### `CaptureEventError.Error`
 
 ```go
 func (e *CaptureEventError) Error() string
 ```
+
+Error formats the per-event rejection or retry-exhaustion summary.
 
 ### `CaptureInApi`
 
@@ -1588,11 +2258,15 @@ A full in-memory queue is not reported here: Enqueue returns ErrQueueFull to the
 func (e *CaptureLocalError) Error() string
 ```
 
+Error formats the pre-send drop with its capture endpoint and cause.
+
 #### `CaptureLocalError.Unwrap`
 
 ```go
 func (e *CaptureLocalError) Unwrap() error
 ```
+
+Unwrap returns the underlying local validation, serialization, or size error.
 
 ### `CaptureRequestError`
 
@@ -1614,7 +2288,7 @@ type CaptureRequestError struct {
 
 CaptureRequestError is delivered to Callback.Failure when an entire capture request fails: a non-2xx status, a transport error, or a malformed 2xx body. It carries the HTTP status and any structured error body the endpoint returned, and unwraps to the underlying transport/parse error when there is one.
 
-This error type covers batch-level failures — transport errors, terminal HTTP statuses (400/401/402/...), retryable statuses (429, 5xx, ...) whose retry budget is exhausted, and 2xx responses with unparseable bodies. For per-event failures within a successful batch response, see CaptureEventError.
+This error type covers batch-level failures: transport errors, terminal HTTP statuses (400/401/402/...), retryable statuses (429, 5xx, ...) whose retry budget is exhausted, and 2xx responses with unparseable bodies. For per-event failures within a successful batch response, see CaptureEventError.
 
 #### `CaptureRequestError.Error`
 
@@ -1622,89 +2296,22 @@ This error type covers batch-level failures — transport errors, terminal HTTP 
 func (e *CaptureRequestError) Error() string
 ```
 
+Error formats the batch-level HTTP, API, or transport failure.
+
 #### `CaptureRequestError.Unwrap`
 
 ```go
 func (e *CaptureRequestError) Unwrap() error
 ```
 
-### `CodeEmail`
-
-```go
-type CodeEmail struct {
-	// To is one recipient email address.
-	To string
-	// TemplateKey names the email, such as "password-reset", so its metrics,
-	// logs and status group under it in PostHog. Letters, digits, hyphens and
-	// underscores, at most 400.
-	TemplateKey string
-	Subject     string
-	// HTML is the HTML body. Set HTML, Text or both.
-	HTML string
-	// Text is the plain-text body. Without it, PostHog derives it from HTML.
-	Text string
-	// From is a verified sender, such as "Acme <security@example.com>".
-	// Without it, PostHog sends from the project's default sender.
-	From    string
-	ReplyTo []string
-	// Cc are bare addresses, such as "finance@example.com", that get a copy
-	// the other recipients see. At most 10.
-	Cc []string
-	// Bcc are bare addresses that get a copy the other recipients never see.
-	// At most 10.
-	Bcc []string
-	// Attachments are files sent with the email: at most 10, and at most 40 MB
-	// for the whole message after Base64 encoding, which leaves about 29 MB
-	// for the files. Send checks both before any request. It then hashes each
-	// file, uploads the files PostHog doesn't have yet straight to PostHog's
-	// file storage, and sends the email naming them, so the network must
-	// allow uploads to the storage host the upload URL names. A file PostHog
-	// already has isn't uploaded again. PostHog refuses file types that
-	// mailbox providers block, such as .exe. PostHog can't fetch a file from a
-	// path or URL: read the file and pass its bytes. PostHog keeps each
-	// uploaded file in its file storage for its retention period, and a later
-	// send of the same bytes, from any of the project's code, reuses it.
-	Attachments []EmailAttachment
-	// Sensitive marks an email that carries a login link, a reset token or a
-	// code. PostHog keeps a sensitive email's links unchanged, leaves its
-	// subject off engagement events and keeps its content out of logs. Nil
-	// takes the setting of the saved template whose key is TemplateKey, or
-	// true when no template has that key.
-	Sensitive *bool
-	// Tracking says what PostHog tracks for this email. Nil keeps the
-	// defaults: PostHog counts opens and captures engagement events, and
-	// rewrites links to count clicks only when the email isn't Sensitive. Use
-	// EmailTrackingOn, EmailTrackingOff or EmailTrackingWith.
-	Tracking *EmailTracking
-	// CaptureEngagement says whether PostHog captures the email's engagement
-	// events as events of the recipient. Nil means true. A project whose
-	// admin turned engagement capture off captures nothing, whatever the send
-	// asks. PostHog refuses a send that sets both CaptureEngagement and
-	// Tracking.
-	//
-	// Deprecated: Use Tracking with EmailTrackingOptions.Engagement.
-	CaptureEngagement *bool
-	// DistinctID is the recipient's distinct ID in your product. The email's
-	// events go to this person. Without it, they go to a person whose distinct
-	// ID is the email address.
-	DistinctID string
-	// IdempotencyKey is 1 to 255 visible ASCII characters. See
-	// TemplateEmail.IdempotencyKey.
-	IdempotencyKey string
-	// MaxRetries overrides Config.EmailRequestMaxRetries for this send.
-	// Ptr(0) turns retries off.
-	MaxRetries *int
-}
-```
-
-CodeEmail sends content your code rendered, named by a key. PostHog sends the subject and bodies as is and never stores them; it keeps attachments, as Attachments says. To send a React email, render it to HTML in your app and pass the HTML.
+Unwrap returns the underlying transport or body-parse error, if any.
 
 ### `CommonResponseFields`
 
 ```go
 type CommonResponseFields struct {
 	// QuotaLimited lists quota-limited resources returned by the API.
-	QuotaLimited []string `json:"quota_limited"`
+	QuotaLimited []string `json:"quotaLimited"`
 	// RequestId is the API request identifier for tracing flag evaluation.
 	RequestId string `json:"requestId"`
 	// EvaluatedAt is the server evaluation timestamp, when returned.
@@ -1751,7 +2358,7 @@ const (
 func (m CompressionMode) String() string
 ```
 
-String returns a human-readable codec name, used in config validation errors and debug logs. It is not the on-the-wire Content-Encoding token (brotli's token is "br"); see compressBody for wire tokens.
+String returns a human-readable codec name for config validation errors and debug logs ("none", "gzip", "zstd", "deflate", or "brotli"). On the wire, Content-Encoding uses "gzip", "zstd", "deflate", or "br".
 
 ### `ConfigError`
 
@@ -1889,271 +2496,66 @@ DescriptionExtractor defines the interface for extracting a human-readable descr
 
 Implementations should always return a non-empty string; returning an empty string will prevent the error from being captured.
 
-### `Email`
+### `Disabler`
 
 ```go
-type Email interface {
-	// contains filtered or unexported methods
+type Disabler interface {
+	// Disable makes the client behave like one built with Config.Disabled:
+	// Enqueue, EnqueueAI, feature flag methods and Emails send nothing and
+	// return default values and ErrSDKDisabled, and local feature flag
+	// definitions stop refreshing. Messages queued before the
+	// call are still delivered by Flush, Close and the regular flush interval.
+	Disable()
+
+	// Enable lets a client disabled with Disable or built with
+	// Config.Disabled send data again. On a client built disabled, the first
+	// Enable starts loading local feature flag definitions, which it skipped
+	// at startup. If a scheduled poll for local feature flag definitions was
+	// skipped while disabled, Enable starts a reload in the background without
+	// waiting for it; call ReloadFeatureFlagsWithContext to wait for fresh
+	// definitions. Enable does nothing after Close or on a client without a
+	// valid project API key.
+	Enable()
+
+	// IsEnabled reports whether the client can send data. It returns false
+	// while the client is disabled and after Close.
+	IsEnabled() bool
 }
 ```
 
-Email is the content of one send: a TemplateEmail or a CodeEmail.
-
-### `EmailAttachment`
+Disabler is implemented by clients that can be disabled and enabled again at runtime. A client disabled with Disable or built with Config.Disabled sends again after Enable. A client without a valid project API key (empty, whitespace or a personal phx\_ key) stays disabled. Assert a Client to it:
 
 ```go
-type EmailAttachment struct {
-	// Filename is the name the recipient sees, such as "invoice.pdf", with no
-	// path.
-	Filename string
-	// Content is the file's bytes.
-	Content []byte
-	// ContentType is a MIME type, such as "application/pdf". Without it, the
-	// type follows from Filename.
-	ContentType string
-	// ContentID shows the file inline: the HTML references it as
-	// <img src="cid:logo"> when ContentID is "logo".
-	ContentID string
+if d, ok := client.(posthog.Disabler); ok {
+	d.Disable()
 }
 ```
-
-EmailAttachment is a file sent with a CodeEmail.
-
-### `EmailError`
-
-```go
-type EmailError struct {
-	Name    EmailErrorName
-	Code    string
-	Message string
-	// StatusCode is the HTTP status when PostHog, or file storage for an
-	// upload, answered, and 0 otherwise.
-	// A network_error keeps the status of an answer that broke off mid-body.
-	StatusCode int
-	Why        string
-	Fix        string
-	DocsURL    string
-	// Field names the request field the error is about, when there is one.
-	Field string
-	// RetryAfter is how long PostHog, or file storage for an upload, asked the
-	// client to wait before it tries again, and 0 when it did not ask.
-	RetryAfter time.Duration
-}
-```
-
-EmailError reports that PostHog did not queue the email or return its status, or that the client could not tell whether it did. Every error that Emails returns is an \*EmailError; read it with errors.As.
-
-Branch on Code, PostHog's stable error code such as "recipient\_suppressed", or an SDK code such as "network\_error" or "missing\_app\_host". Name is its coarse category. The error never holds the secret key or the request body.
-
-#### `EmailError.Error`
-
-```go
-func (e *EmailError) Error() string
-```
-
-#### `EmailError.Unwrap`
-
-```go
-func (e *EmailError) Unwrap() error
-```
-
-Unwrap returns the cause, such as a network error, context.DeadlineExceeded, ErrSDKDisabled or ErrClosed.
-
-### `EmailErrorName`
-
-```go
-type EmailErrorName string
-```
-
-EmailErrorName is a coarse category of an EmailError, for code that branches on the kind of failure rather than the exact code. The names follow Resend's error names, so code moved from Resend keeps working.
-
-```go
-const (
-	// EmailErrorValidation: PostHog or the client refused the email as sent,
-	// such as an unverified sender, a suppressed recipient or an argument the
-	// client checks before any request.
-	EmailErrorValidation EmailErrorName = "validation_error"
-	// EmailErrorMissingAPIKey: the client has no secret key, or PostHog
-	// refused it.
-	EmailErrorMissingAPIKey EmailErrorName = "missing_api_key"
-	// EmailErrorInvalidPermission: the secret key lacks the scope.
-	EmailErrorInvalidPermission EmailErrorName = "invalid_permission"
-	// EmailErrorNotFound: no template or email with this ID, or the API is not
-	// enabled for the project. On Attachments it can also mean this PostHog
-	// can't take attachments yet; the client can't tell which.
-	EmailErrorNotFound EmailErrorName = "not_found"
-	// EmailErrorConcurrentIdempotentRequests: a send with the same idempotency
-	// key is still in flight.
-	EmailErrorConcurrentIdempotentRequests EmailErrorName = "concurrent_idempotent_requests"
-	// EmailErrorInvalidIdempotentRequest: the idempotency key was used with
-	// another request.
-	EmailErrorInvalidIdempotentRequest EmailErrorName = "invalid_idempotent_request"
-	// EmailErrorRateLimitExceeded: PostHog, or file storage for an upload,
-	// rate limited the request.
-	EmailErrorRateLimitExceeded EmailErrorName = "rate_limit_exceeded"
-	// EmailErrorMonthlyQuotaExceeded: the project is over its email quota.
-	EmailErrorMonthlyQuotaExceeded EmailErrorName = "monthly_quota_exceeded"
-	// EmailErrorDailyQuotaExceeded: the project uploaded as many attachment
-	// bytes as it can today, counted in UTC. Files PostHog already has don't
-	// count, and emails without new attachments still go out.
-	EmailErrorDailyQuotaExceeded EmailErrorName = "daily_quota_exceeded"
-	// EmailErrorServiceUnavailable: PostHog, file storage for an upload, or
-	// the network was unavailable.
-	EmailErrorServiceUnavailable EmailErrorName = "service_unavailable"
-	// EmailErrorApplication: anything else.
-	EmailErrorApplication EmailErrorName = "application_error"
-)
-```
-
-### `EmailStatus`
-
-```go
-type EmailStatus struct {
-	// ID is the message ID that Send returned.
-	ID string
-	// Status is "queued", "sent", "failed", "delivered", "bounced" or
-	// "complained" today. Later SDK versions can see values this list does not
-	// have yet.
-	Status string
-	// CreatedAt is when PostHog queued the email.
-	CreatedAt time.Time
-	// StatusAt is when the email reached its current status.
-	StatusAt time.Time
-	// Reason says why a failed email was not sent, such as "provider_error" or
-	// "recipient_suppressed", or gives the bounce type of a bounced email:
-	// "hard", "soft" or "unknown". It is empty otherwise.
-	Reason string
-}
-```
-
-EmailStatus is what happened to an email that Emails.Send queued.
-
-### `EmailTracking`
-
-```go
-type EmailTracking struct {
-	// contains filtered or unexported fields
-}
-```
-
-EmailTracking says what PostHog tracks for a CodeEmail. Make one with EmailTrackingOn, EmailTrackingOff or EmailTrackingWith.
-
-#### `EmailTracking.MarshalJSON`
-
-```go
-func (t EmailTracking) MarshalJSON() ([]byte, error)
-```
-
-MarshalJSON encodes the tracking as true, false or an object of the kinds that are set.
-
-#### `posthog.EmailTrackingOff`
-
-```go
-func EmailTrackingOff() *EmailTracking
-```
-
-EmailTrackingOff turns off every kind of tracking, including kinds PostHog adds later. PostHog then can't count the email's opens and clicks, and captures no engagement events.
-
-#### `posthog.EmailTrackingOn`
-
-```go
-func EmailTrackingOn() *EmailTracking
-```
-
-EmailTrackingOn tracks opens and clicks and captures engagement events. Use it only when the email's links are safe to send through a redirect.
-
-#### `posthog.EmailTrackingWith`
-
-```go
-func EmailTrackingWith(options EmailTrackingOptions) *EmailTracking
-```
-
-EmailTrackingWith sets each kind of tracking on its own.
-
-### `EmailTrackingOptions`
-
-```go
-type EmailTrackingOptions struct {
-	// Opens says whether PostHog adds its open pixel to count opens. Nil
-	// means true. With Opens false, PostHog counts no clicks, and refuses
-	// Clicks true.
-	Opens *bool `json:"opens,omitempty"`
-	// Clicks says whether PostHog rewrites the email's links to count clicks.
-	// Nil means true when the email isn't Sensitive and false when it is.
-	// Turn it on only when the links are safe to send through a redirect, so
-	// not for a login or password reset link. A link with a data-ph-no-track
-	// attribute is never rewritten.
-	Clicks *bool `json:"clicks,omitempty"`
-	// Engagement says whether PostHog captures the email's engagement events,
-	// such as opens and clicks, as events of the recipient. Nil means true.
-	Engagement *bool `json:"engagement,omitempty"`
-}
-```
-
-EmailTrackingOptions turns each kind of tracking on or off. A nil field keeps its default.
-
-### `EmailWarning`
-
-```go
-type EmailWarning struct {
-	Code    string
-	Message string
-	Fix     string
-}
-```
-
-EmailWarning is a warning PostHog returned with a queued email.
-
-### `Emails`
-
-```go
-type Emails interface {
-	// Send queues one email, from a TemplateEmail made in PostHog or from a
-	// CodeEmail your code rendered. A result means PostHog queued the email,
-	// not that it was delivered.
-	Send(ctx context.Context, email Email) (*SendEmailResult, error)
-
-	// Get reads the status of an email that Send queued, for 30 days after the
-	// send. The error code is "not_found" when no email of the project has the
-	// ID, when the email is older than 30 days, or for a few seconds after the
-	// send.
-	Get(ctx context.Context, messageID string) (*EmailStatus, error)
-}
-```
-
-Emails sends transactional email, such as a password reset or a receipt, to one recipient per call, and reads the status of an email it sent.
-
-It needs Config.SecretKey, a project secret API key (phs\_...) with the transactional\_email:write scope, the "Send transactional email" preset in your project settings. A key with only transactional\_email:read can read statuses but not send. Keys made with hog\_flow:write still work. Requests go to Config.AppHost, or to the PostHog Cloud app host of Config.Endpoint.
-
-Every error is an \*EmailError. Network errors, rate limits, an idempotency key in flight and an unavailable service are retried up to Config.EmailRequestMaxRetries times, with the same idempotency key.
 
 ### `EnqueueClient`
 
 ```go
 type EnqueueClient interface {
 	// Enqueue queues a message to be sent by the client when the conditions for a batch
-	// upload are met.
-	// This is the main method you'll be using, a typical flow would look like
-	// this:
+	// upload are met. This is the main method you'll use:
 	//
-	//	client, err := posthog.New(apiKey)
+	//	client, err := posthog.NewWithConfig(apiKey, posthog.Config{
+	//		Endpoint: "https://us.i.posthog.com",
+	//	})
 	//	if err != nil {
-	//	    return err
+	//		return err
 	//	}
-	//	...
-	//	client.Enqueue(posthog.Capture{ ... })
-	//	...
-	//	client.Close()
+	//	defer client.Close()
+	//	_ = client.Enqueue(posthog.Capture{DistinctId: "user_123", Event: "signed_up"})
 	//
-	// Enqueue returns an error if the message could not be queued, which happens
-	// when the client is closed, the message is invalid, or the in-memory queue
-	// is full (ErrQueueFull) -- in the latter case the message is dropped rather
-	// than blocking the caller. A full-queue drop is reported only through this
-	// returned error, not through Callback.Failure.
+	// Enqueue returns an error if the message couldn't be queued: ErrClosed when closed,
+	// FieldError when required fields are blank, ErrSDKDisabled when disabled, or
+	// ErrQueueFull when the in-memory queue is full. A full-queue drop returns ErrQueueFull
+	// without blocking and isn't reported through Callback.Failure.
 	//
 	// Bulk or backfill workloads that can enqueue faster than the client uploads
 	// should check the returned error for ErrQueueFull and throttle or retry (or
-	// raise Config.MaxQueueSize); otherwise events are dropped, not delayed.
+	// raise Config.MaxQueueSize), otherwise events are dropped rather than delayed.
+	// Enqueue never reroutes $ai_ events to the AI lane; use Client.EnqueueAI instead.
 	Enqueue(Message) error
 }
 ```
@@ -2250,6 +2652,8 @@ MarshalJSON lets users add extra keys (via Custom) to the event's JSON output ne
 ```go
 func (ctx ExceptionInApiProperties) ToProperties() Properties
 ```
+
+ToProperties returns the cached system properties ($os, $go\_version, and when available $os\_version and $os\_distro).
 
 ### `ExceptionItem`
 
@@ -2361,6 +2765,21 @@ type FeatureFlagPayload struct {
 	PersonProperties Properties
 	// GroupProperties overrides group properties used during flag evaluation, keyed by group type.
 	GroupProperties map[string]Properties
+	// PersonPropertyKeysKnownAbsent lists person property keys the caller knows the person
+	// does not have. Local evaluation treats a listed key as absent even when
+	// PersonProperties has a value for it. For a supported operator, is_not_set and the
+	// negated operators (is_not, not_icontains, not_starts_with, not_ends_with, not_regex)
+	// match, and every other operator does not, without a remote fallback and without
+	// reading the condition value. An unsupported operator, or an omitted or null
+	// condition value, stays unresolved and can still fall back to /flags.
+	// Keys starting with __posthog_person_metadata__ are ignored. Remote /flags requests
+	// send the list as person_property_keys_known_absent. At most 1000 keys, counting duplicates;
+	// a longer list fails validation with a ConfigError and nothing is evaluated.
+	PersonPropertyKeysKnownAbsent []string
+	// GroupPropertyKeysKnownAbsent lists, per group type, group property keys the caller
+	// knows the group does not have. A key applies only to its own group type and
+	// otherwise follows PersonPropertyKeysKnownAbsent. At most 1000 keys per group type.
+	GroupPropertyKeysKnownAbsent map[string][]string
 	// OnlyEvaluateLocally prevents fallback to remote /flags requests.
 	OnlyEvaluateLocally bool
 	// SendFeatureFlagEvents controls whether $feature_flag_called is captured.
@@ -2385,6 +2804,21 @@ type FeatureFlagPayloadNoKey struct {
 	PersonProperties Properties
 	// GroupProperties overrides group properties used during flag evaluation, keyed by group type.
 	GroupProperties map[string]Properties
+	// PersonPropertyKeysKnownAbsent lists person property keys the caller knows the person
+	// does not have. Local evaluation treats a listed key as absent even when
+	// PersonProperties has a value for it. For a supported operator, is_not_set and the
+	// negated operators (is_not, not_icontains, not_starts_with, not_ends_with, not_regex)
+	// match, and every other operator does not, without a remote fallback and without
+	// reading the condition value. An unsupported operator, or an omitted or null
+	// condition value, stays unresolved and can still fall back to /flags.
+	// Keys starting with __posthog_person_metadata__ are ignored. Remote /flags requests
+	// send the list as person_property_keys_known_absent. At most 1000 keys, counting duplicates;
+	// a longer list fails validation with a ConfigError and nothing is evaluated.
+	PersonPropertyKeysKnownAbsent []string
+	// GroupPropertyKeysKnownAbsent lists, per group type, group property keys the caller
+	// knows the group does not have. A key applies only to its own group type and
+	// otherwise follows PersonPropertyKeysKnownAbsent. At most 1000 keys per group type.
+	GroupPropertyKeysKnownAbsent map[string][]string
 	// OnlyEvaluateLocally prevents fallback to remote /flags requests.
 	OnlyEvaluateLocally bool
 	// SendFeatureFlagEvents is reserved for parity with single-flag payloads.
@@ -2407,7 +2841,8 @@ type FeatureFlagResult struct {
 	Enabled bool
 
 	// RawPayload is the serialized JSON payload associated with the flag variant.
-	// Nil if no payload is configured.
+	// Nil if no payload is configured, or if the configured payload is not valid
+	// JSON, in which case the SDK logs a warning and reports no payload.
 	// Use GetPayloadAs to unmarshal the payload into a specific type.
 	RawPayload *string
 
@@ -2550,6 +2985,10 @@ type Filter struct {
 	Multivariate *Variants `json:"multivariate"`
 	// Holdout contains the experiment holdout configuration, when the flag has one.
 	Holdout *Holdout `json:"holdout"`
+	// FeatureEnrollment marks an early-access feature flag. The person's opt-in, stored in
+	// the person property `$feature_enrollment/<flag key>`, decides the flag before
+	// holdouts and release conditions.
+	FeatureEnrollment bool `json:"feature_enrollment"`
 	// Payloads maps flag values or variant keys to raw JSON payloads.
 	Payloads map[string]json.RawMessage `json:"payloads"`
 	// DecodedPayloads holds pre-decoded string versions of Payloads.
@@ -2663,6 +3102,9 @@ type FlagProperty struct {
 	Negation bool `json:"negation"`
 	// DependencyChain tracks feature flag dependencies while evaluating nested flag properties.
 	DependencyChain []string `json:"dependency_chain"`
+	// GroupTypeIndex is the group type a "group" filter reads. When nil, the filter
+	// reads the group type its condition aggregates on.
+	GroupTypeIndex *int `json:"group_type_index,omitempty"`
 }
 ```
 
@@ -2752,6 +3194,10 @@ type FlagsRequestData struct {
 	DisableGeoIP bool `json:"geoip_disable,omitempty"`
 	// FlagKeysToEvaluate asks the server to evaluate only these flag keys when non-empty.
 	FlagKeysToEvaluate []string `json:"flag_keys_to_evaluate,omitempty"`
+	// PersonPropertyKeysKnownAbsent lists person property keys the caller knows are absent.
+	PersonPropertyKeysKnownAbsent []string `json:"person_property_keys_known_absent,omitempty"`
+	// GroupPropertyKeysKnownAbsent lists, per group type, group property keys the caller knows are absent.
+	GroupPropertyKeysKnownAbsent map[string][]string `json:"group_property_keys_known_absent,omitempty"`
 }
 ```
 
@@ -2783,6 +3229,21 @@ func (r *FlagsResponse) UnmarshalJSON(data []byte) error
 ```
 
 UnmarshalJSON implements custom unmarshaling to handle both v3 and v4 formats
+
+### `GetFlagOptions`
+
+```go
+type GetFlagOptions struct {
+	// SendFeatureFlagEvents controls whether this read sends
+	// $feature_flag_called. Nil sends it, as GetFlag does. When false the
+	// read sends nothing and leaves the event dedupe untouched, so a later
+	// read that sends events still reports the flag. The flag still counts as
+	// accessed for OnlyAccessed.
+	SendFeatureFlagEvents *bool
+}
+```
+
+GetFlagOptions are the per-read options of FeatureFlagEvaluations.GetFlagWithOptions.
 
 ### `GroupIdentifyInApi`
 
@@ -2901,26 +3362,41 @@ func (e *InconclusiveMatchError) Error() string
 
 Error returns the inconclusive match message.
 
+### `IsEnabledOptions`
+
+```go
+type IsEnabledOptions struct {
+	// SendFeatureFlagEvents controls whether this read sends
+	// $feature_flag_called. Nil sends it, as IsEnabled does. When false the
+	// read sends nothing and leaves the event dedupe untouched, so a later
+	// read that sends events still reports the flag. The flag still counts as
+	// accessed for OnlyAccessed.
+	SendFeatureFlagEvents *bool
+}
+```
+
+IsEnabledOptions are the per-read options of FeatureFlagEvaluations.IsEnabledWithOptions.
+
 ### `Logger`
 
 ```go
 type Logger interface {
-	// Debugf is called by PostHog client to log debug messages about the
+	// Debugf is called by PostHog clients to log debug messages about the
 	// operations they perform. Messages logged by this method are usually
-	// tagged with an `DEBUG` log level in common logging libraries.
+	// tagged with a `DEBUG` log level in common logging libraries.
 	Debugf(format string, args ...interface{})
 
-	// Logf is called by PostHog client to log regular messages about the
+	// Logf is called by PostHog clients to log regular messages about the
 	// operations they perform. Messages logged by this method are usually
 	// tagged with an `INFO` log level in common logging libraries.
 	Logf(format string, args ...interface{})
 
-	// Warnf is called by PostHog client to log warning messages about
+	// Warnf is called by PostHog clients to log warning messages about
 	// the operations they perform. Messages logged by this method are usually
-	// tagged with an `WARN` log level in common logging libraries.
+	// tagged with a `WARN` log level in common logging libraries.
 	Warnf(format string, args ...interface{})
 
-	// Errorf is called by PostHog clients call this method to log errors
+	// Errorf is called by PostHog clients to log errors
 	// they encounter while sending events to the backend servers.
 	// Messages logged by this method are usually tagged with an `ERROR` log
 	// level in common logging libraries.
@@ -3007,7 +3483,7 @@ NewOptions creates an empty Options map for fluent construction.
 type Properties map[string]interface{}
 ```
 
-Properties is used to represent properties in messages that support it. It is a free-form object so the application can set any value it sees fit but a few helper method are defined to make it easier to instantiate properties with common fields. Here's a quick example of how this type is meant to be used:
+Properties is used to represent properties in messages that support it. It is a free-form object so the application can set any value it sees fit but a few helper methods are defined to make it easier to instantiate properties with common fields. Here's a quick example of how this type is meant to be used:
 
 ```go
 posthog.Capture{
@@ -3049,11 +3525,11 @@ NewProperties creates an empty Properties map for fluent construction.
 func SlogAttrsAsProperties(_ context.Context, r slog.Record) Properties
 ```
 
-SlogAttrsAsProperties is a convenience implementation of the fn passed to WithPropertiesFn. It copies every slog.Record attribute into a Properties map, so log fields flow onto the captured exception event verbatim.
+SlogAttrsAsProperties is a convenience implementation of the fn passed to WithPropertiesFn. It copies every slog.Record attribute into a Properties map, resolving LogValuer values and converting groups to nested maps.
 
 Usage: posthog.WithPropertiesFn(posthog.SlogAttrsAsProperties)
 
-Note: this ships all attrs to PostHog — make sure none contain sensitive data, or write a filtering fn instead.
+Note: this ships all attrs to PostHog. Make sure none contain sensitive data, or write a filtering fn instead.
 
 ### `PropertyGroup`
 
@@ -3135,7 +3611,7 @@ RequestContextOption customizes request context middleware.
 func WithCapturePanics(client EnqueueClient) RequestContextOption
 ```
 
-WithCapturePanics configures request context middleware to capture downstream panics as PostHog exception events using client, then re-panic with the original value.
+WithCapturePanics configures request context middleware to capture downstream panics as PostHog exception events using client, then re-panic with the original value. Captured panic events set $exception\_source to "panic" and $response\_status\_code to the written 4xx/5xx status, or 500 when no error status was written yet.
 
 #### `posthog.WithCaptureTracingHeaders`
 
@@ -3186,22 +3662,6 @@ func (e *RequiresServerEvaluationError) Error() string
 
 Error returns the reason server-side evaluation is required.
 
-### `SendEmailResult`
-
-```go
-type SendEmailResult struct {
-	// ID is the queued email's message ID.
-	ID string
-	// Replayed is true when PostHog had already accepted this idempotency key
-	// and returned the first send's result.
-	Replayed bool
-	// Warnings are logged through Config.Logger as well.
-	Warnings []EmailWarning
-}
-```
-
-SendEmailResult is an email that PostHog queued.
-
 ### `SendFeatureFlagsBool`
 
 ```go
@@ -3238,6 +3698,15 @@ type SendFeatureFlagsOptions struct {
 	PersonProperties Properties
 	// GroupProperties provides explicit group properties for flag evaluation.
 	GroupProperties map[string]Properties
+	// PersonPropertyKeysKnownAbsent lists person property keys known to be absent.
+	// See FeatureFlagPayload.PersonPropertyKeysKnownAbsent. A list over the limit is
+	// logged as an error, and the event is sent without $feature/<key> properties
+	// and with an empty $active_feature_flags.
+	PersonPropertyKeysKnownAbsent []string
+	// GroupPropertyKeysKnownAbsent lists, per group type, group property keys known to be absent.
+	// See FeatureFlagPayload.GroupPropertyKeysKnownAbsent. An over-limit list is handled
+	// like PersonPropertyKeysKnownAbsent.
+	GroupPropertyKeysKnownAbsent map[string][]string
 }
 ```
 
@@ -3449,34 +3918,6 @@ type StackTraceExtractor interface {
 ```
 
 StackTraceExtractor produces a stack trace for the current goroutine to enrich captured exceptions with call-site context.
-
-### `TemplateEmail`
-
-```go
-type TemplateEmail struct {
-	// To is one recipient email address.
-	To string
-	// TemplateID is the UUID of the template.
-	TemplateID string
-	// TemplateData fills the template's {{ variables.* }} placeholders.
-	TemplateData map[string]interface{}
-	// DistinctID is the recipient's distinct ID in your product. The email's
-	// events go to this person. Without it, they go to a person whose distinct
-	// ID is the email address.
-	DistinctID string
-	// IdempotencyKey is 1 to 255 visible ASCII characters. A send with a key
-	// that PostHog already accepted queues nothing and returns the first send's
-	// result. Without it, the client makes a UUID that covers its own retries.
-	// Pass a key derived from what the email is for, such as
-	// "welcome:user_123", to cover retries outside this call too.
-	IdempotencyKey string
-	// MaxRetries overrides Config.EmailRequestMaxRetries for this send.
-	// Ptr(0) turns retries off.
-	MaxRetries *int
-}
-```
-
-TemplateEmail sends an email template made transactional in PostHog, by its ID. The template sets its own sender, subject and content, and follows the project's engagement setting.
 
 ### `Ticker`
 

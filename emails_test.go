@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -205,6 +206,49 @@ func TestEmailsSendCodeLeavesOutUnsetFields(t *testing.T) {
 		"subject":      "Your digest",
 		"text":         "Plain text only",
 	}, server.received()[0].Body)
+}
+
+func TestEmailsSendCodeHeadersAndTags(t *testing.T) {
+	server := newEmailServer(t, accepted("msg_1"))
+	client := newEmailClient(t, server)
+
+	_, err := client.Emails().Send(context.Background(), CodeEmail{
+		To:          "user@example.com",
+		TemplateKey: "order-shipped",
+		Subject:     "Your order shipped",
+		Text:        "On its way",
+		Headers:     map[string]string{"X-Entity-Ref-ID": "order-1234"},
+		Tags:        map[string]string{"plan": "pro", "flow": "order-shipped"},
+	})
+
+	require.NoError(t, err)
+	body := server.received()[0].Body
+	require.Equal(t, map[string]interface{}{"X-Entity-Ref-ID": "order-1234"}, body["headers"])
+	require.Equal(t, map[string]interface{}{"plan": "pro", "flow": "order-shipped"}, body["tags"])
+}
+
+func TestEmailsSendCodeLeavesOutEmptyHeadersAndTags(t *testing.T) {
+	server := newEmailServer(t, accepted("msg_1"))
+	client := newEmailClient(t, server)
+
+	_, err := client.Emails().Send(context.Background(), CodeEmail{
+		To: "user@example.com", TemplateKey: "digest", Subject: "Your digest", Text: "Plain text only",
+		Headers: map[string]string{},
+		Tags:    map[string]string{},
+	})
+
+	require.NoError(t, err)
+	require.NotContains(t, server.received()[0].Body, "headers")
+	require.NotContains(t, server.received()[0].Body, "tags")
+}
+
+func TestEmailsTemplateEmailTakesNoHeadersOrTags(t *testing.T) {
+	// The spec refuses headers and tags on a template send; Go refuses them at
+	// compile time, as long as TemplateEmail has no such fields.
+	for _, field := range []string{"Headers", "Tags"} {
+		_, ok := reflect.TypeOf(TemplateEmail{}).FieldByName(field)
+		require.False(t, ok, "TemplateEmail must not take %s", field)
+	}
 }
 
 func TestEmailsSendCodeCopies(t *testing.T) {
@@ -555,6 +599,7 @@ func TestEmailsSendChecksArguments(t *testing.T) {
 		{name: "template key too long", email: code(func(e *CodeEmail) { e.TemplateKey = strings.Repeat("k", 401) }), code: "invalid_template_key", field: "TemplateKey"},
 		{name: "no subject", email: code(func(e *CodeEmail) { e.Subject = "" }), code: "invalid_form", field: "Subject"},
 		{name: "no html or text", email: code(func(e *CodeEmail) { e.HTML = "" }), code: "invalid_form", field: "HTML"},
+		{name: "a category", email: code(func(e *CodeEmail) { e.Category = "newsletter" }), code: "invalid_form", field: "Category"},
 		{name: "blank reply-to", email: code(func(e *CodeEmail) { e.ReplyTo = []string{"a@example.com", " "} }), code: "invalid_reply_to", field: "ReplyTo"},
 		{name: "blank cc", email: code(func(e *CodeEmail) { e.Cc = []string{""} }), code: "invalid_cc", field: "Cc"},
 		{name: "blank bcc", email: code(func(e *CodeEmail) { e.Bcc = []string{"a@example.com", "\t"} }), code: "invalid_bcc", field: "Bcc"},
@@ -593,6 +638,44 @@ func TestEmailsSendChecksArguments(t *testing.T) {
 			require.Equal(t, tt.code, emailErr.Code)
 			require.Equal(t, EmailErrorValidation, emailErr.Name)
 			require.Equal(t, tt.field, emailErr.Field)
+			require.Empty(t, server.received())
+		})
+	}
+}
+
+func TestEmailsSendPointsACategoryToWorkflows(t *testing.T) {
+	tests := []struct {
+		name  string
+		email CodeEmail
+	}{
+		{
+			name:  "before other checks",
+			email: CodeEmail{To: " ", TemplateKey: "monthly-news", Subject: "This month", Category: "newsletter"},
+		},
+		{
+			name: "with attachment before upload",
+			email: CodeEmail{
+				To:          "user@example.com",
+				TemplateKey: "monthly-news",
+				Subject:     "This month",
+				HTML:        "<p>Hi</p>",
+				Category:    "newsletter",
+				Attachments: []EmailAttachment{{Filename: "a.txt", Content: []byte("hi")}},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := newEmailServer(t)
+			client := newEmailClient(t, server)
+
+			_, err := client.Emails().Send(context.Background(), tt.email)
+
+			emailErr := requireEmailError(t, err)
+			require.Equal(t, "invalid_form", emailErr.Code)
+			require.Equal(t, "Category", emailErr.Field)
+			require.Equal(t, "Code-sent emails are transactional only.", emailErr.Why)
+			require.Equal(t, "Send marketing email through a PostHog workflow.", emailErr.Fix)
 			require.Empty(t, server.received())
 		})
 	}

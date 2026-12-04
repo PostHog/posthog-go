@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -45,6 +46,15 @@ var (
 
 // Emails sends transactional email, such as a password reset or a receipt, to
 // one recipient per call, and reads the status of an email it sent.
+// CodeEmail.Headers and CodeEmail.Tags need 2.11.0 and are not on v1, and
+// CodeEmail.Category was added in 2.9.0, sent by releases before the one whose
+// CHANGELOG.md deprecates it, and refused by that release and later ones;
+// every other field works on every v2 release. On v1, Emails needs 1.40.0 or
+// later, CodeEmail.Sensitive and CodeEmail.Tracking need 1.43.0, and
+// CodeEmail.Cc, CodeEmail.Bcc and CodeEmail.Attachments need 1.44.0. Every v1
+// release and v2 releases before 2.1.1 call /api/projects/@current/messaging/,
+// which is going away; update to 2.1.1 or later. From 2.1.1, a self-hosted
+// PostHog older than 2026-11-18 answers with a 404.
 //
 // It needs Config.SecretKey, a project secret API key (phs_...) with the
 // transactional_email:write scope, the "Send transactional email" preset in
@@ -52,9 +62,15 @@ var (
 // statuses but not send. Keys made with hog_flow:write still work. Requests go
 // to Config.AppHost, or to the PostHog Cloud app host of Config.Endpoint.
 //
-// Every error is an *EmailError. Network errors, rate limits, an idempotency
-// key in flight and an unavailable service are retried up to
-// Config.EmailRequestMaxRetries times, with the same idempotency key.
+// Every error is an *EmailError. The client retries a network error or
+// timeout, a 409 with the code idempotency_key_in_flight, a 429 other than
+// a quota error, a 503, and an attachment upload that file storage throttled
+// or could not serve. It retries up to Config.EmailRequestMaxRetries times, 2
+// by default. Before retry n, counting from 0, it waits about 2^n seconds
+// with 20% jitter, at most 30 seconds, or the Retry-After that PostHog sent
+// when that is longer. A Retry-After over 30 seconds returns the error at
+// once. Every attempt of a send carries the same idempotency key, so a retry
+// never queues a second email.
 //
 // A send with ScheduledAt waits until that time, at most 7 days ahead. Only
 // PostHog Cloud schedules emails: on any other app host, such as a
@@ -71,13 +87,19 @@ type Emails interface {
 	// Send queues one email, from a TemplateEmail made in PostHog or from a
 	// CodeEmail your code rendered, or schedules it when it has a
 	// ScheduledAt. A result means PostHog queued or scheduled the email, not
-	// that it was delivered; its Status says which.
+	// that it was delivered; its Status says which. An argument the client
+	// checks, such as a TemplateID that isn't a UUID, fails before any
+	// request. A network_error or a 503 doesn't mean that PostHog didn't
+	// queue the email: retry with the same IdempotencyKey. Only a key you set
+	// can be reused; without one, each Send makes a new key, so a second Send
+	// can queue the email twice.
 	Send(ctx context.Context, email Email) (*SendEmailResult, error)
 
 	// Get reads the status of an email that Send queued, for 30 days after the
 	// send. The error code is "not_found" when no email of the project has the
 	// ID, when the email is older than 30 days, or for a few seconds after the
-	// send.
+	// send. The client doesn't retry not_found, so right after a send, try
+	// again after a short wait before you treat the email as missing.
 	Get(ctx context.Context, messageID string) (*EmailStatus, error)
 }
 
@@ -88,7 +110,9 @@ type Email interface {
 
 // TemplateEmail sends an email template made transactional in PostHog, by its
 // ID. The template sets its own sender, subject and content, and follows the
-// project's engagement setting.
+// project's engagement setting. A template made in PostHog sends transactional
+// email only: PostHog refuses a send of a template in a marketing category with
+// the error code "marketing_template".
 type TemplateEmail struct {
 	// To is one recipient email address.
 	To string
@@ -104,10 +128,12 @@ type TemplateEmail struct {
 	// that PostHog already accepted queues nothing and returns the first send's
 	// result. Without it, the client makes a UUID that covers its own retries.
 	// Pass a key derived from what the email is for, such as
-	// "welcome:user_123", to cover retries outside this call too.
+	// "welcome:user_123", to cover retries outside this call too. PostHog
+	// keeps a key for 7 days after it queues the email, so finish every retry
+	// within 7 days, or a later one can send the email twice.
 	IdempotencyKey string
-	// MaxRetries overrides Config.EmailRequestMaxRetries for this send.
-	// Ptr(0) turns retries off.
+	// MaxRetries overrides Config.EmailRequestMaxRetries for this send, 0 to
+	// 9. Ptr(0) turns retries off.
 	MaxRetries *int
 	// ScheduledAt sends the email at this time instead of now, at most 7 days
 	// ahead, on PostHog Cloud only. PostHog keeps the time to the
@@ -134,14 +160,16 @@ type CodeEmail struct {
 	// logs and status group under it in PostHog. Letters, digits, hyphens and
 	// underscores, at most 400.
 	TemplateKey string
-	Subject     string
+	// Subject is the email subject line.
+	Subject string
 	// HTML is the HTML body. Set HTML, Text or both.
 	HTML string
 	// Text is the plain-text body. Without it, PostHog derives it from HTML.
 	Text string
 	// From is a verified sender, such as "Acme <security@example.com>".
 	// Without it, PostHog sends from the project's default sender.
-	From    string
+	From string
+	// ReplyTo lists addresses that receive replies to the email.
 	ReplyTo []string
 	// Cc are bare addresses, such as "finance@example.com", that get a copy
 	// the other recipients see. At most 10.
@@ -180,6 +208,41 @@ type CodeEmail struct {
 	//
 	// Deprecated: Use Tracking with EmailTrackingOptions.Engagement.
 	CaptureEngagement *bool
+	// Headers are header names and values that PostHog puts on the email
+	// itself, not on the HTTP request, such as
+	// {"X-Entity-Ref-ID": "order-1234"}. At most 8, each name once, ignoring
+	// case. A name is at most 77 letters, digits and hyphens: In-Reply-To,
+	// References, List-Unsubscribe, List-Unsubscribe-Post, List-Id, or an X-
+	// header other than X-PostHog- and X-SES- headers. A value is 1 to 870
+	// ASCII characters with no control characters, such as line breaks or
+	// tabs. Only an X- header takes non-ASCII text, at most 200 UTF-8 bytes.
+	// A header that PostHog sets itself keeps PostHog's value. PostHog refuses
+	// other headers with the code invalid_header. The client sends Headers as
+	// given and leaves out an empty map. TemplateEmail takes no headers, and
+	// the test sender refuses them with sandbox_fields_unsupported. Until
+	// PostHog turns headers on for the project, it refuses them with
+	// field_not_accepted. Added in posthog-go 2.11.0.
+	Headers map[string]string
+	// Tags label the email's events, such as {"plan": "pro"}. At most 10. A
+	// name is 1 to 64 letters, digits, underscores (_) and hyphens (-), and
+	// starts with a letter or digit. A value is 1 to 256 of the same
+	// characters. PostHog adds them as $email_tags to the email's sent,
+	// delivered, opened, clicked and bounced events, such as
+	// $workflows_email_sent, so you can break them down by
+	// properties.$email_tags.plan. PostHog refuses other tags with the code
+	// invalid_tag. The client sends Tags as given and leaves out an empty
+	// map. TemplateEmail takes no tags, and the test sender refuses them with
+	// sandbox_fields_unsupported. Until PostHog turns tags on for the
+	// project, it refuses them with field_not_accepted. Added in posthog-go
+	// 2.11.0.
+	Tags map[string]string
+	// Category is refused: code-sent emails are transactional only, so Send
+	// returns an EmailError with the code "invalid_form" and the field
+	// "Category" before any other check or request, and sends no email. Send
+	// marketing email through a PostHog workflow.
+	//
+	// Deprecated: Leave Category empty.
+	Category string
 	// DistinctID is the recipient's distinct ID in your product. The email's
 	// events go to this person. Without it, they go to a person whose distinct
 	// ID is the email address.
@@ -187,11 +250,13 @@ type CodeEmail struct {
 	// IdempotencyKey is 1 to 255 visible ASCII characters. See
 	// TemplateEmail.IdempotencyKey.
 	IdempotencyKey string
-	// MaxRetries overrides Config.EmailRequestMaxRetries for this send.
-	// Ptr(0) turns retries off.
+	// MaxRetries overrides Config.EmailRequestMaxRetries for this send and its
+	// attachment uploads, 0 to 9. Ptr(0) turns retries off.
 	MaxRetries *int
 	// ScheduledAt sends the email at this time instead of now. See
-	// TemplateEmail.ScheduledAt.
+	// TemplateEmail.ScheduledAt. The minute for sending now counts from the
+	// first request that sends the email, after Attachments upload, and an
+	// app host other than PostHog Cloud uploads no attachment.
 	ScheduledAt time.Time
 }
 
@@ -282,9 +347,12 @@ type SendEmailResult struct {
 
 // EmailWarning is a warning PostHog returned with a queued email.
 type EmailWarning struct {
-	Code    string
+	// Code is PostHog's machine-readable warning code.
+	Code string
+	// Message describes the warning.
 	Message string
-	Fix     string
+	// Fix suggests how to address the warning, when present.
+	Fix string
 }
 
 // EmailStatus is what happened to an email that Emails.Send queued.
@@ -323,21 +391,23 @@ type templateEmailBody struct {
 }
 
 type codeEmailBody struct {
-	To                string         `json:"to"`
-	TemplateKey       string         `json:"template_key"`
-	Subject           string         `json:"subject"`
-	HTML              string         `json:"html,omitempty"`
-	Text              string         `json:"text,omitempty"`
-	From              string         `json:"from,omitempty"`
-	ReplyTo           []string       `json:"reply_to,omitempty"`
-	Cc                []string       `json:"cc,omitempty"`
-	Bcc               []string       `json:"bcc,omitempty"`
-	Attachments       []attachment   `json:"attachments,omitempty"`
-	Sensitive         *bool          `json:"sensitive,omitempty"`
-	Tracking          *EmailTracking `json:"tracking,omitempty"`
-	CaptureEngagement *bool          `json:"capture_engagement,omitempty"`
-	DistinctID        string         `json:"distinct_id,omitempty"`
-	ScheduledAt       string         `json:"scheduled_at,omitempty"`
+	To                string            `json:"to"`
+	TemplateKey       string            `json:"template_key"`
+	Subject           string            `json:"subject"`
+	HTML              string            `json:"html,omitempty"`
+	Text              string            `json:"text,omitempty"`
+	From              string            `json:"from,omitempty"`
+	ReplyTo           []string          `json:"reply_to,omitempty"`
+	Cc                []string          `json:"cc,omitempty"`
+	Bcc               []string          `json:"bcc,omitempty"`
+	Attachments       []attachment      `json:"attachments,omitempty"`
+	Sensitive         *bool             `json:"sensitive,omitempty"`
+	Tracking          *EmailTracking    `json:"tracking,omitempty"`
+	CaptureEngagement *bool             `json:"capture_engagement,omitempty"`
+	Headers           map[string]string `json:"headers,omitempty"`
+	Tags              map[string]string `json:"tags,omitempty"`
+	DistinctID        string            `json:"distinct_id,omitempty"`
+	ScheduledAt       string            `json:"scheduled_at,omitempty"`
 }
 
 func (e TemplateEmail) prepare() (emailSend, *EmailError) {
@@ -366,6 +436,12 @@ func (e TemplateEmail) prepare() (emailSend, *EmailError) {
 }
 
 func (e CodeEmail) prepare() (emailSend, *EmailError) {
+	if e.Category != "" {
+		err := invalidEmail("invalid_form", "Category", "Send doesn't take a Category, so no email was sent.")
+		err.Why = "Code-sent emails are transactional only."
+		err.Fix = "Send marketing email through a PostHog workflow."
+		return emailSend{}, err
+	}
 	if err := checkRecipient(e.To); err != nil {
 		return emailSend{}, err
 	}
@@ -411,6 +487,8 @@ func (e CodeEmail) prepare() (emailSend, *EmailError) {
 		Sensitive:         e.Sensitive,
 		Tracking:          e.Tracking,
 		CaptureEngagement: e.CaptureEngagement,
+		Headers:           e.Headers,
+		Tags:              e.Tags,
 		DistinctID:        e.DistinctID,
 		ScheduledAt:       formatScheduledAt(scheduledAt),
 	})
@@ -471,15 +549,17 @@ func newEmailSend(body []byte, idempotencyKey string, maxRetries *int, scheduled
 // a send carries the same idempotency key, and it tracks requests in flight so
 // that Close waits for them.
 type emailSender struct {
-	disabled     bool
-	appHost      string
-	secretKey    string
-	timeout      time.Duration
-	maxRetries   int
-	migratedFrom string
-	http         http.Client
-	logger       Logger
-	backoff      func(attempt int) time.Duration
+	disabled bool
+	// clientDisabled is the owning client's runtime Disable state.
+	clientDisabled *atomic.Bool
+	appHost        string
+	secretKey      string
+	timeout        time.Duration
+	maxRetries     int
+	migratedFrom   string
+	http           http.Client
+	logger         Logger
+	backoff        func(attempt int) time.Duration
 	// now is the client's clock, which times how long an upload URL lives.
 	now func() time.Time
 	// allowInsecureUploads lets attachments upload to an http URL.
@@ -642,8 +722,8 @@ func (s *emailSender) Get(ctx context.Context, messageID string) (*EmailStatus, 
 
 // encodeEmailBody encodes a request body with the standard library, keeping
 // HTML as written. goccy/go-json's MarshalNoEscape hides its argument from
-// escape analysis, so a body built on the stack can move while it encodes;
-// the Go 1.21 race tests caught it reading such a body as garbage.
+// escape analysis, so a body built on the stack can move while it encodes
+// and be read as garbage ("found bad pointer in Go heap" on Go 1.21-1.26).
 func encodeEmailBody(body interface{}) ([]byte, error) {
 	var buf bytes.Buffer
 	encoder := json.NewEncoder(&buf)
@@ -666,7 +746,7 @@ func isNilEmail(email Email) bool {
 // start admits one request into the in-flight set, or says why it can't run.
 // The caller calls finish when the request has settled.
 func (s *emailSender) start(nothingDone, keyNeeded string) (finish func(), err *EmailError) {
-	if s.disabled {
+	if s.disabled || (s.clientDisabled != nil && s.clientDisabled.Load()) {
 		return nil, newEmailError("client_disabled", "The PostHog client is disabled, so "+nothingDone+".", ErrSDKDisabled)
 	}
 	s.mu.Lock()

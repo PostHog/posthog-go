@@ -1,28 +1,37 @@
 # Getting started
 
-The Go SDK runs on your server, on Go 1.21 or later.
+The Go SDK runs on your server and requires Go 1.24 or later.
 
-To send your first event, create a client with your project token and host from your [project settings](https://app.posthog.com/project/settings), then call `Enqueue` with a `Capture`.
+Create one client with the project token and host from your [project settings](https://app.posthog.com/project/settings). Call `Enqueue` with a `Capture` to send your first event.
 
-The client queues events and sends them in batches, so call `Close` before your program exits, or the last events are lost.
+The client queues events and sends them in batches, so call `Close` before your program exits. If you don't, the last events are lost.
 
-Install the module (Go 1.21 or later):
+## Install
 
 ```bash
-go get github.com/posthog/posthog-go
+go get github.com/posthog/posthog-go/v2
 ```
 
-Create a client with your project API key, send an event, and close the client to flush the queue:
+## Initialize and capture
+
+Create one client for your server's lifetime, check the error from `NewWithConfig`, and close it on exit. Use `https://eu.i.posthog.com` for EU Cloud.
 
 ```go
 package main
 
-import "github.com/posthog/posthog-go"
+import (
+	"log"
+
+	"github.com/posthog/posthog-go/v2"
+)
 
 func main() {
-	client, _ := posthog.NewWithConfig("<ph_project_api_key>", posthog.Config{
-		Endpoint: "<ph_client_api_host>",
+	client, err := posthog.NewWithConfig("<ph_project_api_key>", posthog.Config{
+		Endpoint: "https://us.i.posthog.com",
 	})
+	if err != nil {
+		log.Fatal(err)
+	}
 	defer client.Close() // flushes queued events
 
 	client.Enqueue(posthog.Capture{
@@ -32,3 +41,76 @@ func main() {
 	})
 }
 ```
+
+## Share context across HTTP requests
+
+Wrap your `net/http` handler with `NewRequestContextMiddleware` to put user, session, and request metadata on `r.Context()`. Downstream captures, exceptions, and flag evaluations share that context.
+
+```go
+handler := posthog.NewRequestContextMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ctx := posthog.WithRequestContext(r.Context(), posthog.RequestContext{
+		DistinctId: userID, // override with your authenticated user ID
+	})
+
+	flags, err := posthog.EvaluateFlagsWithContext(ctx, client, posthog.EvaluateFlagsPayload{})
+	if err == nil && flags.IsEnabled("new-checkout") {
+		// branch on flag
+	}
+
+	_ = posthog.EnqueueWithContext(ctx, client, posthog.Capture{
+		Event: "checkout_started",
+		Flags: flags.OnlyAccessed(),
+	})
+}))
+```
+
+The middleware attaches `$current_url`, `$request_method`, `$request_path`, `$user_agent`, and `$ip`. It also reads `X-PostHog-Distinct-Id` and `X-PostHog-Session-Id` by default.
+
+Pass `WithCapturePanics(client)` to capture handler panics as exceptions before re-panicking.
+
+Calls inside a request context inherit these fields:
+
+| Call | Inherited from `RequestContext` |
+| --- | --- |
+| `EnqueueWithContext` (`Capture`, `Exception`) | `DistinctId` (else personless UUID by default), `SessionId` (`$session_id`), `Properties`, `Options` |
+| `EnqueueWithContext` (`Identify`, `Alias`) | `SessionId` (`$session_id`), `Properties` (into `EventProperties`), `Options` (never `DistinctId` or `process_person_profile`) |
+| `EnqueueWithContext` (`GroupIdentify`) | `DistinctId` (else `$<Type>_<Key>`), `Properties` (into `EventProperties`), `Options` (never `SessionId` or `process_person_profile`) |
+| `EvaluateFlagsWithContext` | `DistinctId` when empty (never generates a personless ID, returns `ErrNoDistinctID`) |
+
+Tracing headers are untrusted client data, so don't treat them as authentication. Pass an authenticated `DistinctId` for authorization or sensitive decisions, or disable header capture with `WithCaptureTracingHeaders(false)` while keeping request metadata.
+
+## Flush in short-lived runtimes
+
+Serverless Go runtimes (AWS Lambda, Cloud Run) can freeze right after a handler returns. Reuse one client across invocations and call `client.FlushWithContext(ctx)` before returning.
+
+Save `Close()` or `CloseWithContext(ctx)` for process exit. After `Close`, `Enqueue`, `EnqueueAI`, `Flush`, `FlushWithContext`, configured flag reloads, and repeated `Close` calls return `ErrClosed`, and `Emails()` requests fail with `client_closed`.
+
+## Handle delivery errors
+
+`Enqueue` only returns synchronous queue or validation errors (`ErrClosed`, `FieldError`, `ErrQueueFull`, or `ErrSDKDisabled`). When the queue is full, `Enqueue` drops the event, returns `ErrQueueFull`, and doesn't trigger `Callback.Failure`.
+
+Async delivery failures, per-event capture drops (including HTTP 200 partial rejections), and local serialization or size errors go to `Config.Callback`. Inspect them with `errors.As`:
+
+```go
+func (c myCallback) Failure(msg posthog.APIMessage, err error) {
+	var eventErr *posthog.CaptureEventError
+	var reqErr *posthog.CaptureRequestError
+	var localErr *posthog.CaptureLocalError
+
+	switch {
+	case errors.As(err, &eventErr):
+		// One event rejected on HTTP 200 (Result "drop" or retries exhausted)
+	case errors.As(err, &reqErr):
+		// Whole batch request failed (HTTP status, redirect, or network error)
+	case errors.As(err, &localErr):
+		// Refused before sending (unwraps ErrMessageTooBig and serialization errors)
+	}
+}
+```
+
+## Companion modules
+
+Optional integrations live in separate Go modules in this repository, so they don't add dependencies to the core module:
+
+- **OpenTelemetry (`github.com/posthog/posthog-go/otel/v2`).** Exports AI spans (`SpanProcessor`, `Exporter`) and attaches PostHog context IDs to application spans (`ContextSpanProcessor`, `NewRequestContextMiddleware`).
+- **MCP analytics (`github.com/posthog/posthog-go/v2/posthogmcp`, `posthogmcpsdk/v2`, `posthogmcpgo/v2`).** Instruments Model Context Protocol tool calls and server events.

@@ -277,7 +277,6 @@ func TestFeatureFlagCalledEventLibLayers(t *testing.T) {
 	}
 	for _, minimal := range []bool{true, false} {
 		for _, tc := range cases {
-			minimal, tc := minimal, tc
 			t.Run(fmt.Sprintf("minimal=%t/%s", minimal, tc.name), func(t *testing.T) {
 				t.Parallel()
 				body := make(chan []byte, 1)
