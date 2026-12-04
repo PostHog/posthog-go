@@ -44,7 +44,7 @@ You can run your Go app against a local build of `posthog-go` by updating your a
 ```go
 module example/posthog-go-app
 
-go 1.22.5
+go 1.24
 
 require github.com/posthog/posthog-go/v2 v2.0.0
 

@@ -445,13 +445,10 @@ func makeHttpClient(transport http.RoundTripper, timeout time.Duration) http.Cli
 		transport = t
 	}
 
-	httpClient := http.Client{
+	return http.Client{
 		Transport: transport,
+		Timeout:   timeout,
 	}
-	if supportsTimeout(transport) {
-		httpClient.Timeout = timeout
-	}
-	return httpClient
 }
 
 func cloneMessageProperties(properties Properties) Properties {

@@ -18,7 +18,6 @@ func TestGroupFlagWithEmptyGroupKeyIsFalse(t *testing.T) {
 	t.Parallel()
 	emptyKey := Groups{"company": ""}
 	for _, localOnly := range []bool{true, false} {
-		localOnly := localOnly
 		t.Run("local only "+strconv.FormatBool(localOnly), func(t *testing.T) {
 			t.Parallel()
 			client, capture, remoteCalls := newUnresolvedFlagsClient(t, companyCheckoutDefinitions(false), remoteCheckoutEnabled)
@@ -78,7 +77,6 @@ func TestMixedTargetingSkipsGroupConditionWithEmptyGroupKey(t *testing.T) {
 		{"person condition matches with group properties", map[string]Properties{"company": {"plan": "enterprise"}}, "test@example.com", true},
 	}
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			var decideCalls atomic.Int32
@@ -161,7 +159,6 @@ func TestGroupFlagWithUsableGroupKeyIsUnchanged(t *testing.T) {
 		{"usable key without the needed group properties", companyCheckoutDefinitions(false, needsPlan), Groups{"company": "acme"}, nil, UnresolvedFlagReasonMissingContext},
 	}
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			client, _, remoteCalls := newUnresolvedFlagsClient(t, tt.definitions, remoteNoFlags)
@@ -203,7 +200,6 @@ func TestGroupFlagWithoutGroupKeyEvaluatesPersonConditions(t *testing.T) {
 		"person condition only":                             companyFlagWithConditions("", explicitPersonConditionPlanPro),
 		"skipped group condition before a person condition": companyFlagWithConditions("", companyConditionForEveryone, explicitPersonConditionPlanPro),
 	} {
-		definitions := definitions
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			for _, groups := range []Groups{nil, {"company": ""}} {
@@ -250,7 +246,6 @@ func TestDeviceBucketedGroupFlagPersonConditionUsesSuppliedDeviceID(t *testing.T
 		"device id outside the rollout":              {deviceCheckout(false, personCondition(50)), "device-4", false},
 	}
 	for name, tt := range tests {
-		tt := tt
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			client, _, remoteCalls := newUnresolvedFlagsClient(t, tt.definitions, remoteNoFlags)
@@ -309,7 +304,6 @@ func TestGroupFlagHoldoutWithoutGroupKeyIsMissingContext(t *testing.T) {
 		"group condition":  companyFlagWithConditions(holdout50, companyConditionForEveryone),
 		"person condition": companyFlagWithConditions(holdout50, explicitPersonConditionPlanPro),
 	} {
-		definitions := definitions
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			for _, groups := range []Groups{nil, {"company": ""}} {
