@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -19,8 +20,11 @@ const (
 	// A JSON string never holds a raw newline, so one cut off by a tool's or
 	// the spec's pre-scan cut ends at the line or the text instead of
 	// swallowing prose up to the next quote.
-	jsonStringValue = `"(?:[^"\\\n]|\\.)*(?:"|\\?(?m:$))`
+	jsonStringChar  = `(?:[^"\\\n]|\\.)`
+	jsonStringValue = `"` + jsonStringChar + `*(?:"|\\?(?m:$))`
 	jsonScalarValue = jsonStringValue + `|-?\d[\d.eE+-]*|true|false`
+	// What a cut can leave of a bare array item: a sign, or the start of a literal.
+	jsonCutArrayItem = `(?:t(?:ru?)?|f(?:a(?:ls?)?)?|n(?:ul?)?|-)`
 )
 
 var (
@@ -32,7 +36,7 @@ var (
 	// a sensitive key is a member inside a string instead of a map key. The key
 	// is decoded before matching, so `"pass\u0077ord"` counts. Values that nest
 	// objects, and JSON inside a JSON string, are out of scope.
-	jsonMemberPattern = regexp.MustCompile(`("((?:[^"\\\n]|\\.)*)"\s*:\s*)(?:` + jsonScalarValue + `|\[(?:\s*(?:` + jsonScalarValue + `|null)\s*,?)*\s*(?:\]|$))`)
+	jsonMemberPattern = regexp.MustCompile(`("(` + jsonStringChar + `*)"\s*:\s*)(?:` + jsonScalarValue + `|\[(?:\s*(?:` + jsonScalarValue + `|null)\s*,?)*\s*(?:\]|` + jsonCutArrayItem + `?\n?$))`)
 	base64DataPrefix  = regexp.MustCompile(`(?i)^data:[^,\s]*;base64,`)
 	// A data URL header that runs past the whole sample: its encoding is
 	// unknown, so it is treated as binary rather than read from unbounded text.
@@ -421,30 +425,179 @@ func isBinaryBlob(value string) bool {
 // redactCredentials runs before the URL pass, because rewriting a URL changes
 // the text these detectors match: it percent-encodes the `/` in front of a
 // `?ref=/phx_...` token, and can grow a word past the known-format scan window.
+//
+// A PEM block holds spaces, so the words on either side of it are judged
+// apart, as they were before the block became one marker.
 func redactCredentials(value string) string {
-	value = redactSensitiveJSONMembers(value)
-	return redactSecretTokens(postHogTokenPattern.ReplaceAllString(value, redactedValue))
+	pieces := redactPEMAndSensitiveJSONMembers(value)
+	for i, piece := range pieces {
+		pieces[i] = redactSecretTokens(postHogTokenPattern.ReplaceAllString(piece, redactedValue))
+	}
+	return strings.Join(pieces, redactedValue)
 }
 
-// redactSensitiveJSONMembers replaces the value of each JSON member whose
-// decoded key is sensitive with "[redacted]", keeping the JSON valid.
-func redactSensitiveJSONMembers(value string) string {
-	var result strings.Builder
-	last := 0
+// A redactionSpan is a range of the original text to replace. A member span
+// stands for a JSON value, so it owns the quotes around the replacement. A PEM
+// span owns none, so the quotes of the string it sits in stay where they are.
+type redactionSpan struct {
+	start, end int
+	quoted     bool
+}
+
+// redactPEMAndSensitiveJSONMembers finds PEM blocks and sensitive JSON members
+// on the original text and redacts their union. It returns the text between
+// the PEM blocks, for the caller to join with the marker. A member ends at a
+// raw newline, so redacting members first would leave the rest of a block
+// written on lines of its own under a sensitive key.
+func redactPEMAndSensitiveJSONMembers(value string) []string {
+	spans := pemBlocks(value)
 	for _, match := range jsonMemberPattern.FindAllStringSubmatchIndex(value, -1) {
 		prefixEnd, keyStart, keyEnd := match[3], match[4], match[5]
-		if !sensitiveKeyPattern.MatchString(decodeJSONKey(value[keyStart:keyEnd])) {
-			continue
+		if sensitiveKeyPattern.MatchString(decodeJSONKey(value[keyStart:keyEnd])) {
+			spans = append(spans, redactionSpan{start: prefixEnd, end: match[1], quoted: true})
 		}
-		result.WriteString(value[last:prefixEnd])
-		result.WriteString(`"` + redactedValue + `"`)
-		last = match[1]
 	}
-	if last == 0 {
-		return value
+	if len(spans) == 0 {
+		return []string{value}
 	}
-	result.WriteString(value[last:])
-	return result.String()
+	slices.SortFunc(spans, func(a, b redactionSpan) int { return a.start - b.start })
+
+	var pieces []string
+	var piece strings.Builder
+	last := 0
+	for i := 0; i < len(spans); {
+		merged := spans[i]
+		opensQuote := merged.quoted
+		for i++; i < len(spans) && spans[i].start < merged.end; i++ {
+			if spans[i].end > merged.end {
+				merged.end, merged.quoted = spans[i].end, spans[i].quoted
+			}
+		}
+		piece.WriteString(value[last:merged.start])
+		if opensQuote {
+			piece.WriteString(`"` + redactedValue)
+			if merged.quoted {
+				piece.WriteByte('"')
+			}
+		} else {
+			pieces = append(pieces, piece.String())
+			piece.Reset()
+		}
+		last = merged.end
+	}
+	piece.WriteString(value[last:])
+	return append(pieces, piece.String())
+}
+
+// pemBlocks finds each PEM block. One that opens inside a JSON string ends with
+// that string, so it never takes the quote and brackets that close it. A block
+// that stops anywhere else, such as a raw newline or a quote followed by more
+// text, was in plain text, where a quote is only a character.
+func pemBlocks(value string) []redactionSpan {
+	var spans []redactionSpan
+	inString, escaped := false, false
+	for pos := 0; ; {
+		header := pemHeaderPattern.FindStringIndex(value[pos:])
+		if header == nil {
+			return spans
+		}
+		start, bodyStart := pos+header[0], pos+header[1]
+		for i := pos; i < start; i++ {
+			switch c := value[i]; {
+			case c == '\n':
+				inString, escaped = false, false
+			case escaped:
+				escaped = false
+			case inString && c == '\\':
+				escaped = true
+			case c == '"':
+				inString = !inString
+			}
+		}
+		body := value[bodyStart:]
+		length, closedByString := 0, false
+		if inString {
+			length = len(pemBodyInStringPattern.FindString(body))
+		}
+		if inString && length == 0 {
+			length = len(pemCutInStringPattern.FindString(body))
+			inString = jsonStringEndPattern.MatchString(body[length:])
+			closedByString = inString && length < len(body)
+		}
+		if !inString {
+			length = len(pemBodyPattern.FindString(body))
+		}
+		pos, escaped = bodyStart+length, false
+		spans = append(spans, redactionSpan{start: start, end: pos})
+		if closedByString {
+			var lines []redactionSpan
+			lines, pos, inString = pemLinesInLaterStrings(value, pos)
+			if inString {
+				spans = append(spans, lines...)
+			} else {
+				spans[len(spans)-1].end = pos
+			}
+		}
+	}
+}
+
+// pemLinesInLaterStrings carries on a block whose JSON string closed at from,
+// before its footer, as a key split into an array of lines does. When a footer
+// comes before the next header, every string value up to it is redacted, and
+// the keys and punctuation between them stay. A footer outside a string means
+// the text was plain after all, and the whole way to it goes. Without a footer
+// before the next header, the lines that follow in the same array are still
+// redacted, since the footer may sit past a cut.
+func pemLinesInLaterStrings(value string, from int) (lines []redactionSpan, end int, inString bool) {
+	marker := pemMarkerPattern.FindStringIndex(value[from:])
+	if marker == nil || strings.HasPrefix(value[from+marker[0]:], pemHeaderStart) {
+		stop := len(value)
+		if marker != nil {
+			stop = from + marker[0]
+		}
+		return pemFollowingArrayStrings(value[:stop], from)
+	}
+	footerStart, footerEnd := from+marker[0], from+marker[1]
+	open, escaped := from, false
+	inString = true
+	for i := from; i < footerStart; i++ {
+		switch c := value[i]; {
+		case escaped:
+			escaped = false
+		case inString && c == '\\':
+			escaped = true
+		case c != '"':
+		case !inString:
+			inString, open = true, i+1
+		default:
+			inString = false
+			if open < i && !jsonKeyEndPattern.MatchString(value[i+1:]) {
+				lines = append(lines, redactionSpan{start: open, end: i})
+			}
+		}
+	}
+	if !inString {
+		return nil, footerEnd, false
+	}
+	return append(lines, redactionSpan{start: open, end: footerEnd}), footerEnd, true
+}
+
+// pemFollowingArrayStrings redacts the strings that follow, in the same array,
+// the one that closed at from. A string followed by a colon is a key of the
+// enclosing object, so the array has ended and the lines with it. It reports
+// from as the closing quote of the last line, for the caller to carry on from.
+func pemFollowingArrayStrings(value string, from int) (lines []redactionSpan, end int, inString bool) {
+	lines, end = []redactionSpan{}, from
+	for end < len(value) {
+		after := end + 1
+		loc := jsonNextStringPattern.FindStringSubmatchIndex(value[after:])
+		if loc == nil || jsonKeyEndPattern.MatchString(value[after+loc[1]:]) {
+			return lines, end, true
+		}
+		lines = append(lines, redactionSpan{start: after + loc[2], end: after + loc[3]})
+		end = after + loc[3]
+	}
+	return lines, end, true
 }
 
 func decodeJSONKey(key string) string {
@@ -493,37 +646,57 @@ func isSecretWord(word string) bool {
 // keeping the first limit bytes would let redactions that shrink the start pull
 // a split match into what is kept.
 func boundedFreeText(value string, limit int) string {
-	if len(value) <= limit+scanMarginBytes {
+	scanEnd := limit + scanMarginBytes
+	if len(value) <= scanEnd {
 		return truncateUTF8(sanitizeFreeText(value), limit)
 	}
 	if isBinaryBlob(value) {
 		return binaryRedactedValue
 	}
-	withMargin := sanitizeFreeText(prefixUTF8(value, limit+scanMarginBytes))
+	withMargin := sanitizeFreeText(prefixUTF8(value, scanEnd))
+	if start, unfinished := unfinishedCredentialStart(value, scanEnd, limit); unfinished {
+		return truncateUTF8(commonPrefix(withMargin, sanitizeFreeText(value[:start]))+redactedValue+truncationSuffix, limit)
+	}
 	atLimit := sanitizeFreeText(prefixUTF8(value, limit))
-	kept := withoutOpenURLAuthority(commonPrefix(withMargin, atLimit))
-	return truncateUTF8(kept+truncationSuffix, limit)
+	return truncateUTF8(commonPrefix(withMargin, atLimit)+truncationSuffix, limit)
 }
 
-// withoutOpenURLAuthority drops a trailing URL whose authority runs to the end
-// of value. Both scans cut before such a URL's `@` can show, so neither redacted
-// its user info, and agreeing on a prefix that stops inside an authority proves
-// nothing about the part past the cut. The URL sanitizer reads a query or
-// fragment value once decoded, so the last word is also checked once decoded,
-// and an encoded URL opened there drops the whole word.
-func withoutOpenURLAuthority(value string) string {
-	if start, open := openURLAuthority(value); open {
-		return value[:start]
+// unfinishedCredentialStart returns where the word crossing the cut at scanEnd
+// starts, when limit keeps that start and the word opens a credential neither
+// scan saw the end of. The common-prefix argument holds only for a match no
+// longer than the margin.
+func unfinishedCredentialStart(value string, scanEnd, limit int) (start int, unfinished bool) {
+	head := prefixUTF8(value, scanEnd)
+	if next, _ := utf8.DecodeRuneInString(value[len(head):]); isPythonSpace(next) {
+		return 0, false
 	}
-	wordStart := 0
-	if space := strings.LastIndexFunc(value, isPythonSpace); space >= 0 {
-		_, size := utf8.DecodeRuneInString(value[space:])
-		wordStart = space + size
+	if space := strings.LastIndexFunc(head, isPythonSpace); space >= 0 {
+		_, size := utf8.DecodeRuneInString(head[space:])
+		start = space + size
 	}
-	if _, open := openURLAuthority(string(percentDecode(value[wordStart:]))); open {
-		return value[:wordStart]
+	if start >= limit {
+		return 0, false
 	}
-	return value
+	if opensCredentialAwaitingItsEnd(head[start:]) {
+		return start, true
+	}
+	return 0, false
+}
+
+// opensCredentialAwaitingItsEnd reports whether word opens a credential that
+// matches only once its far end shows: a JWT its second `.`, URL user info its
+// `@`. The URL sanitizer decodes query and fragment values, so the word is also
+// checked once decoded.
+func opensCredentialAwaitingItsEnd(word string) bool {
+	if strings.Contains(word, jwtOpening) {
+		return true
+	}
+	for _, text := range []string{word, string(percentDecode(word))} {
+		if _, open := openURLAuthority(text); open {
+			return true
+		}
+	}
+	return false
 }
 
 // openURLAuthority reports where the last URL in value starts and whether its
