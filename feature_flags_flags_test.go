@@ -81,7 +81,6 @@ func TestFlags(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		test := test // Capture loop variable for Go 1.21 compatibility
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if serveCaptureOK(w, r) {
 				return
@@ -179,7 +178,7 @@ func TestFlags(t *testing.T) {
 			}{
 				{name: "GetFeatureFlagPayload", flagKey: "enabled-flag", expected: `{"foo": 1}`},
 				{name: "GetFeatureFlagPayload", flagKey: "disabled-flag", expected: ""}, // Incorrectly returns "" for disabled flags
-				{name: "GetFeatureFlagPayload", flagKey: "multi-variate-flag", expected: "this is the payload"},
+				{name: "GetFeatureFlagPayload", flagKey: "multi-variate-flag", expected: `"this is the payload"`},
 				{name: "GetFeatureFlagPayload", flagKey: "non-existent-flag", expected: ""}, // Incorrectly returns "" for non-existent flags
 			}
 
@@ -323,7 +322,7 @@ func TestFeatureFlagErrorOnCapturedEvents(t *testing.T) {
 			if serveCaptureOK(w, r) {
 				return
 			}
-			w.Write([]byte(`{"flags": {}, "requestId": "req-123", "quota_limited": ["feature_flags"]}`))
+			w.Write([]byte(`{"flags": {}, "requestId": "req-123", "quotaLimited": ["feature_flags"]}`))
 		}))
 		defer server.Close()
 
@@ -349,7 +348,7 @@ func TestFeatureFlagErrorOnCapturedEvents(t *testing.T) {
 			w.Write([]byte(`{
 				"flags": {},
 				"requestId": "req-123",
-				"quota_limited": ["feature_flags"]
+				"quotaLimited": ["feature_flags"]
 			}`))
 		}))
 		defer server.Close()
@@ -612,7 +611,6 @@ func TestGetFeatureFlagResult(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		test := test
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if serveCaptureOK(w, r) {
 				return
@@ -702,7 +700,7 @@ func TestGetFeatureFlagResult(t *testing.T) {
 				t.Error("Expected Enabled to be true for multivariate flag")
 			}
 
-			if result.RawPayload == nil || *result.RawPayload != "this is the payload" {
+			if result.RawPayload == nil || *result.RawPayload != `"this is the payload"` {
 				t.Errorf("Expected RawPayload to be 'this is the payload', got: %v", result.RawPayload)
 			}
 

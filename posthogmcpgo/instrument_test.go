@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"regexp"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/client"
@@ -192,6 +193,7 @@ func TestInstrumentCapturesToolCallEndToEnd(t *testing.T) {
 		"$mcp_protocol_version": "2025-11-25",
 		"$mcp_resource_name": "weather",
 		"$mcp_response": {"content": [{"type": "text", "text": "Sunny, 22C"}]},
+		"$mcp_session_source": "generated",
 		"$mcp_server_name": "weather-server",
 		"$mcp_server_version": "1.2.3",
 		"$mcp_source": "posthog_mcp_analytics",
@@ -557,6 +559,42 @@ func TestInstrumentEventOptions(t *testing.T) {
 			// The call is still captured, without the resolver's options.
 			assert.NotContains(t, calls[0].Options, "process_person_profile")
 			assert.NotContains(t, exceptions[0].Options, "process_person_profile")
+		})
+	}
+}
+
+// marshalCounter counts how often a payload value is serialized.
+type marshalCounter struct{ calls *atomic.Int32 }
+
+func (c marshalCounter) MarshalJSON() ([]byte, error) {
+	c.calls.Add(1)
+	return []byte(`"counted"`), nil
+}
+
+func TestInstrumentSkipsSerializingTheResultWhenResponsesAreOff(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		captured     bool
+		wantResponse bool
+	}{
+		{name: "captured", captured: true, wantResponse: true},
+		{name: "off", captured: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// mcp-go's in-process client serializes the result once itself.
+			const clientSerializations = 1
+			serializations := &atomic.Int32{}
+			result := mcp.NewToolResultText("Sunny, 22C")
+			result.StructuredContent = marshalCounter{serializations}
+			queue := &fakeQueue{}
+			c := connectInProcess(t, newInstrumentedServer(queue, weatherTool(), &weatherHandler{result: result},
+				WithCaptureResponses(test.captured)))
+
+			_, err := callTool(t, c, "weather", map[string]any{"city": "Melbourne"})
+			require.NoError(t, err)
+
+			assert.Equal(t, test.wantResponse, queue.onlyToolCall(t)["$mcp_response"] != nil)
+			assert.Equal(t, test.wantResponse, serializations.Load() > clientSerializations)
 		})
 	}
 }

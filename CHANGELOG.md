@@ -1,5 +1,164 @@
 ## Unreleased
 
+## 2.13.1
+
+### Patch Changes
+
+- 59c97cf: `GetRemoteConfigPayload` keeps the flag key within one URL path segment. It percent-encodes the key, so a key with `/`, `?`, `#` or `%` no longer changes the request path or query, and it returns an error without sending a request for a key that is empty, `.` or `..`.
+
+## 2.13.0
+
+### Minor Changes
+
+- 36af540: Raise the minimum supported Go version to 1.24 (`go 1.24` in `go.mod`). Go 1.24 is the first release with post-quantum TLS key exchange (`X25519MLKEM768`), which PostHog's servers accept. Apps get it by default when their own `go.mod` declares `go 1.24` or later, or sets `godebug tlsmlkem=1`. `go get` raises your module's `go` line to 1.24, which also changes Go's language and GODEBUG defaults for your app (for example per-iteration loop variables, `asynctimerchan`, and `tlsmlkem`).
+
+## 2.12.3
+
+### Patch Changes
+
+- ad3ab94: Fix a crash (`found bad pointer in Go heap` or a nil pointer panic) when local flag evaluation compares `exact` or `is_not` properties that hold lists or objects while other goroutines run. String encoding in that comparison no longer uses go-json's `MarshalNoEscape`.
+  
+  Local `exact` and `is_not` matching on lists and objects no longer escapes `<`, `>`, `&`, U+2028 or U+2029 inside strings, so it now matches the flags service.
+
+## 2.12.2
+
+### Patch Changes
+
+- 2b110fd: Minimal `$feature_flag_called` events keep the ingestion inputs `$ip`, `$raw_user_agent`, `$host`, `$timezone` and `$cookieless_extra` whenever the full event carries them. A flag read from an `EvaluateFlagsWithContext` snapshot with request context keeps the request's `$ip`, so with GeoIP enabled (`DisableGeoIP: posthog.Ptr(false)`) the flag call no longer gets the server's GeoIP location. `GetFeatureFlag`, `IsFeatureEnabled`, `GetFeatureFlagResult`, `GetFeatureFlagPayload` and `EvaluateFlags` don't read request context, so their minimal events carry `$ip` only when the app sets it, for example in `DefaultEventProperties`. A flag call in cookieless mode keeps the cookieless inputs the app attaches. `$current_url` and the other request properties are still stripped.
+
+## 2.12.1
+
+### Patch Changes
+
+- 400eb9c: Deprecate `CodeEmail.Category`. Code-sent emails are staying strictly transactional, and the server feature flag for categories on code sends is off. A `CodeEmail` that sets `Category` is now refused with `invalid_form` before any request and never sends the field; send marketing email through a PostHog workflow. Sends without `Category` are unchanged.
+
+## 2.12.0
+
+### Minor Changes
+
+- f3f1f9a: Disable and enable a client at runtime with the new `Disabler` interface (`client.(posthog.Disabler)`). While disabled, capture, feature flag and email methods send nothing and return `ErrSDKDisabled`. Messages queued before `Disable` are still delivered. A client built with `Config.Disabled` and a valid project API key now starts disabled and turns on with `Enable()`. It makes no requests and loads no flag definitions until the first `Enable()`. A client without a valid project API key stays disabled.
+
+### Patch Changes
+
+- 568a67d: Local evaluation now matches every `person` or `group` filter inside a dynamic cohort against the person properties and `PersonPropertyKeysKnownAbsent`, as the flags service does. This applies whatever the condition aggregates on and whatever the filter's `group_type_index`. A `group` filter in a cohort used to read the group properties of the condition's group, so a cohort in a group-aggregated condition could match on a group property the flags service never reads for cohorts.
+- 607ee3b: Local evaluation no longer buckets a device-bucketed flag on the distinct id or an empty device id when `DeviceId` is missing. A person condition whose result depends on the hash is now inconclusive with `missing_context`, so the flag falls back to `/flags` or is reported as unresolved, matching the flags service.
+- 9f09a12: `GetFeatureFlagResult` with `OnlyEvaluateLocally` now returns a nil result alongside the error when local evaluation is inconclusive, instead of a result with `Enabled: false`. The `$feature_flag_called` event for that read now reports no response instead of `false`.
+
+## 2.11.0
+
+### Minor Changes
+
+- 0885b53: Add `CodeEmail.Headers` and `CodeEmail.Tags`. `Headers` puts email headers, such as `X-Entity-Ref-ID`, on a code send. `Tags` labels the email's events, which PostHog returns as `$email_tags`. The client leaves out an empty map, and PostHog checks the names, values and limits.
+
+## 2.10.1
+
+### Patch Changes
+
+- e90ddea: Feature flag payloads that aren't valid JSON now read as no payload instead of being returned as a raw string. `GetFeatureFlagPayload`, `GetFeatureFlagResult().RawPayload` and `EvaluateFlags(...).GetFlagPayload` return the empty payload and log a warning when a flag's stored payload can't be parsed, so callers no longer receive a string that `json.Unmarshal` (or `GetPayloadAs`) is guaranteed to reject. The flag's value and other flags' payloads are unaffected.
+
+## 2.10.0
+
+### Minor Changes
+
+- 2316d8d: Add `PersonPropertyKeysKnownAbsent` and `GroupPropertyKeysKnownAbsent` to `FeatureFlagPayload`, `FeatureFlagPayloadNoKey`, `EvaluateFlagsPayload` and `SendFeatureFlagsOptions`. They list property keys you know a person or group doesn't have. Local evaluation treats a listed key as absent, even when you also pass a value for it. For a supported operator, `is_not_set` and the negated operators (`is_not`, `not_icontains`, `not_starts_with`, `not_ends_with`, `not_regex`) match, and every other operator doesn't, with no `/flags` fallback and without reading the condition value, so an invalid pattern or a malformed number, date or version doesn't change the result. An unsupported operator, or an omitted or null condition value, stays unresolved and can still fall back to `/flags`. Group keys only apply to their own group type. Remote `/flags` requests send the lists as `person_property_keys_known_absent` and `group_property_keys_known_absent`. Each list allows at most 1000 keys, per group type for groups. A longer list returns a `ConfigError` without evaluating or sending the request. For `Capture`, the error is logged and the event is sent without `$feature/<key>` properties and with an empty `$active_feature_flags`.
+- 2316d8d: Add an optional `GroupTypeIndex` field to `FlagProperty`. This is an additive public field. A `group` condition filter with a `group_type_index` now reads the properties and known-absent keys of that group type, as the flags service does, instead of those of the group its condition aggregates on. When that group's key isn't passed, the supplied properties for it count as complete, so a missing key is absent. When the index has no group type in the mapping, the filter doesn't match if the call passes any group context, and otherwise reads no properties.
+
+### Patch Changes
+
+- 2316d8d: A `$feature_enrollment/<flag key>` person property listed in `PersonPropertyKeysKnownAbsent` now means the person isn't enrolled, even when a value is also passed, so the flag's holdout and release conditions decide it, as the flags service does.
+- 2316d8d: Local evaluation now evaluates a flag dependency in its own context, as the flags service does. A dependency on a flag with a different aggregation used to fall back to `/flags`. It now resolves locally with its own aggregation, properties, known-absent keys and bucketing identifier (the group key for a group-aggregated flag). A group-aggregated dependency whose group isn't passed is evaluated as it would be directly. Dependency evaluation nested more than 100 levels deep, such as through a cycle the dependency chains don't report, is inconclusive. A `group` filter in a cohort with an omitted or null `group_type_index` now uses the known-absent keys of the group type its condition aggregates on.
+- 2316d8d: Local evaluation now matches the flags service in four more cases. A `group` condition filter without a `group_type_index` in a person-aggregated condition is an unsupported definition and falls back to `/flags`, instead of matching person properties. A filter whose `type` is omitted, null or empty is a person filter, including for known-absent keys and in group-aggregated conditions. A mixed-targeting group condition with a group key but no group properties evaluates its filters instead of always being unresolved. When a listed `$feature_enrollment/<flag key>` key skips enrollment and a holdout can't be decided, an unsupported filter in the release conditions is reported as `unsupported_definition`.
+- 2316d8d: Local evaluation now treats an empty group key in `Groups` as no group key, as the flags service does. Conditions on that group type, in a flag or a flag dependency, are skipped instead of matching or bucketing on the empty key, without a `/flags` fallback.
+- 2316d8d: Local evaluation of a group-aggregated flag without a usable key for its group type now skips only the conditions on that group type, as the flags service does. A condition with `"aggregation_group_type_index": null` targets the person and is still evaluated, also when the flag is a dependency, so the flag can be `true`. With a group key, such a condition now reads person properties instead of the group's. A holdout that excludes anyone on a group flag without its group key is now inconclusive with `missing_context` and falls back to `/flags`, because the flags service would bucket it on an empty key.
+- 2316d8d: Local evaluation now skips a group-aggregated flag's conditions on its group type when the call doesn't pass a key for that group type, as the flags service does, so a flag with only such conditions resolves `false`. It used to be inconclusive and fall back to `/flags`, or return an error with `OnlyEvaluateLocally`. A group key passed without the group properties a condition needs is still inconclusive and can still fall back to `/flags`. A flag with experience continuity is still unresolved.
+- 2316d8d: Local evaluation now reads a `person` filter in a group-aggregated condition, at the top of the condition or in a cohort, from the person properties and person known-absent keys, as the flags service does. It used to read the group's properties, so a person filter could match on a group property of the same name.
+
+## 2.9.1
+
+### Patch Changes
+
+- ca9945f: Preserve structured slog attributes on captured exceptions by resolving LogValuer values and encoding groups as nested properties.
+
+## 2.9.0
+
+### Minor Changes
+
+- 49f0be5: `CodeEmail` takes a `Category`, the key of one of the project's message categories, such as `"newsletter"`, so code can send marketing email: PostHog skips recipients who opted out, fills `{{ unsubscribe_url }}`, and adds List-Unsubscribe headers.
+
+### Patch Changes
+
+- 8f239ca: Fix `EvaluateFlags` snapshots treating a flag the server failed to evaluate as disabled: the flag now has no value, payload or key, stays in `UnresolvedFlags` when local evaluation was inconclusive, and reports `evaluation_failed` with no response in `$feature_flag_called`.
+- 31999cd: Fix `GetAllFlags` to fall back to `/flags` when flag definitions are not loaded, and to return no remote values when feature flags are quota limited.
+
+## 2.8.0
+
+### Minor Changes
+
+- dc289bb: Add `FeatureFlagEvaluations.IsEnabledWithOptions` and `GetFlagWithOptions`, which read a flag from an `EvaluateFlags` snapshot and let one read skip its `$feature_flag_called` event with `SendFeatureFlagEvents: posthog.Ptr(false)`. `IsEnabled` and `GetFlag` are unchanged.
+
+## 2.7.1
+
+### Patch Changes
+
+- 495cb88: Read the `/flags` response's `quotaLimited` field. It was decoded from `quota_limited`, which the flags service never sends, so a project over its feature flag quota got its flags evaluated and returned as normal, and `$feature_flag_called` events never reported `quota_limited`. Quota-limited responses now return no flags, as the SDK intended.
+
+## 2.7.0
+
+### Minor Changes
+
+- 197bb08: posthogmcpsdk, posthogmcpgo: group Claude, Cursor and other `openai-mcp/` client calls by the conversation id each sends in `_meta` (`com.anthropic/session`, `gen_ai.conversation.id`, `openai/session`). A request with an `openai-mcp/` User-Agent now reads `openai/session` even when its client name is `codex-mcp-client`, and no longer reads `sessionId`, so those calls move to a new session on upgrade. In posthogmcpsdk these clients keep the `conversation_id` handle for calls that carry no id.
+- edf5767: posthogmcpgo: group ChatGPT, Codex and VS Code calls by the conversation id each sends in `_meta`, and send `$mcp_session_source` on every event. A tool handler's context now carries the call's session and identity, so custom events captured with `posthog.EnqueueWithContext` land in the call's session.
+
+### Patch Changes
+
+- 109b914: `posthogmcp` no longer keeps part of an identifier that a long `$mcp_intent` or unknown tool name had cut in half before redaction. That text was cut at twice its limit before the redaction passes ran. A fragment such as `ada.lovelace@exampl` or `phc_Ab3dEf6hIj9` no longer matched its pattern, and once redactions earlier in the text shrank it, the fragment fell inside the kept limit. Long text now follows the sdk-specs bounded scan: it is redacted cut at its limit plus 1,024 bytes and cut at its limit, and only the common prefix is kept. An intent that is base64 data is now judged on its whole length, so it becomes the binary placeholder instead of its first 2,045 characters.
+  
+  A long intent no longer keeps the start of a URL whose user info both scans cut off before its `@`; the URL is dropped from the kept text. The binary check now follows the sdk-specs sample rule, reading only the first and last 1,024 characters, so its cost no longer grows with the intent.
+
+## 2.6.0
+
+### Minor Changes
+
+- 3b9b795: posthogmcpsdk: group ChatGPT, Codex and VS Code calls by the conversation id each sends in `_meta`, ahead of conversation handles and transport sessions, and send `$mcp_session_source` on every event. ChatGPT's `tools/list` has no `conversation_id` argument and its calls are minted no handle. A tool handler's context now carries the call's session and identity, so custom events captured with `posthog.EnqueueWithContext` land in the call's session.
+  
+  posthogmcpsdk: a one-client session now lasts across overlapping calls, rotates once 30 minutes or more have passed since its last call ended, and is never evicted while a call runs. Both adapters require core `v2.5.0`, the release this stack's changesets produce.
+
+## 2.5.0
+
+### Minor Changes
+
+- 3a77b3c: posthogmcp: send `$mcp_session_source` on every MCP event, and read the conversation ids ChatGPT, Codex and VS Code send in `_meta` with `ReadClientConversation`. `ToolCall.SessionSource` and `EventContext.SessionSource` say what chose the session. A client conversation id outranks a conversation handle, and a host session keeps the handle in `$mcp_conversation_id`. `WithCallContext` puts a call's session and identity on the context its handler captures custom events with.
+
+## 2.4.0
+
+### Minor Changes
+
+- c6d6bcc: Select experiment scorer versions and manage experiment formulas and suite defaults for offline evaluations.
+
+## 2.3.1
+
+### Patch Changes
+
+- e37582b: Local evaluation treats a filter type it cannot evaluate, such as a cohort's `person_metadata` filter on first seen, as inconclusive instead of matching it against a person property with the same key. A later condition can still decide the flag, and otherwise it falls back to `/flags`.
+
+## 2.3.0
+
+### Minor Changes
+
+- 40661dd: Local evaluation supports early-access feature enrollment. For a flag with `feature_enrollment`, the person property `$feature_enrollment/<flag key>` decides the flag before holdouts and release conditions: `true` or `"true"` is enrolled, any other value is opted out, and without it the flag falls back to `/flags`. Adds `Filter.FeatureEnrollment`
+
+## 2.2.1
+
+### Patch Changes
+
+- 0323f6d: Stop dropping a capture batch when its submit timeout has already expired but the batch queue still has room.
+
+## 2.2.0
+
+### Minor Changes
+
+- f619405: Add the `ai/evaluations` package for revision-pinned datasets, versioned reported and composite scorers, and resumable offline experiments with acknowledged uploads and revision-checked corrections.
+
 ## 2.1.1
 
 ### Patch Changes

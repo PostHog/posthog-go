@@ -275,6 +275,15 @@ func (msg Exception) APIfy() APIMessage {
 // description becomes the first ExceptionItem.Value. The returned Exception is
 // ready to pass to Client.Enqueue. Build Exception manually if you need custom
 // properties, fingerprints, mechanisms, or stack frames.
+//
+//	if err := doWork(); err != nil {
+//		_ = client.Enqueue(posthog.NewDefaultException(
+//			time.Now().UTC(),
+//			"user_123",
+//			"work_failed",
+//			err.Error(),
+//		))
+//	}
 func NewDefaultException(
 	timestamp time.Time,
 	distinctID, title, description string,

@@ -4,7 +4,7 @@ import "reflect"
 
 // Properties is used to represent properties in messages that support it.
 // It is a free-form object so the application can set any value it sees fit but
-// a few helper method are defined to make it easier to instantiate properties with
+// a few helper methods are defined to make it easier to instantiate properties with
 // common fields.
 // Here's a quick example of how this type is meant to be used:
 //
