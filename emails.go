@@ -562,6 +562,9 @@ type emailSender struct {
 	backoff        func(attempt int) time.Duration
 	// now is the client's clock, which times how long an upload URL lives.
 	now func() time.Time
+	// schedules is true when the configured host is exactly PostHog Cloud,
+	// the only host that schedules emails.
+	schedules bool
 	// allowInsecureUploads lets attachments upload to an http URL.
 	allowInsecureUploads bool
 
@@ -577,6 +580,7 @@ func newEmailSender(config Config, transport http.RoundTripper) *emailSender {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &emailSender{
 		appHost:      resolveEmailAppHost(config.Endpoint, config.AppHost),
+		schedules:    schedulesOnCloud(config.Endpoint, config.AppHost),
 		secretKey:    config.effectiveSecretKey(),
 		timeout:      config.EmailRequestTimeout,
 		maxRetries:   *config.EmailRequestMaxRetries,
@@ -618,6 +622,23 @@ func resolveEmailAppHost(endpoint, appHost string) string {
 	return cloudAppHosts[canonicalHTTPSOrigin(endpoint)]
 }
 
+// schedulesOnCloud reports whether the configured host is exactly a PostHog
+// Cloud host. Credentials or a query in it don't change where an immediate
+// send goes, but PostHog Cloud schedules only for a host that is exactly its
+// own.
+func schedulesOnCloud(endpoint, appHost string) bool {
+	configured := strings.TrimRight(appHost, "/")
+	if configured == "" {
+		configured = endpoint
+	}
+	parsed, err := url.Parse(strings.TrimSpace(configured))
+	if err != nil || parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return false
+	}
+	resolved := resolveEmailAppHost(endpoint, appHost)
+	return resolved != "" && cloudAppHosts[resolved] == resolved
+}
+
 // canonicalHTTPSOrigin spells an https origin the way cloudAppHosts does:
 // a lower-case host without the default port or a trailing slash.
 func canonicalHTTPSOrigin(rawURL string) string {
@@ -648,7 +669,7 @@ func (s *emailSender) Send(ctx context.Context, email Email) (*SendEmailResult, 
 		return nil, err
 	}
 	defer finish()
-	if !send.scheduledAt.IsZero() && cloudAppHosts[s.appHost] != s.appHost {
+	if !send.scheduledAt.IsZero() && !s.schedules {
 		return nil, schedulingRequiresCloud(s.appHost)
 	}
 

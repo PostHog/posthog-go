@@ -144,6 +144,9 @@ func TestEmailsSendScheduledAtOnlyOnPostHogCloud(t *testing.T) {
 		{name: "reverse proxy in front of Cloud", config: Config{Endpoint: "https://us.i.posthog.com", AppHost: "https://e.example.com"}, inError: "https://e.example.com"},
 		{name: "local http host", config: Config{AppHost: "http://localhost:8010", AllowInsecureAppHost: true}, inError: "http://localhost:8010"},
 		{name: "proxy with credentials in its URL", config: Config{AppHost: "https://user:hunter2@e.example.com/posthog?token=abc"}, inError: "https://e.example.com"},
+		{name: "Cloud app host with credentials", config: Config{AppHost: "https://user:hunter2@us.posthog.com"}, inError: "https://us.posthog.com"},
+		{name: "Cloud ingestion host with credentials", config: Config{Endpoint: "https://user:hunter2@eu.i.posthog.com"}, inError: "https://eu.posthog.com"},
+		{name: "Cloud app host with a query", config: Config{AppHost: "https://us.posthog.com?token=hunter2"}, inError: "https://us.posthog.com"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -174,7 +177,14 @@ func TestEmailsSendScheduledAtOnlyOnPostHogCloud(t *testing.T) {
 			require.Equal(t, "scheduling_requires_cloud", emailErr.Code)
 			require.Equal(t, EmailErrorApplication, emailErr.Name, "a local code that doesn't start with invalid_ is an application error")
 			require.Equal(t, "ScheduledAt", emailErr.Field)
-			require.Equal(t, "This client sends email to "+tt.inError+", and only PostHog Cloud schedules emails, so no email was sent.", emailErr.Message)
+			if cloudAppHosts[tt.inError] == tt.inError {
+				require.Equal(t, "The configured host names "+tt.inError+" with credentials, a query or a fragment in its URL, and only an exact PostHog Cloud host schedules emails, so no email was sent.", emailErr.Message)
+			} else {
+				require.Equal(t, "This client sends email to "+tt.inError+", and only PostHog Cloud schedules emails, so no email was sent.", emailErr.Message)
+			}
+			for _, field := range []string{emailErr.Message, emailErr.Why, emailErr.Fix, emailErr.Error()} {
+				require.NotContains(t, field, "hunter2")
+			}
 			require.Zero(t, emailErr.StatusCode)
 			require.Empty(t, urls)
 		})
@@ -525,4 +535,105 @@ func TestEmailsSendSurfacesARefusedScheduleWithoutSendingNow(t *testing.T) {
 	requests := server.received()
 	require.Len(t, requests, 1)
 	require.Equal(t, "2026-12-08T09:00:00.000Z", requests[0].Body["scheduled_at"])
+}
+
+func TestEmailsSendStartsTheSendNowMinuteAtTheSendNotTheUpload(t *testing.T) {
+	// The upload takes 2 seconds, and the time is 59 seconds after the send
+	// request, so 61 seconds after the upload began. PostHog sends it now.
+	clock := &testClock{at: testClientNow}
+	storage := newFakeStorage(t, clock.now)
+	storage.afterStore = func() { clock.advance(2 * time.Second) }
+	posthog := newFakePostHog(t, storage)
+	posthog.sendFaults = map[int]stubReply{0: {status: http.StatusAccepted, body: `{"message_id":"msg_1","replayed":false,"status":"queued","scheduled_at":null}`}}
+	posthogURL, err := url.Parse(posthog.URL)
+	require.NoError(t, err)
+	storageURL, err := url.Parse(storage.URL)
+	require.NoError(t, err)
+	client := newEmailClientFor(t, posthog.URL, func(config *Config) {
+		config.Endpoint, config.AppHost, config.AllowInsecureAppHost = "https://us.i.posthog.com", "", false
+		config.Transport = cloudAndStorage{posthog: posthogURL, storage: storageURL}
+		config.now = clock.now
+	})
+	senderOf(client).allowInsecureUploads = true
+	invoice := []byte("%PDF-1.7 invoice")
+	email := invoiceWith(EmailAttachment{Filename: "invoice.pdf", Content: invoice})
+	email.ScheduledAt = testClientNow.Add(2*time.Second + 59*time.Second)
+
+	result, err := client.Emails().Send(context.Background(), email)
+
+	require.NoError(t, err)
+	require.Equal(t, "msg_1", result.ID)
+	require.Equal(t, "queued", result.Status)
+	require.True(t, result.ScheduledAt.IsZero())
+	require.Equal(t, invoice, storage.stored(sha256Hex(invoice)))
+}
+
+func TestEmailsSendScheduledCodeEmailCarriesEveryField(t *testing.T) {
+	invoice := []byte("%PDF-1.7 invoice")
+	uploads := `{"files":[{"sha256":"` + sha256Hex(invoice) + `","status":"present"}]}`
+	server := newEmailServer(t, stubReply{status: http.StatusOK, body: uploads}, scheduled("2026-12-01T09:00:00.000Z"))
+	client := newCloudEmailClient(t, server)
+	email := CodeEmail{
+		To:                "user@example.com",
+		TemplateKey:       "invoice",
+		Subject:           "Your invoice",
+		HTML:              "<p>Attached</p>",
+		Text:              "Attached",
+		From:              "billing@example.com",
+		ReplyTo:           []string{"support@example.com"},
+		Cc:                []string{"finance@example.com"},
+		Bcc:               []string{"audit@example.com"},
+		Attachments:       []EmailAttachment{{Filename: "invoice.pdf", Content: invoice, ContentType: "application/pdf"}},
+		Sensitive:         Ptr(true),
+		Tracking:          EmailTrackingWith(EmailTrackingOptions{Opens: Ptr(false)}),
+		CaptureEngagement: Ptr(false),
+		Headers:           map[string]string{"X-Entity-Ref-ID": "order-1234"},
+		Tags:              map[string]string{"plan": "pro"},
+		DistinctID:        "user_123",
+		ScheduledAt:       testScheduledAt,
+	}
+
+	result, err := client.Emails().Send(context.Background(), email)
+
+	require.NoError(t, err)
+	require.Equal(t, "scheduled", result.Status)
+	requests := server.received()
+	require.Len(t, requests, 2)
+	require.Equal(t, "/api/messaging/attachments/uploads/", requests[0].Path)
+	require.Equal(t, "/api/messaging/send/email/", requests[1].Path)
+	require.Equal(t, map[string]interface{}{
+		"to":                 "user@example.com",
+		"template_key":       "invoice",
+		"subject":            "Your invoice",
+		"html":               "<p>Attached</p>",
+		"text":               "Attached",
+		"from":               "billing@example.com",
+		"reply_to":           []interface{}{"support@example.com"},
+		"cc":                 []interface{}{"finance@example.com"},
+		"bcc":                []interface{}{"audit@example.com"},
+		"attachments":        []interface{}{map[string]interface{}{"sha256": sha256Hex(invoice), "filename": "invoice.pdf", "content_type": "application/pdf"}},
+		"sensitive":          true,
+		"tracking":           map[string]interface{}{"opens": false},
+		"capture_engagement": false,
+		"headers":            map[string]interface{}{"X-Entity-Ref-ID": "order-1234"},
+		"tags":               map[string]interface{}{"plan": "pro"},
+		"distinct_id":        "user_123",
+		"scheduled_at":       "2026-12-01T09:00:00.000Z",
+	}, requests[1].Body)
+}
+
+// cloudAndStorage sends PostHog Cloud US app requests to posthog and uploads
+// to storage, and refuses every other request, such as the flag poller's.
+type cloudAndStorage struct{ posthog, storage *url.URL }
+
+func (c cloudAndStorage) RoundTrip(r *http.Request) (*http.Response, error) {
+	switch r.URL.Host {
+	case "us.posthog.com":
+		r = r.Clone(r.Context())
+		r.URL.Scheme, r.URL.Host = c.posthog.Scheme, c.posthog.Host
+	case c.storage.Host:
+	default:
+		return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}}, nil
+	}
+	return http.DefaultTransport.RoundTrip(r)
 }
