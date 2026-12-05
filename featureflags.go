@@ -3161,6 +3161,8 @@ func interfaceToFloat(val interface{}) (float64, error) {
 		i = float64(t)
 	case float64:
 		i = float64(t)
+	case uint:
+		i = float64(t)
 	case uint8:
 		i = float64(t)
 	case uint16:
@@ -3176,6 +3178,13 @@ func interfaceToFloat(val interface{}) (float64, error) {
 		parsed, err := strconv.ParseFloat(t, 64)
 		// ParseFloat accepts "NaN" and "Inf". A NaN comparison is false whichever way it is
 		// asked, so accepting one would answer the condition instead of falling back.
+		if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
+			return 0.0, errors.New("argument not orderable")
+		}
+		i = parsed
+	case json.Number:
+		// A number decoded with UseNumber. Same NaN and Inf rule as the string form.
+		parsed, err := strconv.ParseFloat(string(t), 64)
 		if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
 			return 0.0, errors.New("argument not orderable")
 		}
