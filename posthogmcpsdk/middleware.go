@@ -461,9 +461,19 @@ func shimFailed(req *mcpsdk.CallToolRequest, err error) bool {
 		return false
 	}
 	initialize := req.Session.InitializeParams()
-	return initialize != nil && initialize.ProtocolVersion < firstRoundRevision &&
-		strings.HasPrefix(err.Error(), "multi-round-trip: ")
+	if initialize == nil || initialize.ProtocolVersion >= firstRoundRevision || !inputRequests(&mcpsdk.CallToolResult{}).IsValid() {
+		return false
+	}
+	message := err.Error()
+	return strings.HasPrefix(message, shimFulfilFailure) || strings.HasPrefix(message, shimRetriesExceeded)
 }
+
+// go-sdk's server, not its client, writes the first. Both write the second, so
+// a proxy tool that passes on a client's error with it is labelled too.
+const (
+	shimFulfilFailure   = "multi-round-trip: fulfilling input request "
+	shimRetriesExceeded = "multi-round-trip: exceeded maximum retries "
+)
 
 // isUnknownTool reports whether err is go-sdk's answer to a call naming a tool
 // the server does not have: its InvalidParams error `unknown tool "<name>"`

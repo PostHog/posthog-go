@@ -416,3 +416,27 @@ func TestInputRequiredRoundPassedToCaptureToolCallIsDropped(t *testing.T) {
 
 	assert.Empty(t, queue.eventNames())
 }
+
+// mcp-go v1.7.0 takes only a valid date from the first revision with rounds as a
+// client that receives them, and handles anything else as a legacy client.
+func TestIsRoundRevision(t *testing.T) {
+	for version, want := range map[string]bool{
+		"2026-07-28":  true,
+		"2027-01-01":  true,
+		"2025-11-25":  false,
+		"":            false,
+		"latest":      false,
+		"9":           false,
+		"2099-13-01":  false,
+		"2026-07-28x": false,
+	} {
+		assert.Equal(t, want, isRoundRevision(version), version)
+
+		req := mcp.CallToolRequest{}
+		req.Params.Meta = &mcp.Meta{AdditionalFields: map[string]any{"io.modelcontextprotocol/protocolVersion": version}}
+		if _, ok := any(req.Params.Meta).(interface{ ProtocolVersion() string }); !ok {
+			t.Skip("this mcp-go reads no protocol version from _meta")
+		}
+		assert.Equal(t, want, receivesRounds(t.Context(), req), version)
+	}
+}

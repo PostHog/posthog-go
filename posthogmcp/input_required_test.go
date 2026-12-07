@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	posthog "github.com/posthog/posthog-go/v2"
 	"github.com/stretchr/testify/assert"
@@ -619,4 +620,31 @@ func TestCaptureInputRequiredCarriesParametersPropertiesAndOptions(t *testing.T)
 	}}}, capture.Properties["$mcp_parameters"])
 	assert.Equal(t, "billing", capture.Properties["team"])
 	assert.Equal(t, posthog.Options{"cookieless_mode": true}, capture.Options)
+}
+
+// A client picks the ids of its answers, and can make them collide when they are
+// cut, but no question or choice is ever lost.
+func TestCaptureNumbersIDsThatCollideWhenCut(t *testing.T) {
+	requests, responses := map[string]any{}, map[string]any{}
+	for i := 0; i < 100; i++ {
+		id := "confirm_delete_of_production_" + strings.Repeat("\x01", 200) + fmt.Sprintf("%02d", i)
+		requests[id] = map[string]any{"method": "elicitation/create"}
+		responses[id] = map[string]any{"action": "accept"}
+	}
+	round := captureRound(t, InputRequired{InputRequests: requests, InputResponses: responses})
+	call := captureCall(t, ToolCall{InputResponses: responses})
+
+	require.Len(t, round.Properties["$mcp_input_request_methods"], 100)
+	for _, entries := range []any{
+		round.Properties["$mcp_input_requests"], round.Properties["$mcp_input_responses"], call.Properties["$mcp_input_responses"],
+	} {
+		require.Len(t, entries, 100)
+		for id := range entries.(map[string]any) {
+			assert.LessOrEqual(t, utf8.RuneCountInString(id), minInputName)
+			assert.True(t, strings.HasPrefix(id, "confirm_delete_of_product"), id)
+		}
+	}
+	ids := round.Properties["$mcp_input_requests"].(map[string]any)
+	assert.Contains(t, ids, "confirm_delete_of_production_...", "the first keeps its cut")
+	assert.Contains(t, ids, "confirm_delete_of_producti...100", "the last gets a number")
 }

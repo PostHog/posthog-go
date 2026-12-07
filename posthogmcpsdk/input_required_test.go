@@ -349,7 +349,13 @@ func TestInstrumentLegacyClientThatCannotAnswerIsAFailedCall(t *testing.T) {
 
 func TestInstrumentLabelsOnlyALegacyClientsFailureInputRequired(t *testing.T) {
 	for _, protocol := range []string{legacyProtocol, latestProtocol} {
-		for _, message := range []string{"multi-round-trip: upstream", "upstream"} {
+		for message, fromTheShim := range map[string]bool{
+			`multi-round-trip: fulfilling input request "confirm": client does not support elicitation`: true,
+			"multi-round-trip: exceeded maximum retries (10)":                                           true,
+			`multi round-trip: fulfilling input request "confirm": declined`:                            false,
+			"multi-round-trip: unsupported params type *mcp.CallToolParams":                             false,
+			"upstream": false,
+		} {
 			t.Run(fmt.Sprint(protocol, " ", message), func(t *testing.T) {
 				queue := &fakeQueue{}
 				server := newServer()
@@ -359,10 +365,19 @@ func TestInstrumentLabelsOnlyALegacyClientsFailureInputRequired(t *testing.T) {
 						return nil, errors.New(message)
 					})
 
-				_, err := connectClient(t, server, clientOptions{protocol: protocol}).CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "deploy"})
+				hasRounds := reflect.ValueOf(&mcpsdk.CallToolResult{}).Elem().FieldByName("InputRequests").IsValid()
+				client := clientOptions{protocol: protocol}
+				if !hasRounds {
+					// A go-sdk without rounds speaks only the earlier revision.
+					if protocol != legacyProtocol {
+						t.Skip("this go-sdk has no multi round-trip clients")
+					}
+					client.protocol = ""
+				}
+				_, err := connectClient(t, server, client).CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "deploy"})
 				require.Error(t, err)
 
-				want := protocol == legacyProtocol && message != "upstream"
+				want := protocol == legacyProtocol && fromTheShim && hasRounds
 				assert.Equal(t, want, queue.onlyToolCall(t)["$mcp_error_type"] == "input_required")
 			})
 		}

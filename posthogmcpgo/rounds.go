@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -42,7 +43,14 @@ func receivesRounds(ctx context.Context, req mcp.CallToolRequest) bool {
 			version = session.ProtocolVersion()
 		}
 	}
-	return version >= firstRoundRevision
+	return isRoundRevision(version)
+}
+
+// isRoundRevision is mcp-go's own test: a valid date, from the first revision
+// with rounds. Anything else gets mcp-go's legacy handling.
+func isRoundRevision(version string) bool {
+	_, err := time.Parse(time.DateOnly, version)
+	return err == nil && len(version) == len(time.DateOnly) && version >= firstRoundRevision
 }
 
 // inputResponses are the answers a client's retry carries to the round before

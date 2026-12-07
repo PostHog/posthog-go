@@ -3,8 +3,10 @@ package posthogmcp
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"sort"
+	"strings"
 
 	posthog "github.com/posthog/posthog-go/v2"
 )
@@ -347,8 +349,8 @@ func mapInputRequests(properties posthog.Properties, shrink func(map[string]any)
 	properties[propertyInputRequests] = shrunk
 }
 
-// cutEntryIDs cuts the ids of $mcp_input_requests or $mcp_input_responses. The
-// first of two that become equal is kept.
+// cutEntryIDs cuts the ids of $mcp_input_requests or $mcp_input_responses. No
+// entry is lost: an id whose cut is taken ends in a number no other id has.
 func cutEntryIDs(properties posthog.Properties, property string) {
 	entries, ok := properties[property].(map[string]any)
 	if !ok {
@@ -362,9 +364,11 @@ func cutEntryIDs(properties posthog.Properties, property string) {
 	cut := make(map[string]any, len(entries))
 	for _, id := range ids {
 		short := truncateRunes(id, minInputName)
-		if _, taken := cut[short]; !taken {
-			cut[short] = entries[id]
+		for number := 2; cut[short] != nil; number++ {
+			tag := fmt.Sprintf("%s%d", truncationSuffix, number)
+			short = strings.ToValidUTF8(prefixRunes(id, minInputName-len(tag)), "\uFFFD") + tag
 		}
+		cut[short] = entries[id]
 	}
 	properties[property] = cut
 }
