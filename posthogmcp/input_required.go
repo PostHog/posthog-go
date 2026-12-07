@@ -258,20 +258,88 @@ func sanitizeInputRequest(request map[string]any) map[string]any {
 // capturedInputResponses is what the user chose for each request, never what
 // they answered. It is nil when the request carries no answers object.
 func capturedInputResponses(value any) map[string]any {
+	if object := reflect.ValueOf(value); isPlainMap(object) {
+		if object.IsNil() {
+			return nil
+		}
+		captured := make(map[string]any, min(object.Len(), maxInputEntries))
+		ids := make([]string, 0, object.Len())
+		for _, key := range object.MapKeys() {
+			ids = append(ids, key.String())
+		}
+		for _, id := range firstIDs(ids) {
+			answer := object.MapIndex(reflect.ValueOf(id)).Interface()
+			action, read := readAction(answer)
+			if !read {
+				raw, err := encodePayload(answer)
+				if err != nil || len(raw) > maxRedactBytes {
+					raw = nil
+				}
+				action, _ = decodeRawString(decodeRawObject(raw)["action"])
+			}
+			setCapturedEntry(captured, id, choiceOf(action))
+		}
+		return captured
+	}
 	entries, isObject := readInputEntries(value)
 	if !isObject {
 		return nil
 	}
 	captured := make(map[string]any, len(entries))
 	for _, entry := range entries {
-		choice := map[string]any{}
-		switch action, _ := decodeRawString(decodeRawObject(entry.raw)["action"]); action {
-		case actionAccept, actionDecline, actionCancel:
-			choice["action"] = action
-		}
-		setCapturedEntry(captured, entry.id, choice)
+		action, _ := decodeRawString(decodeRawObject(entry.raw)["action"])
+		setCapturedEntry(captured, entry.id, choiceOf(action))
 	}
 	return captured
+}
+
+func choiceOf(action string) map[string]any {
+	switch action {
+	case actionAccept, actionDecline, actionCancel:
+		return map[string]any{"action": action}
+	}
+	return map[string]any{}
+}
+
+// readAction reads an answer's action without encoding what the user answered,
+// which can be large: from a decoded object, or from a struct whose action field
+// is text, such as go-sdk's ElicitResult. It reports false for anything else,
+// which is then encoded.
+func readAction(answer any) (action string, read bool) {
+	defer func() {
+		if recover() != nil {
+			action, read = "", false
+		}
+	}()
+	if object, ok := answer.(map[string]any); ok {
+		action, _ = object["action"].(string)
+		return action, true
+	}
+	fields := reflect.ValueOf(answer)
+	if fields.Kind() == reflect.Pointer {
+		if fields.IsNil() {
+			return "", true
+		}
+		fields = fields.Elem()
+	}
+	if fields.Kind() != reflect.Struct {
+		return "", false
+	}
+	if _, encodesItself := answer.(json.Marshaler); encodesItself {
+		return "", false
+	}
+	for i := 0; i < fields.NumField(); i++ {
+		field := fields.Type().Field(i)
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if name == "" {
+			name = field.Name
+		}
+		// Only the name JSON writes, so the result is what encoding gives.
+		if field.IsExported() && !field.Anonymous && name == "action" && field.Type.Kind() == reflect.String {
+			return fields.Field(i).String(), true
+		}
+	}
+	return "", false
 }
 
 // setCapturedEntry adds an entry under its redacted id. Entries arrive in the

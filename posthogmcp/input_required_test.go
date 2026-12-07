@@ -648,3 +648,47 @@ func TestCaptureNumbersIDsThatCollideWhenCut(t *testing.T) {
 	assert.Contains(t, ids, "confirm_delete_of_production_...", "the first keeps its cut")
 	assert.Contains(t, ids, "confirm_delete_of_producti...100", "the last gets a number")
 }
+
+type elicitResult struct {
+	Action  string `json:"action"`
+	Content any    `json:"content,omitempty"`
+}
+
+type titledAction struct {
+	Action string `json:"Action"`
+}
+
+type selfEncodingAnswer struct{ Action string }
+
+func (selfEncodingAnswer) MarshalJSON() ([]byte, error) { return []byte(`{"action":"decline"}`), nil }
+
+// What the user answered can be large, so an answer whose action can be read
+// directly is never encoded, and gives what encoding would.
+func TestCaptureReadsTheActionWithoutEncodingTheAnswer(t *testing.T) {
+	never := panicOnEncode{t}
+	responses := map[string]any{
+		"a_object":      map[string]any{"action": "accept", "content": never},
+		"b_struct":      elicitResult{Action: "decline", Content: never},
+		"c_pointer":     &elicitResult{Action: "cancel", Content: never},
+		"d_nil":         (*elicitResult)(nil),
+		"e_other_name":  titledAction{Action: "accept"},
+		"f_encodes":     selfEncodingAnswer{Action: "accept"},
+		"g_not_choice":  &elicitResult{Action: "Accept", Content: never},
+		"h_no_action":   struct{ Roots []string }{[]string{"file:///home"}},
+		"i_action_text": map[string]any{"action": 7},
+	}
+
+	capture := captureCall(t, ToolCall{InputResponses: responses})
+
+	assert.Equal(t, map[string]any{
+		"a_object":      map[string]any{"action": "accept"},
+		"b_struct":      map[string]any{"action": "decline"},
+		"c_pointer":     map[string]any{"action": "cancel"},
+		"d_nil":         map[string]any{},
+		"e_other_name":  map[string]any{},
+		"f_encodes":     map[string]any{"action": "decline"},
+		"g_not_choice":  map[string]any{},
+		"h_no_action":   map[string]any{},
+		"i_action_text": map[string]any{},
+	}, capture.Properties["$mcp_input_responses"])
+}
