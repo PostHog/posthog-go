@@ -3481,3 +3481,68 @@ func TestClient_GetRemoteConfigPayload_IncludesTokenParameter(t *testing.T) {
 		}
 	})
 }
+
+func TestRemoteConfigFlagKeyStaysInOnePathSegment(t *testing.T) {
+	cases := []struct {
+		key     string
+		segment string
+	}{
+		{"test-flag", "test-flag"},
+		{"a/b?c#d e", "a%2Fb%3Fc%23d%20e"},
+		{"50%", "50%25"},
+		{"a%2Fb", "a%252Fb"},
+		{"café", "caf%C3%A9"},
+		{"../../../users/@me/#", "..%2F..%2F..%2Fusers%2F@me%2F%23"},
+	}
+
+	for _, hostPath := range []string{"", "/posthog"} {
+		for _, tc := range cases {
+			t.Run(hostPath+"/"+tc.key, func(t *testing.T) {
+				var requestURIs []string
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requestURIs = append(requestURIs, r.RequestURI)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`"ok"`))
+				}))
+				defer server.Close()
+
+				c := &client{Config: Config{SecretKey: "phs_secret", Endpoint: server.URL + hostPath}, key: "test-api-key"}
+
+				payload, err := c.makeRemoteConfigRequest(tc.key)
+				require.NoError(t, err)
+				require.Equal(t, "ok", payload)
+				require.Equal(t, []string{
+					hostPath + "/api/projects/@current/feature_flags/" + tc.segment + "/remote_config?token=test-api-key",
+				}, requestURIs)
+			})
+		}
+	}
+}
+
+func TestRemoteConfigRefusesEmptyAndDotFlagKeys(t *testing.T) {
+	for _, hostPath := range []string{"", "/posthog"} {
+		for _, key := range []string{"", ".", ".."} {
+			t.Run(hostPath+"/"+key, func(t *testing.T) {
+				var requestURIs []string
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requestURIs = append(requestURIs, r.RequestURI)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`"ok"`))
+				}))
+				defer server.Close()
+
+				c := &client{Config: Config{SecretKey: "phs_secret", Endpoint: server.URL + hostPath}, key: "test-api-key"}
+
+				payload, err := c.makeRemoteConfigRequest(key)
+				require.Error(t, err)
+				require.Empty(t, payload)
+				require.Empty(t, requestURIs)
+
+				payload, err = c.makeRemoteConfigRequest("test-flag")
+				require.NoError(t, err)
+				require.Equal(t, "ok", payload)
+				require.Len(t, requestURIs, 1)
+			})
+		}
+	}
+}

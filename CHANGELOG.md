@@ -1,5 +1,20 @@
 ## Unreleased
 
+## 2.14.0
+
+### Minor Changes
+
+- 2b03bd6: Send the same email to up to 100 recipients with `Emails.Batch`, one email each, in one request, from a `TemplateEmailBatch` with `TemplateData` per recipient or a `CodeEmailBatch`. More than 100 recipients is an `invalid_recipients` error before anything is sent. The client waits at least 45 seconds for the answer. Each `BatchRecipient` has its own `IdempotencyKey`, given or made by the client, that every retry reuses. `SendBatchResult` holds a `BatchEmailResult` per recipient, in order, with `Status` `"queued"`, `"failed"` or `"unconfirmed"`; send an unconfirmed email again with the same key within 24 hours of the first request that used it, so it goes out once. A request PostHog refuses as a whole returns its `*EmailError` with a result that holds every recipient: a 413 `content_too_large`, also one without a code such as a proxy's, says to split the recipients into smaller batches, or to make the email smaller for one recipient, and a 400 `content_too_large` says the shared content is too large. After a lost answer, recipients stay unconfirmed even when PostHog refuses the retry, with PostHog's code on their error, its detail in `Why`, and a message that PostHog didn't confirm the email; the call's error says to read each recipient's result and send each unconfirmed email again with the same key. An unconfirmed recipient's message always says PostHog didn't confirm the email, so it may still go out. A 409 other than `batch_unavailable`, such as keys an earlier request still holds, leaves its recipients unconfirmed. So does a recipient's error without a code, whatever its status. `batch_unavailable` (409) says to send each email with `Send`. A `not_found` batch says PostHog found no template with the `TemplateID` or batch sends aren't available for the project, and to check the ID before sending each email with `Send`.
+  
+  **Breaking for custom implementations of `Emails`.** A type that implements `Emails` itself, such as a hand-written mock, now needs a `Batch` method.
+- bc3ed1a: Schedule a transactional email with `ScheduledAt` on `TemplateEmail` and `CodeEmail`, at most 7 days ahead. The client rounds the time up to the next millisecond and sends the same time on every retry. `SendEmailResult` gains `Status` (`"scheduled"` or `"queued"`) and `ScheduledAt`, and `Emails.Get` reads `"scheduled"` until the email goes out. Only PostHog Cloud schedules emails: on any other app host, such as a self-hosted PostHog, a reverse proxy, or a PostHog Cloud host with credentials or a query in its URL, `Send` returns `scheduling_requires_cloud`, named `EmailErrorApplication`, before any request, attachment uploads included. A scheduled send whose answer doesn't confirm the time, or says the email goes out now while the time is more than a minute after the send's first attempt on the client's clock, counted from the first send request and not from attachment uploads, also on a same-key replay, returns `schedule_not_confirmed`, with the accepted email's ID in the new `EmailError.MessageID`.
+
+## 2.13.1
+
+### Patch Changes
+
+- 59c97cf: `GetRemoteConfigPayload` keeps the flag key within one URL path segment. It percent-encodes the key, so a key with `/`, `?`, `#` or `%` no longer changes the request path or query, and it returns an error without sending a request for a key that is empty, `.` or `..`.
+
 ## 2.13.0
 
 ### Minor Changes

@@ -196,6 +196,24 @@ func (b *Backoff) NewTicker() *Ticker
 
 func (b *Backoff) Sleep(attempt int)
 
+type BatchEmailResult struct {
+	Index          int
+	To             string
+	IdempotencyKey string
+	Status         string
+	MessageID string
+	Replayed bool
+	Error *EmailError
+}
+
+
+type BatchRecipient struct {
+	To string
+	DistinctID string
+	IdempotencyKey string
+	TemplateData map[string]interface{}
+}
+
 type BeforeSendFunc func(Message) Message
 
 
@@ -338,6 +356,20 @@ type CodeEmail struct {
 	Category string
 	DistinctID string
 	IdempotencyKey string
+	MaxRetries *int
+	ScheduledAt time.Time
+}
+
+type CodeEmailBatch struct {
+	TemplateKey string
+	Subject     string
+	HTML        string
+	Text        string
+	From        string
+	ReplyTo     []string
+	Sensitive   *bool
+	Tracking    *EmailTracking
+	Recipients []BatchRecipient
 	MaxRetries *int
 }
 
@@ -523,6 +555,9 @@ type EmailAttachment struct {
 	ContentID string
 }
 
+type EmailBatch interface {
+}
+
 type EmailError struct {
 	Name EmailErrorName
 	Code string
@@ -533,6 +568,7 @@ type EmailError struct {
 	DocsURL string
 	Field string
 	RetryAfter time.Duration
+	MessageID string
 
 }
 
@@ -591,7 +627,10 @@ type Emails interface {
 	Send(ctx context.Context, email Email) (*SendEmailResult, error)
 
 	Get(ctx context.Context, messageID string) (*EmailStatus, error)
+
+	Batch(ctx context.Context, batch EmailBatch) (*SendBatchResult, error)
 }
+
 
 
 
@@ -1093,10 +1132,17 @@ type RequiresServerEvaluationError struct {
 
 func (e *RequiresServerEvaluationError) Error() string
 
+type SendBatchResult struct {
+	Results []BatchEmailResult
+	Warnings []EmailWarning
+}
+
 type SendEmailResult struct {
 	ID string
 	Replayed bool
 	Warnings []EmailWarning
+	Status string
+	ScheduledAt time.Time
 }
 
 type SendFeatureFlagsBool bool
@@ -1185,6 +1231,14 @@ type TemplateEmail struct {
 	TemplateData map[string]interface{}
 	DistinctID string
 	IdempotencyKey string
+	MaxRetries *int
+	ScheduledAt time.Time
+}
+
+type TemplateEmailBatch struct {
+	TemplateID string
+	TemplateData map[string]interface{}
+	Recipients []BatchRecipient
 	MaxRetries *int
 }
 

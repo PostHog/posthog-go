@@ -1074,6 +1074,11 @@ type CodeEmail struct {
 	// MaxRetries overrides Config.EmailRequestMaxRetries for this send and its
 	// attachment uploads, 0 to 9. Ptr(0) turns retries off.
 	MaxRetries *int
+	// ScheduledAt sends the email at this time instead of now. See
+	// TemplateEmail.ScheduledAt. The minute for sending now counts from the
+	// first request that sends the email, after Attachments upload, and an
+	// app host other than PostHog Cloud uploads no attachment.
+	ScheduledAt time.Time
 }
 ```
 
@@ -1134,6 +1139,10 @@ type EmailError struct {
 	// RetryAfter is how long PostHog, or file storage for an upload, asked the
 	// client to wait before it tries again, and 0 when it did not ask.
 	RetryAfter time.Duration
+	// MessageID is the message ID of an email PostHog accepted although the
+	// call failed, such as a scheduled send whose time PostHog didn't
+	// confirm, and empty otherwise.
+	MessageID string
 }
 ```
 
@@ -1209,8 +1218,9 @@ const (
 type EmailStatus struct {
 	// ID is the message ID that Send returned.
 	ID string
-	// Status is "queued", "sent", "failed", "delivered", "bounced" or
-	// "complained" today. Later SDK versions can see values this list does not
+	// Status is "scheduled", "queued", "sent", "failed", "delivered",
+	// "bounced" or "complained" today. A scheduled email reads "scheduled"
+	// until it goes out. Later SDK versions can see values this list does not
 	// have yet.
 	Status string
 	// CreatedAt is when PostHog queued the email.
@@ -1310,12 +1320,14 @@ EmailWarning is a warning PostHog returned with a queued email.
 ```go
 type Emails interface {
 	// Send queues one email, from a TemplateEmail made in PostHog or from a
-	// CodeEmail your code rendered. A result means PostHog queued the email,
-	// not that it was delivered. An argument the client checks, such as a
-	// TemplateID that isn't a UUID, fails before any request. A network_error
-	// or a 503 doesn't mean that PostHog didn't queue the email: retry with
-	// the same IdempotencyKey. Only a key you set can be reused; without one,
-	// each Send makes a new key, so a second Send can queue the email twice.
+	// CodeEmail your code rendered, or schedules it when it has a
+	// ScheduledAt. A result means PostHog queued or scheduled the email, not
+	// that it was delivered; its Status says which. An argument the client
+	// checks, such as a TemplateID that isn't a UUID, fails before any
+	// request. A network_error or a 503 doesn't mean that PostHog didn't
+	// queue the email: retry with the same IdempotencyKey. Only a key you set
+	// can be reused; without one, each Send makes a new key, so a second Send
+	// can queue the email twice.
 	Send(ctx context.Context, email Email) (*SendEmailResult, error)
 
 	// Get reads the status of an email that Send queued, for 30 days after the
@@ -1324,30 +1336,68 @@ type Emails interface {
 	// send. The client doesn't retry not_found, so right after a send, try
 	// again after a short wait before you treat the email as missing.
 	Get(ctx context.Context, messageID string) (*EmailStatus, error)
+
+	// Batch sends the same email to up to 100 recipients, one email each, in
+	// one request, from a TemplateEmailBatch, with TemplateData per
+	// recipient, or a CodeEmailBatch. It refuses more than 100 recipients
+	// before sending anything. It waits at least 45 seconds for the answer.
+	// Every retry carries each recipient's IdempotencyKey, so a retry never
+	// queues an email twice.
+	//
+	// The result holds one BatchEmailResult per recipient, in order: check
+	// each Status. When PostHog refuses the request as a whole, Batch returns
+	// that error with a result that holds every recipient. A 413
+	// "content_too_large" means the batch is too large: its Fix says to split
+	// the recipients into smaller batches, or, for one recipient, to make
+	// that email smaller. A 400 "content_too_large" means the shared content
+	// is too large, which splitting doesn't help. The client checks only the
+	// recipient count, not the size. After a lost answer, recipients stay
+	// "unconfirmed" even when PostHog refuses the retry, since the lost
+	// attempt may have queued them. A 409 other than "batch_unavailable"
+	// leaves them "unconfirmed" too. An "unconfirmed" email's Error says
+	// PostHog didn't confirm it, with PostHog's detail in Why, and to send it
+	// again with the same IdempotencyKey. The error code "batch_unavailable"
+	// (409) means the project can't send batches yet. "not_found" means
+	// PostHog found no template with the TemplateID, or batch sends aren't
+	// available for the project: check TemplateID, and if it's right, send
+	// each email the batch didn't queue with Send and its recipient's
+	// IdempotencyKey, within 24 hours of the first request that used the
+	// key, so it goes out once. A result is nil only when the client sent
+	// nothing, such as for an argument it refuses before any request.
+	Batch(ctx context.Context, batch EmailBatch) (*SendBatchResult, error)
 }
 ```
 
-Emails sends transactional email, such as a password reset or a receipt, to one recipient per call, and reads the status of an email it sent. CodeEmail.Headers and CodeEmail.Tags need 2.11.0 and are not on v1, and CodeEmail.Category was added in 2.9.0, sent by releases before the one whose CHANGELOG.md deprecates it, and refused by that release and later ones; every other field works on every v2 release. On v1, Emails needs 1.40.0 or later, CodeEmail.Sensitive and CodeEmail.Tracking need 1.43.0, and CodeEmail.Cc, CodeEmail.Bcc and CodeEmail.Attachments need 1.44.0. Every v1 release and v2 releases before 2.1.1 call /api/projects/@current/messaging/, which is going away; update to 2.1.1 or later. From 2.1.1, a self-hosted PostHog older than 2026-11-18 answers with a 404.
+Emails sends transactional email, such as a password reset or a receipt, to one recipient with Send or to many with Batch, and reads the status of an email it sent. CodeEmail.Headers and CodeEmail.Tags need 2.11.0 and are not on v1, and CodeEmail.Category was added in 2.9.0, sent by releases before the one whose CHANGELOG.md deprecates it, and refused by that release and later ones; every other field works on every v2 release. On v1, Emails needs 1.40.0 or later, CodeEmail.Sensitive and CodeEmail.Tracking need 1.43.0, and CodeEmail.Cc, CodeEmail.Bcc and CodeEmail.Attachments need 1.44.0. Every v1 release and v2 releases before 2.1.1 call /api/projects/@current/messaging/, which is going away; update to 2.1.1 or later. From 2.1.1, a self-hosted PostHog older than 2026-11-18 answers with a 404.
 
 It needs Config.SecretKey, a project secret API key (phs\_...) with the transactional\_email:write scope, the "Send transactional email" preset in your project settings. A key with only transactional\_email:read can read statuses but not send. Keys made with hog\_flow:write still work. Requests go to Config.AppHost, or to the PostHog Cloud app host of Config.Endpoint.
 
 Every error is an \*EmailError. The client retries a network error or timeout, a 409 with the code idempotency\_key\_in\_flight, a 429 other than a quota error, a 503, and an attachment upload that file storage throttled or could not serve. It retries up to Config.EmailRequestMaxRetries times, 2 by default. Before retry n, counting from 0, it waits about 2^n seconds with 20% jitter, at most 30 seconds, or the Retry-After that PostHog sent when that is longer. A Retry-After over 30 seconds returns the error at once. Every attempt of a send carries the same idempotency key, so a retry never queues a second email.
 
+A send with ScheduledAt waits until that time, at most 7 days ahead. Only PostHog Cloud schedules emails: on any other app host, such as a self-hosted PostHog, a reverse proxy or a custom domain, Send returns an error with code "scheduling\_requires\_cloud" before any request. Get reads "scheduled" until the email goes out. Send can't cancel or move a scheduled email. To stop one before it goes out, disable the workflow PostHog accepted it through until the email reaches a final status. A TemplateEmail, and a CodeEmail whose TemplateKey named a saved template then, use that template's workflow. Any other CodeEmail goes through a workflow PostHog keeps out of the workflow list, which the workflows API can still disable by its ID.
+
 ### `SendEmailResult`
 
 ```go
 type SendEmailResult struct {
-	// ID is the queued email's message ID.
+	// ID is the email's message ID.
 	ID string
 	// Replayed is true when PostHog had already accepted this idempotency key
 	// and returned the first send's result.
 	Replayed bool
 	// Warnings are logged through Config.Logger as well.
 	Warnings []EmailWarning
+	// Status is "scheduled" when the email waits for ScheduledAt, and
+	// "queued" when it goes out now, also when the ScheduledAt it was sent
+	// with had already passed.
+	Status string
+	// ScheduledAt is when a scheduled email goes out, in UTC, and the zero
+	// time when the email goes out now.
+	ScheduledAt time.Time
 }
 ```
 
-SendEmailResult is an email that PostHog queued.
+SendEmailResult is an email that PostHog queued or scheduled.
 
 ### `TemplateEmail`
 
@@ -1374,6 +1424,18 @@ type TemplateEmail struct {
 	// MaxRetries overrides Config.EmailRequestMaxRetries for this send, 0 to
 	// 9. Ptr(0) turns retries off.
 	MaxRetries *int
+	// ScheduledAt sends the email at this time instead of now, at most 7 days
+	// ahead, on PostHog Cloud only. PostHog keeps the time to the
+	// millisecond, so the client rounds a finer time up to the next
+	// millisecond. A time that has passed sends the email now. The zero time
+	// sends now. When PostHog sends it now for a time more than a minute
+	// ahead of this client's clock, also on a replay, Send returns
+	// "schedule_not_confirmed". That minute counts from the send's first
+	// attempt, not from a retry or the answer. Work out a relative time,
+	// such as an hour from now, once, and send the same time when you send
+	// again with the same IdempotencyKey: another time with the same key is
+	// refused with "idempotency_key_reused".
+	ScheduledAt time.Time
 }
 ```
 
@@ -1840,7 +1902,7 @@ const (
 ```
 
 ```go
-const Version = "2.13.0"
+const Version = "2.14.0"
 ```
 
 Version of the client.
@@ -2151,6 +2213,60 @@ func NewBackoff(base time.Duration, factor uint8, jitter float64, cap time.Durat
 
 NewBackoff creates a Backoff with the provided base duration, exponential factor, jitter ratio, and maximum cap duration. A jitter ratio j scales each delay by a uniform random factor in \[1-j, 1+j] before the cap applies.
 
+### `BatchEmailResult`
+
+```go
+type BatchEmailResult struct {
+	// Index is the recipient's position in Recipients.
+	Index          int
+	To             string
+	IdempotencyKey string
+	Status         string
+	// MessageID is the email's message ID, when PostHog named it.
+	MessageID string
+	// Replayed is true when an earlier send with the same key had already
+	// queued the email, so no new email was sent.
+	Replayed bool
+	// Error says why the email is not "queued". For an "unconfirmed" email,
+	// its Code is "delivery_unavailable", "idempotency_key_in_flight" or
+	// "api_error", or PostHog's answer to a retry after a lost one, and its
+	// Fix says to send it again with the same key.
+	Error *EmailError
+}
+```
+
+BatchEmailResult is what happened to one recipient of Emails.Batch. Status is one of:
+
+  - "queued": PostHog accepted the email. Read its status with Emails.Get to see whether it went out.
+  - "failed": PostHog didn't queue the email, and Error says why.
+  - "unconfirmed": the client can't tell whether PostHog queued the email, such as after a lost answer, even when PostHog refused the retry, or while another request holds its key. It may still go out. Send it again with the same IdempotencyKey within 24 hours of the first request that used it, so it goes out once.
+
+### `BatchRecipient`
+
+```go
+type BatchRecipient struct {
+	// To is the recipient's email address.
+	To string
+	// DistinctID is the recipient's distinct ID in your product.
+	DistinctID string
+	// IdempotencyKey is 1 to 255 visible ASCII characters, a different one for
+	// each recipient of the call. Without it, the client makes one that covers
+	// its own retries but not a second call, so pass keys you store when a
+	// batch may be cut off and run again: a rerun within 24 hours replays the
+	// emails that went out instead of sending them twice. A single send and a
+	// batch recipient with the same key and the same email replay each other.
+	// Never reuse a key for another email: PostHog replays the earlier email
+	// or refuses this one with "idempotency_key_reused", and never sends it.
+	IdempotencyKey string
+	// TemplateData is only for a TemplateEmailBatch: values for this
+	// recipient, merged over the batch's TemplateData. A top-level key set
+	// here replaces the same key there.
+	TemplateData map[string]interface{}
+}
+```
+
+BatchRecipient is one recipient of Emails.Batch. Each gets its own email.
+
 ### `Callback`
 
 ```go
@@ -2305,6 +2421,29 @@ func (e *CaptureRequestError) Unwrap() error
 ```
 
 Unwrap returns the underlying transport or body-parse error, if any.
+
+### `CodeEmailBatch`
+
+```go
+type CodeEmailBatch struct {
+	TemplateKey string
+	Subject     string
+	HTML        string
+	Text        string
+	From        string
+	ReplyTo     []string
+	Sensitive   *bool
+	Tracking    *EmailTracking
+	// Recipients are 1 to 100 recipients, without TemplateData, sent in one
+	// request.
+	Recipients []BatchRecipient
+	// MaxRetries overrides Config.EmailRequestMaxRetries for the batch's
+	// request. Ptr(0) turns retries off.
+	MaxRetries *int
+}
+```
+
+CodeEmailBatch sends content your code rendered, the same for every recipient. Its fields work as CodeEmail's do. A batch takes no Cc, Bcc, Attachments or ScheduledAt: send those emails with Send. It takes no CaptureEngagement either: use Tracking.
 
 ### `CommonResponseFields`
 
@@ -2530,6 +2669,16 @@ if d, ok := client.(posthog.Disabler); ok {
 	d.Disable()
 }
 ```
+
+### `EmailBatch`
+
+```go
+type EmailBatch interface {
+	// contains filtered or unexported methods
+}
+```
+
+EmailBatch is the content of one Emails.Batch call: a TemplateEmailBatch or a CodeEmailBatch.
 
 ### `EnqueueClient`
 
@@ -3662,6 +3811,20 @@ func (e *RequiresServerEvaluationError) Error() string
 
 Error returns the reason server-side evaluation is required.
 
+### `SendBatchResult`
+
+```go
+type SendBatchResult struct {
+	// Results hold one result per recipient, in the order of Recipients.
+	Results []BatchEmailResult
+	// Warnings are the warnings PostHog returned about the batch. They are
+	// logged through Config.Logger as well.
+	Warnings []EmailWarning
+}
+```
+
+SendBatchResult is the answer to Emails.Batch.
+
 ### `SendFeatureFlagsBool`
 
 ```go
@@ -3918,6 +4081,25 @@ type StackTraceExtractor interface {
 ```
 
 StackTraceExtractor produces a stack trace for the current goroutine to enrich captured exceptions with call-site context.
+
+### `TemplateEmailBatch`
+
+```go
+type TemplateEmailBatch struct {
+	// TemplateID is the UUID of the template.
+	TemplateID string
+	// TemplateData fills the template's {{ variables.* }} placeholders for
+	// every recipient.
+	TemplateData map[string]interface{}
+	// Recipients are 1 to 100 recipients, sent in one request.
+	Recipients []BatchRecipient
+	// MaxRetries overrides Config.EmailRequestMaxRetries for the batch's
+	// request. Ptr(0) turns retries off.
+	MaxRetries *int
+}
+```
+
+TemplateEmailBatch sends an email template made transactional in PostHog to each recipient.
 
 ### `Ticker`
 
