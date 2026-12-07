@@ -5,6 +5,7 @@ import (
 	"context"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -61,6 +62,9 @@ type callStart struct {
 	session         callSession
 	identity        Identity
 	tool            toolInfo
+	// asked is whether the handler's last run asked for input. mcp-go runs the
+	// handler again for a legacy client, whose input it gets itself.
+	asked *atomic.Bool
 	// end finishes the call's session, once: from the handler middleware when
 	// the handler returns or panics, else from the hooks for a call the
 	// handler never ran, such as one that failed validation.
@@ -69,7 +73,7 @@ type callStart struct {
 
 func newCallStart(end func()) callStart {
 	var once sync.Once
-	return callStart{end: func() { once.Do(end) }}
+	return callStart{asked: &atomic.Bool{}, end: func() { once.Do(end) }}
 }
 
 type callSession struct {

@@ -67,18 +67,33 @@ func inputRequired(t *testing.T, requests map[string]any) *mcpsdk.CallToolResult
 	return result
 }
 
+// needsInput is what a client asks of the result it received.
+func needsInput(result *mcpsdk.CallToolResult) bool {
+	return any(result).(interface{ NeedsInput() bool }).NeedsInput()
+}
+
 type clientOptions struct {
 	protocol string
 	// manualRetry returns each round to the caller instead of retrying it.
 	manualRetry bool
+	// elicit answers the server's questions, with a plain accept when nil.
+	elicit func(*mcpsdk.ElicitRequest) *mcpsdk.ElicitResult
+	// cannotElicit is a client that declares no elicitation.
+	cannotElicit bool
 }
 
 func connectClient(t *testing.T, server *mcpsdk.Server, opts clientOptions) *mcpsdk.ClientSession {
 	t.Helper()
 	clientOpts := &mcpsdk.ClientOptions{
-		ElicitationHandler: func(context.Context, *mcpsdk.ElicitRequest) (*mcpsdk.ElicitResult, error) {
+		ElicitationHandler: func(_ context.Context, req *mcpsdk.ElicitRequest) (*mcpsdk.ElicitResult, error) {
+			if opts.elicit != nil {
+				return opts.elicit(req), nil
+			}
 			return &mcpsdk.ElicitResult{Action: "accept"}, nil
 		},
+	}
+	if opts.cannotElicit {
+		clientOpts.ElicitationHandler = nil
 	}
 	if opts.manualRetry {
 		options := reflect.ValueOf(clientOpts).Elem().FieldByName("MultiRoundTrip")
@@ -174,15 +189,12 @@ func TestInstrumentInputRequiredRounds(t *testing.T) {
 
 			result, err := connectClient(t, server, test.client).CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "deploy"})
 			require.NoError(t, err)
-			assert.Equal(t, len(test.requests) == 0, awaitsInput(result), "the client received the round")
+			assert.Equal(t, len(test.requests) == 0, needsInput(result), "the client received the round")
 
 			assert.Equal(t, test.wantEvents, queue.eventNames())
-			for _, call := range queue.toolCalls() {
-				assert.Equal(t, true, call.Options["cookieless_mode"])
-			}
 			rounds := queue.captures("$mcp_input_required")
-			for _, round := range rounds {
-				assert.Equal(t, posthog.Options{"process_person_profile": false}, round.Options, "event options are for tool calls only")
+			for _, capture := range append(queue.toolCalls(), rounds...) {
+				assert.Equal(t, posthog.Options{"cookieless_mode": true, "process_person_profile": false}, capture.Options)
 			}
 			if test.wantMethods == nil {
 				return
@@ -196,7 +208,7 @@ func TestInstrumentInputRequiredRounds(t *testing.T) {
 			assert.Equal(t, "test-client", properties["$mcp_client_name"])
 			assert.Equal(t, latestProtocol, properties["$mcp_protocol_version"])
 			assert.NotEmpty(t, properties["$session_id"])
-			assert.NotContains(t, properties, "$mcp_parameters")
+			assert.Len(t, properties["$mcp_input_requests"], len(test.requests))
 			assert.NotContains(t, properties, "$mcp_response")
 			assert.NotContains(t, properties, "$mcp_is_error")
 		})
@@ -225,11 +237,12 @@ func TestInstrumentInputRequiredRoundWithUnreadableRequestsSendsNothing(t *testi
 	mu.Lock()
 	defer mu.Unlock()
 	require.Len(t, reported, 1)
-	assert.Contains(t, reported[0].Error(), "posthogmcpsdk: capture: input request methods: ")
+	assert.Contains(t, reported[0].Error(), "posthogmcpsdk: capture: input requests: ")
 }
 
-// go-sdk fulfils a legacy client's requests once and runs the handler again. A
-// handler that asks again ends the call with a result that still asks.
+// go-sdk fulfils a legacy client's requests and runs the handler again. A
+// handler that keeps asking ends the call, on go-sdk v1.8 after one more run with
+// a result that still asks, and on v1.9 after its cap with an error.
 func TestInstrumentLegacyShimExhaustionIsAFailedCall(t *testing.T) {
 	queue := &fakeQueue{}
 	server := newServer()
@@ -245,11 +258,12 @@ func TestInstrumentLegacyShimExhaustionIsAFailedCall(t *testing.T) {
 
 	_, _ = connectClient(t, server, clientOptions{protocol: legacyProtocol, manualRetry: true}).CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "deploy"})
 
-	assert.Equal(t, int32(2), runs.Load())
+	assert.Greater(t, runs.Load(), int32(1))
 	assert.Equal(t, []string{"$mcp_tool_call", "$exception"}, queue.eventNames())
 	properties := queue.onlyToolCall(t)
 	assert.Equal(t, true, properties["$mcp_is_error"])
 	assert.Equal(t, "input_required", properties["$mcp_error_type"])
+	assert.NotContains(t, properties, "$mcp_response")
 }
 
 func toAnySlice(value any) []any {

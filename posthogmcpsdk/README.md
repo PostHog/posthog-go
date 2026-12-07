@@ -86,23 +86,52 @@ properties of a tool call, and no `$exception`.
   classified correctly. Invalid arguments for a registered tool are a failed
   call.
 - **`$mcp_input_required`** for each `input_required` round a client of the
-  2026-07-28 revision receives (go-sdk v1.8.0 and later), with `$mcp_tool_name`,
-  the round's `$mcp_duration_ms`, and `$mcp_input_request_methods`: the method
-  of each input request, ordered by request id, duplicates kept, at most 100,
-  and `[]` for a round with no input requests. Never the requests or answers.
-  A round whose requests cannot be read sends nothing and reports the error.
-  The retry that completes the call sends the `$mcp_tool_call`. When the
-  client is on an earlier revision, go-sdk fulfils the requests itself and the
-  middleware sees one call. If the handler asks again after go-sdk's single
-  re-entry, that call is a failed `$mcp_tool_call` with `$mcp_error_type` of
-  `input_required`. A round never carries a conversation handle, so
+  2026-07-28 revision receives (go-sdk v1.8.0 and later), described under
+  "Tools that ask for input". A round never carries a conversation handle, so
   `$mcp_conversation_id` is set only for a handle the agent sent.
 
 - **`$mcp_missing_capability`** for a call to the opt-in virtual tool, described
   under "Reporting a missing capability".
 
-`WithProperties` and `WithEventOptions` apply only to `$mcp_tool_call` and its
-`$exception`. `WithIdentity` applies to all of these events.
+`WithProperties` and `WithEventOptions` apply to `$mcp_tool_call`, its
+`$exception`, and `$mcp_input_required`. `WithIdentity` applies to all of these
+events.
+
+## Tools that ask for input
+
+A tool can answer a call by asking the user for input, such as an approval or a
+form. The client asks the user, then retries the call with the answers. The
+round that asks is not a tool call, so tool-call counts stay the same whether or
+not a tool asks first.
+
+| Event | Sent for | Properties |
+| --- | --- | --- |
+| `$mcp_input_required` | Each round | `$mcp_tool_name`; the round's `$mcp_duration_ms`; `$mcp_parameters`, as on the tool call; `$mcp_input_request_methods`, the method of each request ordered by request id; and `$mcp_input_requests`, the requests under their ids |
+| `$mcp_tool_call` | The retry that ends the call | `$mcp_input_responses`, what the user chose for each request, such as `{"confirm": {"action": "accept"}}` |
+
+A retry that asks again is another `$mcp_input_required`, with the choices for
+the round before it.
+
+- **What a round asks.** `$mcp_input_requests` holds at most 100 requests. An
+  `elicitation/create` request keeps its `method` and `params`, without `_meta`,
+  `task`, or the `default` values a form comes pre-filled with. Any other request,
+  such as a sampling prompt, keeps only its `method`. Credentials are redacted as
+  in `$mcp_response`. The `message` also has emails, phone numbers, card numbers
+  and IP addresses removed, because a server often writes the user's details into
+  its question, and is cut to 2,048 characters. With
+  `WithCaptureResponses(false)`, an elicitation keeps only its `method` and `mode`.
+- **Ids and methods** are cut to 256 characters after tokens, known credential
+  formats, and URL passwords are redacted.
+- **What the user chose.** `$mcp_input_responses` keeps only an elicitation's
+  `action` (`accept`, `decline` or `cancel`), and any other answer is `{}`. What
+  the user typed, the client's roots, and sampled messages are never captured. Neither is `requestState`.
+- **Rounds that cannot be read** send nothing, and the error handler gets the
+  error. A round with only a request state, which go-sdk v1.9.0 allows, sends `[]`
+  and `{}`.
+- **Clients on an earlier revision** never receive the round. go-sdk asks them
+  itself and the middleware sees one call. If go-sdk cannot get the answer, or
+  the handler keeps asking, that call is a failed `$mcp_tool_call` with
+  `$mcp_error_type` of `input_required`.
 
 ## The context argument
 

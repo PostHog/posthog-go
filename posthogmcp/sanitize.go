@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -73,7 +74,14 @@ func normalizePayload(field string, value any) (normalized any, err error) {
 	}
 
 	data, err := encodePayload(value)
-	if err == nil && len(data) > maxNormalizeBytes {
+	if err != nil {
+		return nil, packageError("normalize "+field, err)
+	}
+	return normalizeEncoded(field, data)
+}
+
+func normalizeEncoded(field string, data []byte) (normalized any, err error) {
+	if len(data) > maxNormalizeBytes {
 		if field == "Response" {
 			if redacted, ok := redactOversizedResponse(data); ok {
 				return redacted, nil
@@ -83,9 +91,6 @@ func normalizePayload(field string, value any) (normalized any, err error) {
 			return oversizedPayloadValue, nil
 		}
 		return nil, fmt.Errorf("posthogmcp: %s exceeds MCP analytics input limit", field)
-	}
-	if err != nil {
-		return nil, packageError("normalize "+field, err)
 	}
 
 	normalized, err = decodeJSON(data)
@@ -271,6 +276,41 @@ func sanitizeValue(value any, sanitize func(string) string) any {
 		return result
 	default:
 		return value
+	}
+}
+
+// sanitizeKeyedValue is sanitizeCapturedValue that also redacts and bounds
+// object keys. When that makes keys of one object equal, the entry whose key as
+// received sorts first is kept.
+func sanitizeKeyedValue(value any) any {
+	switch value := value.(type) {
+	case []any:
+		result := make([]any, len(value))
+		for i, item := range value {
+			result[i] = sanitizeKeyedValue(item)
+		}
+		return result
+	case map[string]any:
+		keys := make([]string, 0, len(value))
+		for key := range value {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		result := make(map[string]any, len(value))
+		for _, key := range keys {
+			kept := boundedName(key)
+			if _, taken := result[kept]; taken {
+				continue
+			}
+			if sensitiveKeyPattern.MatchString(key) {
+				result[kept] = redactedValue
+			} else {
+				result[kept] = sanitizeKeyedValue(value[key])
+			}
+		}
+		return result
+	default:
+		return sanitizeCapturedValue(value)
 	}
 }
 

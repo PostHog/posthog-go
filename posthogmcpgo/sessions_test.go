@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -134,11 +135,19 @@ func connectStdio(t *testing.T, s *server.MCPServer) *client.Client {
 	return initialize(t, client.NewClient(transport.NewIO(clientIn, clientOut, nil)))
 }
 
+// newStreamableHTTPServer is mcp-go's own test server, which moved to another
+// package in v1.
+func newStreamableHTTPServer(t *testing.T, s *server.MCPServer, opts ...server.StreamableHTTPOption) *httptest.Server {
+	t.Helper()
+	httpServer := httptest.NewServer(server.NewStreamableHTTPServer(s, opts...))
+	t.Cleanup(httpServer.Close)
+	return httpServer
+}
+
 func connectHTTP(opts ...server.StreamableHTTPOption) func(t *testing.T, s *server.MCPServer) *client.Client {
 	return func(t *testing.T, s *server.MCPServer) *client.Client {
 		t.Helper()
-		httpServer := server.NewTestStreamableHTTPServer(s, opts...)
-		t.Cleanup(httpServer.Close)
+		httpServer := newStreamableHTTPServer(t, s, opts...)
 		c, err := client.NewStreamableHttpClient(httpServer.URL + "/mcp")
 		require.NoError(t, err)
 		return initialize(t, c)

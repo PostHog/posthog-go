@@ -27,7 +27,7 @@ func truncateNested(value any, remainingDepth int) any {
 			limit = maxBreadth - 1
 			truncated = true
 		}
-		result := make([]any, 0, limit+1)
+		result := make([]any, 0, min(len(value), maxBreadth))
 		for _, item := range value[:limit] {
 			result = append(result, truncateNested(item, remainingDepth-1))
 		}

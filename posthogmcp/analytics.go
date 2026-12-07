@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"sync"
 
 	posthog "github.com/posthog/posthog-go/v2"
 )
@@ -45,8 +47,9 @@ func WithCaptureErrorMessages(enabled bool) Option {
 // Analytics constructs and enqueues canonical PostHog MCP analytics events.
 // It does not own the lifecycle of the PostHog client.
 type Analytics struct {
-	client posthog.EnqueueClient
-	cfg    config
+	client       posthog.EnqueueClient
+	cfg          config
+	roundWarning *sync.Once
 }
 
 // New creates an MCP analytics recorder using client.
@@ -57,13 +60,17 @@ func New(client posthog.EnqueueClient, opts ...Option) *Analytics {
 			opt(&cfg)
 		}
 	}
-	return &Analytics{client: client, cfg: cfg}
+	return &Analytics{client: client, cfg: cfg, roundWarning: &sync.Once{}}
 }
 
 // CaptureToolCall validates, transforms, and enqueues one completed MCP tool
 // call. When exception autocapture is enabled, all messages are built before
 // either is enqueued. Enqueue failures are joined after every configured
 // message has been attempted.
+//
+// A Response that is an input_required round is not a tool call: capture it with
+// CaptureInputRequired. Passed here, it logs one warning per Analytics and sends
+// nothing, or the failed call without the round when IsError or Error is set.
 //
 // A posthog.RequestContext attached to ctx supplies the distinct and session
 // IDs the call leaves empty. Its properties and options sit under
@@ -75,11 +82,29 @@ func (a *Analytics) CaptureToolCall(ctx context.Context, call ToolCall) error {
 	if err != nil {
 		return err
 	}
-	messages, err := buildToolCallMessages(call, a.cfg)
+	prepared, err := prepareToolCall(call, a.cfg.captureErrorMessages)
+	if err != nil {
+		return err
+	}
+	if prepared.round {
+		a.warnRoundAsToolCall()
+		if !prepared.call.IsError {
+			return nil
+		}
+	}
+	messages, err := prepared.messages(a.cfg)
 	if err != nil {
 		return err
 	}
 	return a.enqueue(enqueueCtx, messages)
+}
+
+// warnRoundAsToolCall logs once per recorder.
+func (a *Analytics) warnRoundAsToolCall() {
+	a.roundWarning.Do(func() {
+		log.Print("[PostHog] posthogmcp: CaptureToolCall was given an input_required round, which is not a tool call, " +
+			"so the round was not sent. Call CaptureInputRequired for it instead.")
+	})
 }
 
 // withContext rejects a nil recorder and puts the RequestContext attached to

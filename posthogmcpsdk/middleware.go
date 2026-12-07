@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"reflect"
 	"regexp"
 	"slices"
@@ -347,7 +346,7 @@ func (m *middleware) deliverConversation(ctx context.Context, call *preparedCall
 		}
 	}()
 	toolResult, _ := result.(*mcpsdk.CallToolResult)
-	if toolResult == nil || awaitsInput(toolResult) {
+	if toolResult == nil || awaitsInput(call.request, toolResult) {
 		return result
 	}
 	copied := *toolResult
@@ -381,11 +380,37 @@ func withConversationInstructions(structured any, id string) any {
 // awaitsInput reports whether result is an input_required round the client
 // receives, which go-sdk v1.8 and later return for clients of the 2026-07-28
 // revision. A round the server fulfils for an older client never reaches
-// middleware. The method is asserted by name so the adapter still builds
-// against go-sdk v1.6.1.
-func awaitsInput(result *mcpsdk.CallToolResult) bool {
-	round, ok := any(result).(interface{ NeedsInput() bool })
-	return ok && result != nil && round.NeedsInput()
+// middleware. go-sdk v1.8 labels the round before middleware sees it, and v1.9
+// after, by what it asks for. The methods are asserted by name so the adapter
+// still builds against go-sdk v1.6.1.
+func awaitsInput(req *mcpsdk.CallToolRequest, result *mcpsdk.CallToolResult) bool {
+	if result == nil {
+		return false
+	}
+	if round, ok := any(result).(interface{ NeedsInput() bool }); ok && round.NeedsInput() {
+		return true
+	}
+	request, ok := any(req).(interface{ ProtocolVersion() string })
+	return ok && request.ProtocolVersion() >= firstRoundRevision && asksForInput(result)
+}
+
+// asksForInput reports whether result asks for input: it carries input
+// requests or, from go-sdk v1.9, only a request state, which comes without
+// content.
+func asksForInput(result *mcpsdk.CallToolResult) bool {
+	if requests := inputRequests(result); requests.IsValid() && !requests.IsNil() {
+		return true
+	}
+	return result != nil && result.Content == nil && result.StructuredContent == nil && requestState(result) != ""
+}
+
+// requestState is the RequestState field of result, read by name like
+// inputRequests.
+func requestState(result *mcpsdk.CallToolResult) string {
+	if state := reflect.ValueOf(result).Elem().FieldByName("RequestState"); state.IsValid() {
+		return state.String()
+	}
+	return ""
 }
 
 // inputRequests is the InputRequests field of result. It is read by name so
@@ -398,38 +423,57 @@ func inputRequests(result *mcpsdk.CallToolResult) reflect.Value {
 }
 
 // shimExhausted reports whether result still asks for input although the
-// client is of a revision that cannot be asked: go-sdk fulfils the requests of
-// such a client once and calls the handler again, and a handler that asks again
-// ends the call without a final outcome.
-func shimExhausted(result *mcpsdk.CallToolResult) bool {
-	requests := inputRequests(result)
-	return requests.IsValid() && !requests.IsNil() && !awaitsInput(result)
+// client is of a revision that cannot be asked: go-sdk v1.8 fulfils the
+// requests of such a client once and calls the handler again, and a handler
+// that asks again ends the call without a final outcome.
+func shimExhausted(req *mcpsdk.CallToolRequest, result *mcpsdk.CallToolResult) bool {
+	return asksForInput(result) && !awaitsInput(req, result)
 }
 
-// inputRequestMethods is the method of each of the round's input requests,
-// ordered by request id. Only the requests are marshalled, never the rest of
-// the result.
-func inputRequestMethods(result *mcpsdk.CallToolResult) ([]string, error) {
-	requests := inputRequests(result)
-	if !requests.IsValid() {
-		return nil, errors.New("the result has no InputRequests")
+// inputResponses are the answers a retry carries to the round before it, or nil.
+// They are read by name because go-sdk v1.6.1 has no such field.
+func inputResponses(params *mcpsdk.CallToolParamsRaw) any {
+	responses := reflect.ValueOf(params).Elem().FieldByName("InputResponses")
+	if !responses.IsValid() || responses.IsZero() {
+		return nil
 	}
-	encoded, err := json.Marshal(requests.Interface())
-	if err != nil {
-		return nil, err
-	}
-	var wire map[string]struct {
-		Method string `json:"method"`
-	}
-	if err := json.Unmarshal(encoded, &wire); err != nil {
-		return nil, err
-	}
-	methods := make([]string, 0, len(wire))
-	for _, id := range slices.Sorted(maps.Keys(wire)) {
-		methods = append(methods, wire[id].Method)
-	}
-	return methods, nil
+	return responses.Interface()
 }
+
+// capturedResponse is what $mcp_response records of result: never the
+// requestState, and nothing for a result that asks for input.
+func capturedResponse(result *mcpsdk.CallToolResult) any {
+	if asksForInput(result) {
+		return nil
+	}
+	if requestState(result) == "" {
+		return result
+	}
+	copied := *result
+	reflect.ValueOf(&copied).Elem().FieldByName("RequestState").SetZero()
+	return &copied
+}
+
+// shimFailed reports whether err is go-sdk failing to get a legacy client's
+// input, such as from one that cannot elicit, so the round ended the call.
+func shimFailed(req *mcpsdk.CallToolRequest, err error) bool {
+	if req.Session == nil {
+		return false
+	}
+	initialize := req.Session.InitializeParams()
+	if initialize == nil || initialize.ProtocolVersion >= firstRoundRevision || !inputRequests(&mcpsdk.CallToolResult{}).IsValid() {
+		return false
+	}
+	message := err.Error()
+	return strings.HasPrefix(message, shimFulfilFailure) || strings.HasPrefix(message, shimRetriesExceeded)
+}
+
+// go-sdk's server, not its client, writes the first. Both write the second, so
+// a proxy tool that passes on a client's error with it is labelled too.
+const (
+	shimFulfilFailure   = "multi-round-trip: fulfilling input request "
+	shimRetriesExceeded = "multi-round-trip: exceeded maximum retries "
+)
 
 // isUnknownTool reports whether err is go-sdk's answer to a call naming a tool
 // the server does not have: its InvalidParams error `unknown tool "<name>"`
@@ -486,12 +530,8 @@ func (m *middleware) observe(
 	switch {
 	case prepared.missingCapability:
 		err = m.captureMissingCapability(ctx, prepared, event)
-	case handlerErr == nil && awaitsInput(toolResult):
-		err = m.captureInputRequired(ctx, toolResult, posthogmcp.InputRequired{
-			EventContext: event,
-			ToolName:     toolRequest.Params.Name,
-			Duration:     duration,
-		})
+	case handlerErr == nil && awaitsInput(toolRequest, toolResult):
+		err = m.captureInputRequired(ctx, prepared, toolResult, event, duration)
 	case unknown:
 		if strings.TrimSpace(toolRequest.Params.Name) != "" {
 			err = capture(ctx, func(ctx context.Context) error {
@@ -520,15 +560,57 @@ func (m *middleware) captureMissingCapability(ctx context.Context, prepared prep
 
 func (m *middleware) captureInputRequired(
 	ctx context.Context,
-	round *mcpsdk.CallToolResult,
-	event posthogmcp.InputRequired,
+	prepared preparedCall,
+	result *mcpsdk.CallToolResult,
+	event posthogmcp.EventContext,
+	duration time.Duration,
 ) error {
-	methods, err := inputRequestMethods(round)
-	if err != nil {
-		return fmt.Errorf("input request methods: %w", err)
+	requests := inputRequests(result)
+	if !requests.IsValid() {
+		return errors.New("input requests: the result has no InputRequests")
 	}
-	event.Methods = methods
-	return capture(ctx, func(ctx context.Context) error { return m.analytics.CaptureInputRequired(ctx, event) })
+	encoded, err := json.Marshal(requests.Interface())
+	if err != nil {
+		return fmt.Errorf("input requests: %w", err)
+	}
+	params := prepared.request.Params
+	event.Properties, event.EventOptions = m.resolveProperties(ctx, prepared.request, result, nil)
+	round := posthogmcp.InputRequired{
+		EventContext:       event,
+		ToolName:           params.Name,
+		Duration:           duration,
+		InputRequests:      json.RawMessage(encoded),
+		OmitRequestContent: !m.captureResponses,
+		InputResponses:     inputResponses(params),
+	}
+	if m.captureParameters {
+		round.Parameters = capturedParameters(params, prepared.arguments, prepared.tool.injected)
+	}
+	return capture(ctx, func(ctx context.Context) error { return m.analytics.CaptureInputRequired(ctx, round) })
+}
+
+// resolveProperties runs the WithProperties and WithEventOptions resolvers.
+// One that fails is reported and adds nothing.
+func (m *middleware) resolveProperties(
+	ctx context.Context,
+	req *mcpsdk.CallToolRequest,
+	result *mcpsdk.CallToolResult,
+	handlerErr error,
+) (properties map[string]any, options map[string]any) {
+	var err error
+	if m.properties != nil {
+		if properties, err = callPropertiesResolver(ctx, m.properties, req, result, handlerErr); err != nil {
+			m.report(ctx, fmt.Errorf("posthogmcpsdk: properties resolver: %w", err))
+			properties = nil
+		}
+	}
+	if m.eventOptions != nil {
+		if options, err = callEventOptionsResolver(ctx, m.eventOptions, req, result, handlerErr); err != nil {
+			m.report(ctx, fmt.Errorf("posthogmcpsdk: event options resolver: %w", err))
+			options = nil
+		}
+	}
+	return properties, options
 }
 
 // eventContext is what every event of a tools/call carries: the client and
@@ -609,37 +691,26 @@ func (m *middleware) captureToolCall(
 		call.Parameters = capturedParameters(toolRequest.Params, prepared.arguments, prepared.tool.injected)
 	}
 	if m.captureResponses && toolResult != nil {
-		call.Response = toolResult
+		call.Response = capturedResponse(toolResult)
 	}
+	call.InputResponses = inputResponses(toolRequest.Params)
 	if m.captureModel {
 		call.LLMModel, call.LLMModelSource = callModel(toolRequest.Params.Meta, prepared)
 	}
 
 	if handlerErr != nil {
 		call.Error = handlerErr
+		if shimFailed(toolRequest, handlerErr) {
+			call.ErrorType = errorTypeInputRequired
+		}
 	} else if toolResult != nil && toolResult.IsError {
 		call.Error = toolResultError(toolResult)
-	} else if shimExhausted(toolResult) {
+	} else if shimExhausted(toolRequest, toolResult) {
 		call.Error = errors.New("the handler still asked for input after go-sdk ran it again with the answers")
 		call.ErrorType = errorTypeInputRequired
 	}
 
-	if m.properties != nil {
-		properties, err := callPropertiesResolver(ctx, m.properties, toolRequest, toolResult, handlerErr)
-		if err != nil {
-			m.report(ctx, fmt.Errorf("posthogmcpsdk: properties resolver: %w", err))
-		} else {
-			call.Properties = properties
-		}
-	}
-	if m.eventOptions != nil {
-		options, err := callEventOptionsResolver(ctx, m.eventOptions, toolRequest, toolResult, handlerErr)
-		if err != nil {
-			m.report(ctx, fmt.Errorf("posthogmcpsdk: event options resolver: %w", err))
-		} else {
-			call.EventOptions = options
-		}
-	}
+	call.Properties, call.EventOptions = m.resolveProperties(ctx, toolRequest, toolResult, handlerErr)
 
 	return capture(ctx, func(ctx context.Context) error { return m.analytics.CaptureToolCall(ctx, call) })
 }
@@ -664,6 +735,10 @@ func (m *middleware) callIntent(ctx context.Context, prepared preparedCall) (str
 // errorTypeInputRequired is the $mcp_error_type of a call whose input_required
 // rounds ended without a final outcome.
 const errorTypeInputRequired = "input_required"
+
+// firstRoundRevision is the first protocol revision whose clients receive
+// input_required rounds. Revisions are dates, so they compare as text.
+const firstRoundRevision = "2026-07-28"
 
 // clientModelMetadata are the request _meta keys whose model field a client
 // sets itself, in order of preference.
