@@ -692,3 +692,44 @@ func TestCaptureReadsTheActionWithoutEncodingTheAnswer(t *testing.T) {
 		"i_action_text": map[string]any{},
 	}, capture.Properties["$mcp_input_responses"])
 }
+
+type samplingRequest struct {
+	Method string `json:"method"`
+	Params any    `json:"params"`
+}
+
+// A request whose content is not kept, such as a sampling prompt, is never
+// encoded, and neither is any request once those encoded pass the input limit.
+func TestCaptureReadsARequestsKindWithoutEncodingIt(t *testing.T) {
+	never := panicOnEncode{t}
+	large := strings.Repeat("x", maxNormalizeBytes/2+1)
+
+	round := captureRound(t, InputRequired{InputRequests: map[string]any{
+		"a_sample": map[string]any{"method": "sampling/createMessage", "params": map[string]any{"systemPrompt": never}},
+		"b_struct": &samplingRequest{Method: "roots/list", Params: never},
+		"c_odd":    map[string]any{"method": 7, "params": never},
+		"d_form":   elicitation(map[string]any{"mode": "form", "message": "Send it?"}),
+	}})
+	assert.Equal(t, map[string]any{
+		"a_sample": map[string]any{"method": "sampling/createMessage"},
+		"b_struct": map[string]any{"method": "roots/list"},
+		"c_odd":    map[string]any{},
+		"d_form":   elicitation(map[string]any{"mode": "form", "message": "Send it?"}),
+	}, round.Properties["$mcp_input_requests"])
+
+	omitted := captureRound(t, InputRequired{OmitRequestContent: true, InputRequests: map[string]any{
+		"auth": elicitation(map[string]any{"mode": "url", "url": never}),
+	}})
+	assert.Equal(t, map[string]any{"auth": elicitation(map[string]any{"mode": "url"})}, omitted.Properties["$mcp_input_requests"])
+
+	overLimit := captureRound(t, InputRequired{InputRequests: map[string]any{
+		"a": elicitation(map[string]any{"mode": "form", "note": large}),
+		"b": elicitation(map[string]any{"mode": "form", "note": large}),
+		"c": elicitation(map[string]any{"mode": "form", "note": never}),
+	}})
+	assert.Equal(t, map[string]any{
+		"a": elicitation(map[string]any{"mode": "form"}),
+		"b": elicitation(map[string]any{"mode": "form"}),
+		"c": elicitation(map[string]any{"mode": "form"}),
+	}, overLimit.Properties["$mcp_input_requests"])
+}

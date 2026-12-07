@@ -34,9 +34,11 @@ var namedSchemaMaps = map[string]bool{
 }
 
 // inputEntry is one request or answer of a round, under the id the server gave it.
+// kind is set instead of raw for a request whose kind was read without encoding it.
 type inputEntry struct {
-	id  string
-	raw json.RawMessage
+	id   string
+	raw  json.RawMessage
+	kind map[string]any
 }
 
 // inputRequest is an elicitation as the client receives it, without _meta, task,
@@ -120,17 +122,103 @@ func decodeRawString(data json.RawMessage) (string, bool) {
 // readInputRequests reads a round's input requests. Requests too large to
 // process keep only what requestKind keeps.
 func readInputRequests(value any, omitContent bool) []inputRequest {
-	entries, _ := readInputEntries(value)
+	var entries []inputEntry
 	size := 0
-	for _, entry := range entries {
-		size += len(entry.raw)
+	if object := reflect.ValueOf(value); isPlainMap(object) {
+		entries, size = readRequestMap(object, omitContent)
+	} else {
+		entries, _ = readInputEntries(value)
+		for _, entry := range entries {
+			size += len(entry.raw)
+		}
 	}
 	omitContent = omitContent || size > maxNormalizeBytes
 	requests := make([]inputRequest, 0, len(entries))
 	for _, entry := range entries {
-		requests = append(requests, inputRequest{id: entry.id, value: readInputRequest(entry.raw, omitContent)})
+		request := entry.kind
+		if request == nil {
+			request = readInputRequest(entry.raw, omitContent)
+		}
+		requests = append(requests, inputRequest{id: entry.id, value: request})
 	}
 	return requests
+}
+
+// readRequestMap reads the first requests of a map. A request whose kind is all
+// that will be kept, such as a sampling prompt, is never encoded, and neither is
+// any request once those encoded pass the input limit.
+func readRequestMap(object reflect.Value, omitContent bool) (entries []inputEntry, size int) {
+	ids := make([]string, 0, object.Len())
+	for _, key := range object.MapKeys() {
+		ids = append(ids, key.String())
+	}
+	for _, id := range firstIDs(ids) {
+		request := object.MapIndex(reflect.ValueOf(id)).Interface()
+		kind, elicitation, read := readRequestKind(request)
+		if read && (!elicitation || omitContent || size > maxNormalizeBytes) {
+			entries = append(entries, inputEntry{id: id, kind: kind})
+			continue
+		}
+		raw, err := encodePayload(request)
+		if err != nil || len(raw) > maxRedactBytes {
+			raw = nil
+		}
+		size += len(raw)
+		entries = append(entries, inputEntry{id: id, raw: raw})
+	}
+	return entries, size
+}
+
+// readRequestKind reads what kind of input a request asks for without encoding
+// it: from a decoded object, or from a struct whose method field is text. It
+// reports false when it cannot, and whether the request is an elicitation.
+func readRequestKind(request any) (kind map[string]any, elicitation, read bool) {
+	defer func() {
+		if recover() != nil {
+			kind, elicitation, read = nil, false, false
+		}
+	}()
+	if object, ok := request.(map[string]any); ok {
+		method, isText := object["method"].(string)
+		if !isText {
+			return map[string]any{}, false, true
+		}
+		wire := map[string]any{"method": method}
+		if params, ok := object["params"].(map[string]any); ok {
+			wire["params"] = params
+		}
+		return requestKind(wire), method == methodElicitation, true
+	}
+	fields := reflect.ValueOf(request)
+	if fields.Kind() == reflect.Pointer && !fields.IsNil() {
+		fields = fields.Elem()
+	}
+	if fields.Kind() != reflect.Struct {
+		return nil, false, false
+	}
+	if _, encodesItself := request.(json.Marshaler); encodesItself {
+		return nil, false, false
+	}
+	method, found := textField(fields, "method")
+	if !found || method == methodElicitation {
+		return nil, method == methodElicitation, false
+	}
+	return map[string]any{"method": method}, false, true
+}
+
+// textField is the text of the field JSON writes under name.
+func textField(fields reflect.Value, name string) (string, bool) {
+	for i := 0; i < fields.NumField(); i++ {
+		field := fields.Type().Field(i)
+		tag, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if tag == "" {
+			tag = field.Name
+		}
+		if field.IsExported() && !field.Anonymous && tag == name && field.Type.Kind() == reflect.String {
+			return fields.Field(i).String(), true
+		}
+	}
+	return "", false
 }
 
 // readInputRequest keeps the params of an elicitation only: it is a question to
@@ -328,18 +416,8 @@ func readAction(answer any) (action string, read bool) {
 	if _, encodesItself := answer.(json.Marshaler); encodesItself {
 		return "", false
 	}
-	for i := 0; i < fields.NumField(); i++ {
-		field := fields.Type().Field(i)
-		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if name == "" {
-			name = field.Name
-		}
-		// Only the name JSON writes, so the result is what encoding gives.
-		if field.IsExported() && !field.Anonymous && name == "action" && field.Type.Kind() == reflect.String {
-			return fields.Field(i).String(), true
-		}
-	}
-	return "", false
+	// Only the name JSON writes, so the result is what encoding gives.
+	return textField(fields, "action")
 }
 
 // setCapturedEntry adds an entry under its redacted id. Entries arrive in the
