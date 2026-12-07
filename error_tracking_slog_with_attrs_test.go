@@ -173,3 +173,54 @@ func TestSlogCaptureHandler_LoggedMapIsNotChanged(t *testing.T) {
 	require.Equal(t, Properties{"a": 1}, meta)
 	require.Equal(t, Properties{"a": 1, "b": int64(2)}, capturedException(t, client, 0).Properties["meta"])
 }
+
+func TestSlogCaptureHandler_UnnamedGroupsFollowTheSamePriority(t *testing.T) {
+	tests := map[string]struct {
+		with     []any
+		call     []any
+		expected Properties
+	}{
+		"unnamed group in With": {
+			with:     []any{slog.Group("", "stage", "with", "service", "payments")},
+			call:     []any{"stage", "call-site"},
+			expected: Properties{"stage": "call-site", "service": "payments"},
+		},
+		"unnamed group in the log call": {
+			with:     []any{"stage", "with", "service", "payments"},
+			call:     []any{slog.Group("", "stage", "call-site")},
+			expected: Properties{"stage": "call-site", "service": "payments"},
+		},
+		"unnamed group inside a named group": {
+			with:     []any{slog.Group("request", slog.Group("", "id", "with", "method", "POST"))},
+			call:     []any{slog.Group("request", "id", "call-site")},
+			expected: Properties{"request": Properties{"id": "call-site", "method": "POST"}},
+		},
+		"named group inside an unnamed group": {
+			with:     []any{slog.Group("request", "id", "with", "method", "POST")},
+			call:     []any{slog.Group("", slog.Group("request", "id", "call-site"))},
+			expected: Properties{"request": Properties{"id": "call-site", "method": "POST"}},
+		},
+		"later unnamed group in With": {
+			with:     []any{"stage", "first", slog.Group("", "stage", "second")},
+			expected: Properties{"stage": "second"},
+		},
+		"empty group in the log call": {
+			with:     []any{"stage", "with"},
+			call:     []any{slog.Group("stage")},
+			expected: Properties{"stage": "with"},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			client := &fakeEnqueueClient{}
+			logger := newWithAttrsTestLogger(client,
+				WithDistinctIDFn(func(context.Context, slog.Record) string { return "user" }),
+				WithPropertiesFn(SlogAttrsAsProperties),
+			)
+
+			logger.With(tt.with...).Error("boom", tt.call...)
+
+			require.Equal(t, tt.expected, capturedException(t, client, 0).Properties)
+		})
+	}
+}

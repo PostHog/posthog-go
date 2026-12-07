@@ -133,55 +133,79 @@ func (h *SlogCaptureHandler) WithGroup(name string) slog.Handler {
 // own attributes. The log call's own attributes come first and are kept as they
 // are, so callbacks that stop at the first match, such as ErrorExtractor, still
 // find them first. An attribute added with WithAttrs is left out when the log
-// call, or a later WithAttrs call, sets the same key; groups with the same key
-// are merged the same way.
+// call, or a later WithAttrs call, sets the same key. Inside groups, this
+// applies to each attribute of the group.
 func (h *SlogCaptureHandler) withHandlerAttrs(r slog.Record) slog.Record {
 	if len(h.attrs) == 0 {
 		return r
 	}
-	var handlerAttrs []slog.Attr
-	for i := len(h.attrs) - 1; i >= 0; i-- {
-		handlerAttrs = mergeSlogAttrs(handlerAttrs, h.attrs[i:i+1])
-	}
-	callAttrs := make([]slog.Attr, 0, r.NumAttrs())
+	merged := r.Clone()
+	seen := slogKeys{}
 	r.Attrs(func(a slog.Attr) bool {
-		callAttrs = append(callAttrs, a)
+		seen.add(a)
 		return true
 	})
-	merged := slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
-	merged.AddAttrs(mergeSlogAttrs(callAttrs, handlerAttrs)...)
+	for i := len(h.attrs) - 1; i >= 0; i-- {
+		for _, a := range seen.unset(h.attrs[i : i+1]) {
+			merged.AddAttrs(a)
+			seen.add(a)
+		}
+	}
 	return merged
 }
 
-// mergeSlogAttrs returns primary followed by the attributes of secondary whose
-// key primary does not set. When both set a key to a group, the two groups are
-// merged into primary's in the same way. primary is not modified.
-func mergeSlogAttrs(primary, secondary []slog.Attr) []slog.Attr {
-	merged := append([]slog.Attr(nil), primary...)
-	index := make(map[string]int, len(merged))
-	for i, a := range merged {
-		if a.Key != "" {
-			index[a.Key] = i
-		}
-	}
-	for _, a := range secondary {
-		i, found := index[a.Key]
-		if a.Key == "" || !found {
-			if a.Key != "" {
-				index[a.Key] = len(merged)
-			}
-			merged = append(merged, a)
+// slogKeys is the set of keys that attributes set. A group maps to the keys set
+// inside it, any other value maps to nil. The keys of an unnamed group belong to
+// the enclosing level, as slog inlines them, and empty groups set no key.
+type slogKeys map[string]slogKeys
+
+func (k slogKeys) add(attrs ...slog.Attr) {
+	for _, a := range attrs {
+		value := a.Value.Resolve()
+		if value.Kind() != slog.KindGroup {
+			k[a.Key] = nil
 			continue
 		}
-		existing, added := merged[i].Value.Resolve(), a.Value.Resolve()
-		if existing.Kind() == slog.KindGroup && added.Kind() == slog.KindGroup {
-			merged[i] = slog.Attr{
-				Key:   a.Key,
-				Value: slog.GroupValue(mergeSlogAttrs(existing.Group(), added.Group())...),
-			}
+		if a.Key == "" {
+			k.add(value.Group()...)
+			continue
+		}
+		group, found := k[a.Key]
+		if found && group == nil {
+			continue
+		}
+		if !found {
+			group = slogKeys{}
+		}
+		group.add(value.Group()...)
+		if len(group) > 0 {
+			k[a.Key] = group
 		}
 	}
-	return merged
+}
+
+// unset returns the attributes whose key is not in k. A group that is in k keeps
+// only its attributes that are not.
+func (k slogKeys) unset(attrs []slog.Attr) []slog.Attr {
+	var kept []slog.Attr
+	for _, a := range attrs {
+		value := a.Value.Resolve()
+		group, found := k[a.Key]
+		if value.Kind() == slog.KindGroup && a.Key == "" {
+			group, found = k, true
+		}
+		if !found {
+			kept = append(kept, a)
+			continue
+		}
+		if value.Kind() != slog.KindGroup || group == nil {
+			continue
+		}
+		if children := group.unset(value.Group()); len(children) > 0 {
+			kept = append(kept, slog.Attr{Key: a.Key, Value: slog.GroupValue(children...)})
+		}
+	}
+	return kept
 }
 
 // SlogAttrsAsProperties is a convenience implementation of the fn passed to
