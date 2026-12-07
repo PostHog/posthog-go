@@ -475,7 +475,8 @@ func (p preparedToolCall) customOrLibrary(includeCustom bool) posthog.Properties
 }
 
 func mergeProperties(base, custom posthog.Properties) posthog.Properties {
-	result := make(posthog.Properties, len(base)+len(custom))
+	// Sized by base alone: a sum of lengths is an allocation size CodeQL cannot bound.
+	result := make(posthog.Properties, len(base))
 	for key, value := range base {
 		result[key] = value
 	}
