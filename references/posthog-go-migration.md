@@ -86,7 +86,7 @@ If you send events through your own reverse proxy, update it before you upgrade:
 - **Forward both routes.** Forward `/i/v1/analytics/events` and `/i/v1/ai/events` to PostHog.
 - **Pass the headers through unchanged.** Pass `Authorization`, every `PostHog-*` header, `Content-Type`, `Content-Encoding`, and `User-Agent`. `Authorization` holds the project API key, sent as `Bearer <key>`. PostHog answers `401` without `Authorization` and `400` without the others, and the batch fails.
 - **Keep the credentials.** If your proxy strips credentials, keep an `Authorization` header that starts with `Bearer phc_`, `Bearer phs_`, or `Bearer phx_`. PostHog SDKs send their keys there. Keys created before these prefixes need their exact `Bearer <key>` value allowed too.
-- **Accept request bodies up to 20 MB.** AI requests are often larger than 1 MB, the default limit in nginx and ingress-nginx. A `413` from the proxy fails the batch.
+- **Accept request bodies of at least 52,800,000 bytes on `/i/v1/ai/events`.** That is 48,000,000 bytes of properties plus the rest of the event and the request, capture's own AI body limit. AI requests are often larger than 1 MB, the default limit in nginx and ingress-nginx. A `413` from the proxy fails the batch. Also pass through the `PostHog-Max-Event-Bytes` response header, which the SDK learns its per-event cap from.
 - **Pass the capture response through.** Return PostHog's status code, `Retry-After` header, and response body unchanged. `Retry-After` sets the minimum wait before the SDK resends events, up to a cap (see [Check config values](#check-config-values)). A proxy or gateway that answers the capture path with its own `200` body shows up as failures (see [Update error handling](#update-error-handling)).
 
 PostHog's managed reverse proxy already does this. See the [proxy guides](https://posthog.com/docs/advanced/proxy).
@@ -260,7 +260,7 @@ Within PostHog's request limits, PostHog drops an oversized event on its own and
 
 `MaxEventBytes` and `MaxBatchBytes` don't apply to `EnqueueAI` (see [Send AI events with EnqueueAI](#send-ai-events-with-enqueueai)).
 
-`Validate` rejects a negative `BatchUploadTimeout`, `CaptureAIBatchUploadTimeout`, `MaxRetryBackoff`, `MaxEventBytes`, `MaxBatchBytes`, or `CaptureAIMaxQueueSize`. Only zero selects the default.
+`Validate` rejects a negative `BatchUploadTimeout`, `CaptureAIBatchUploadTimeout`, `MaxRetryBackoff`, `MaxEventBytes`, `MaxBatchBytes`, `CaptureAIMaxQueueSize`, or `CaptureAIMaxEventBytes`, and a `CaptureAIMaxEventBytes` above 48,000,000. Only zero selects the default.
 
 The compression settings change in three ways:
 
@@ -567,7 +567,7 @@ client.EnqueueAI(posthog.Capture{
 - **Routing.** Routing is by method. `Enqueue` never reroutes an `$ai_`-prefixed event.
 - **Message types.** `EnqueueAI` accepts every message type and does no routing check of its own. Capture decides, and returns a per-event drop for an event the AI endpoint doesn't take.
 - **Flushes.** `Flush` and `FlushWithContext` also wait for the AI lane once `EnqueueAI` has started it. `Close` drains both lanes too.
-- **Size limits.** The AI lane's size limits are fixed, because they track the endpoint. The SDK refuses an event over 8 MiB plus 64 KiB of envelope headroom locally, and a batch closes at about 5 MiB. `MaxEventBytes` and `MaxBatchBytes` don't apply to it.
+- **Size limits.** The AI lane's per-event limit starts at 12,000,000 bytes and follows the cap capture states in the `PostHog-Max-Event-Bytes` response header. Capture measures the serialized properties; the SDK checks the whole event, so it allows 64 KiB more. `CaptureAIMaxEventBytes` (1 to 48,000,000) sets the limit until capture states a cap, then the smaller of the two applies. An event over the limit, or one capture refuses for size, is sent without `$ai_input`, `$ai_output`, `$ai_output_choices`, `$ai_input_state`, `$ai_output_state` and `$ai_tools`, and `Callback.Success` reports it as delivered. It fails with `ErrMessageTooBig` only when it is still over the limit without them, or when capture refuses it again. A batch closes at about 5 MiB. `MaxEventBytes` and `MaxBatchBytes` don't apply to it.
 - **HTTP handlers.** Use `EnqueueAIWithContext` from HTTP handlers, as you would `EnqueueWithContext`. It takes a `Client` rather than an `EnqueueClient`, because only a real client has an AI lane.
 
 Tune the AI lane with these `Config` fields:
@@ -577,6 +577,7 @@ Tune the AI lane with these `Config` fields:
 | `CaptureAICompression` | `Compression` |
 | `CaptureAIMaxQueueSize` | `MaxQueueSize` |
 | `CaptureAIBatchUploadTimeout` | `BatchUploadTimeout` |
+| `CaptureAIMaxEventBytes` | none: sets the per-event limit, see Size limits above |
 
 `CaptureAICompression` doesn't inherit `Compression`. AI requests are sent uncompressed unless you set it.
 

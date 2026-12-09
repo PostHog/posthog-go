@@ -231,6 +231,20 @@ type Config struct {
 	// uncompressed. CompressionZstd is a good choice: AI events are large JSON.
 	CaptureAICompression CompressionMode
 
+	// CaptureAIMaxEventBytes is the largest AI event that EnqueueAI sends with
+	// its content, measured as capture measures it: the serialized event
+	// properties, in decimal bytes. The SDK checks the whole serialized event,
+	// so it allows 64 KiB more for the event's other fields. A larger event is
+	// sent without $ai_input, $ai_output, $ai_output_choices, $ai_input_state,
+	// $ai_output_state and $ai_tools, and Callback.Success reports it as
+	// delivered; it fails with ErrMessageTooBig only when it is still over the
+	// limit without them. If zero, the limit is 12000000 bytes until capture
+	// states the cap for your project, then that cap. When set, it is used
+	// until capture states a cap, and after that the smaller of the two
+	// applies, so a value above your project's cap is lowered to it and logged
+	// once. The range is 1 to 48000000.
+	CaptureAIMaxEventBytes int
+
 	// CaptureAIBatchUploadTimeout is the timeout for uploading one AI batch. AI
 	// events are far larger than analytics events, so the lane gets its own
 	// budget. If zero, it defaults to DefaultCaptureAIBatchUploadTimeout.
@@ -548,6 +562,7 @@ func (c *Config) Validate() error {
 		{"MaxBatchBytes", c.MaxBatchBytes},
 		{"MaxQueueSize", c.MaxQueueSize},
 		{"CaptureAIMaxQueueSize", c.CaptureAIMaxQueueSize},
+		{"CaptureAIMaxEventBytes", c.CaptureAIMaxEventBytes},
 	} {
 		if f.value < 0 {
 			return ConfigError{Reason: "must not be negative", Field: f.field, Value: f.value}
@@ -563,6 +578,14 @@ func (c *Config) Validate() error {
 	} {
 		if f.value < 0 {
 			return ConfigError{Reason: "must not be negative", Field: f.field, Value: f.value}
+		}
+	}
+
+	if c.CaptureAIMaxEventBytes > aiEventCapCeiling {
+		return ConfigError{
+			Reason: "must not exceed 48000000",
+			Field:  "CaptureAIMaxEventBytes",
+			Value:  c.CaptureAIMaxEventBytes,
 		}
 	}
 

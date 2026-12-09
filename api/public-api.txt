@@ -440,6 +440,8 @@ type Config struct {
 
 	CaptureAICompression CompressionMode
 
+	CaptureAIMaxEventBytes int
+
 	CaptureAIBatchUploadTimeout time.Duration
 
 	CaptureAIMaxQueueSize int
