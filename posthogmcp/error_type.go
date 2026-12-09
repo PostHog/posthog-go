@@ -7,7 +7,9 @@ import (
 
 // Explicit values for ToolCall.ErrorType. They are the shared vocabulary of
 // failure categories that PostHog's MCP Analytics groups failed tool calls by,
-// so failures group the same way across servers and languages.
+// so failures group the same way across servers and languages. The list is the
+// "Failure capture" requirement of the mcp-analytics sdk-spec:
+// https://github.com/PostHog/sdk-specs/blob/main/openspec/specs/mcp-analytics/spec.md#requirement-failure-capture
 const (
 	// ErrorTypeValidation is for arguments the agent must fix.
 	ErrorTypeValidation = "validation"
