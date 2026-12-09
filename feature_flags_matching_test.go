@@ -204,6 +204,18 @@ func TestMatchPropertyExactCaseInsensitiveAndCoerced(t *testing.T) {
 	require.True(t, isNot)
 }
 
+func TestMatchPropertyExactTreatsInvalidUTF8LikeJSONEncoding(t *testing.T) {
+	exact := func(value, override interface{}) bool {
+		m, err := matchProperty(FlagProperty{Key: "k", Value: value, Operator: "exact"}, NewProperties().Set("k", override))
+		require.NoError(t, err)
+		return m
+	}
+	require.True(t, exact("a\ufffd\ufffdb", "A\xff\xfeB"))
+	require.False(t, exact("a\ufffdb", "A\xff\xfeB"))
+	require.True(t, exact([]interface{}{"x", "\ufffdσ\ufffd"}, "\xc3Σ\xcc"))
+	require.Equal(t, "\ufffd\ufffd\u0301\ufffd\ufffd\ufffd\ufffd\ufffd", unicodeLower("\xff\xcc\xcc\x81\xe0\xa4\xed\xa0\x80"))
+}
+
 func TestMatchPropertyExactUsesBackendBooleanPrecedence(t *testing.T) {
 	tests := []struct {
 		name     string
