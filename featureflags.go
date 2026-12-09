@@ -21,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	json "github.com/goccy/go-json"
 	"golang.org/x/text/cases"
@@ -3334,7 +3335,22 @@ func containsAmbiguousExactNumber(value interface{}) bool {
 
 func unicodeLower(value string) string {
 	// Casers may be stateful and cannot be shared between evaluator goroutines.
-	return cases.Lower(language.Und).String(value)
+	return cases.Lower(language.Und).String(validUTF8(value))
+}
+
+// validUTF8 replaces each invalid byte with U+FFFD, matching how values are
+// JSON-encoded for the flags service. golang.org/x/text before v0.39.0 can loop
+// forever on invalid UTF-8 (GO-2026-5970), and v0.39.0 requires Go 1.25.
+func validUTF8(value string) string {
+	if utf8.ValidString(value) {
+		return value
+	}
+	var builder strings.Builder
+	builder.Grow(len(value) + 2*utf8.UTFMax)
+	for _, character := range value {
+		builder.WriteRune(character)
+	}
+	return builder.String()
 }
 
 func asciiLower(value string) string {
