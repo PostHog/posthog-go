@@ -324,6 +324,25 @@ func TestSanitizeURLsRedactsFieldsOfRelativeReferences(t *testing.T) {
 		{"https://x.test/fetch?url=https://h.test/?password=pre%26fakesecret", "https://x.test/fetch?url=%5Bredacted%5D"},
 		{"/fetch?url=https://h.test/?password=pre%23fakesecret", "/fetch?url=%5Bredacted%5D"},
 		{"/fetch?url=https://h2.test/?sig=abc%23fakesecret", "/fetch?url=%5Bredacted%5D"},
+		// Any mark that could open user info, a field, a query or a fragment,
+		// carry an escape, or end a URL match makes a nested address not plain.
+		{"/fetch?url=https://h.test/a+b", "/fetch?url=%5Bredacted%5D"},
+		{"/fetch?url=https://h.test/a%22b", "/fetch?url=%5Bredacted%5D"},
+		{"/fetch?url=https://h.test/a%3Cb", "/fetch?url=%5Bredacted%5D"},
+		{"/fetch?url=https://h.test/a%3Eb", "/fetch?url=%5Bredacted%5D"},
+		{"/fetch?url=https://h.test/a%3Fb", "/fetch?url=%5Bredacted%5D"},
+		{"/fetch?url=https://h.test/a%23b", "/fetch?url=%5Bredacted%5D"},
+		{"/fetch?url=https://h.test/a%40b", "/fetch?url=%5Bredacted%5D"},
+		{"/fetch?url=https://h.test/a%3Bb", "/fetch?url=%5Bredacted%5D"},
+		{"/fetch?url=https://h.test/a%26b", "/fetch?url=%5Bredacted%5D"},
+		{"/fetch?url=https://h.test/a%3Db", "/fetch?url=%5Bredacted%5D"},
+		{"/fetch?url=https://h.test/a%2525b", "/fetch?url=%5Bredacted%5D"},
+		// A key that names its field after a `;` or a decoded `#` is judged by
+		// that field; a key that is an address without user info stays.
+		{"https://h.test/?download;code=fakesecret", "https://h.test/?download%3Bcode=%5Bredacted%5D"},
+		{"https://h.test/?a%23token=fakesecret", "https://h.test/?a%23token=%5Bredacted%5D"},
+		{"/r?https://h.test/docs=1", "/r?https://h.test/docs=1"},
+		{"/r?user@example.com=1", "/r?user@example.com=1"},
 		// A plain nested address, with no user info, query or fragment, stays.
 		{"/fetch?url=https://h.test/docs/intro", "/fetch?url=https://h.test/docs/intro"},
 		{"?redirect_uri=https%3A%2F%2Fapp.test%2Fauth%2Fcallback", "?redirect_uri=https%3A%2F%2Fapp.test%2Fauth%2Fcallback"},
