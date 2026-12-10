@@ -1,5 +1,11 @@
 ## Unreleased
 
+## 2.16.0
+
+### Minor Changes
+
+- 2d84b33: Export `posthogmcp` constants for the `$mcp_error_type` categories that PostHog's MCP Analytics groups failed tool calls by.
+
 ## 2.15.1
 
 ### Patch Changes
