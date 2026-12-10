@@ -250,6 +250,10 @@ func TestSanitizeStringRedactsRelativeURLCredentials(t *testing.T) {
 		{"https://example.com/x,//fakeuser:fakepass@private.example.com/doc", "https://example.com/x,//%5Bredacted%5D@private.example.com/doc"},
 		{"/doc,//fakeuser:fakepass@private.example.com/doc", "/doc,//%5Bredacted%5D@private.example.com/doc"},
 		{"https://a.test//b?page=1", "https://a.test//b?page=1"},
+		// Each split-off address has fields of its own: a `=` in the first
+		// one's path does not make the next address part of a value.
+		{"?https://a.test/x=1,https://fakeuser:fakepass@b.test/", "?https://a.test/x=1,https://%5Bredacted%5D@b.test/"},
+		{"see #https://a.test/x=1,//fakeuser:fakepass@b.test/ ok", "see #https://a.test/x=1,//%5Bredacted%5D@b.test/ ok"},
 		// ... but a bare `//` in the fields region belongs to its field: split
 		// off, it would read the fields after it as its authority.
 		{"https://h.test/?a=1&b//c&token=fakesecret", "https://h.test/?a=1&b%2F%2Fc=&token=%5Bredacted%5D"},

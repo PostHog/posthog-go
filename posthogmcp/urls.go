@@ -99,70 +99,61 @@ func sanitizeURL(value string, nested, inProse bool) string {
 
 // splitAddresses cuts a match into the addresses it runs together (`URL:https://...`,
 // `/doc,https://...`), so a second address cannot hide in the first one's path.
-// An address in a field's value stays with that field: the nested pass sanitizes
-// it there, and splitting it off would publish the value's tail. A bare `//` in
-// the fields region stays with its field too: split off, it would read the
-// fields after it as its authority.
+// Each address it cuts off is read on its own terms, with fields of its own.
 func splitAddresses(value string) []string {
-	fieldsStart := len(value)
-	if i := strings.IndexAny(value, "?#"); i >= 0 {
-		fieldsStart = i
-	}
 	pieces := []string{}
-	begin := 0
-	for _, start := range authorityStarts(value) {
-		inFields := start.index >= fieldsStart
-		bare := value[start.index] == '/'
-		if start.index > 0 && (!inFields || (!bare && start.structural != '=')) {
-			pieces = append(pieces, value[begin:start.index])
-			begin = start.index
+	for {
+		next := nextAddress(value)
+		if next < 0 {
+			return append(pieces, value)
 		}
+		pieces = append(pieces, value[:next])
+		value = value[next:]
 	}
-	return append(pieces, value[begin:])
 }
 
-type authorityStart struct {
-	index      int
-	structural byte
-}
-
-// authorityStarts pairs every authority start with the last structural
-// character before it, in one forward pass.
-func authorityStarts(value string) []authorityStart {
-	query, fragment, fragmentTail := structuralDelimiters(value)
-	var starts []authorityStart
-	cursor := 0
+// nextAddress reports where a second address starts in value, or -1. An address
+// in a field's value stays with that field: the nested pass sanitizes it there,
+// and splitting it off would publish the value's tail. A bare `//` in the fields
+// region stays with its field too: split off, it would read the fields after it
+// as its authority. Whether an address sits in a value turns on the last
+// structural character before it. It walks forward only as far as the address it
+// returns, so cutting a match into many addresses stays linear.
+func nextAddress(value string) int {
+	query, fragment, fragmentTail := -1, -1, -1
 	var structural byte
-	for _, loc := range urlAuthorityOpening.FindAllStringIndex(value, -1) {
-		for i := cursor; i < loc[0]; i++ {
+	scanned, searchFrom := 0, 0
+	for {
+		loc := urlAuthorityOpening.FindStringIndex(value[searchFrom:])
+		if loc == nil {
+			return -1
+		}
+		start := searchFrom + loc[0]
+		for ; scanned < start; scanned++ {
+			switch c := value[scanned]; {
+			case c == '#' && fragment < 0:
+				fragment = scanned
+				structural = c
+			case c == '?' && fragment < 0 && query < 0:
+				query = scanned
+				structural = c
 			// The fragment's own `?` divides it only when no value is open.
-			if value[i] == '=' || value[i] == '&' || i == query || i == fragment ||
-				(i == fragmentTail && structural != '=') {
-				structural = value[i]
+			case c == '?' && fragment >= 0 && fragmentTail < 0:
+				fragmentTail = scanned
+				if structural != '=' {
+					structural = c
+				}
+			case c == '=' || c == '&':
+				structural = c
 			}
 		}
-		cursor = loc[0]
-		starts = append(starts, authorityStart{index: loc[0], structural: structural})
-	}
-	return starts
-}
-
-// structuralDelimiters finds the query's `?`, the fragment's `#`, and the `?`
-// splitting the fragment (-1 when absent). Any other `?` or `#` is a character
-// of a value.
-func structuralDelimiters(value string) (query, fragment, fragmentTail int) {
-	fragment = strings.IndexByte(value, '#')
-	query = strings.IndexByte(value, '?')
-	if fragment != -1 && (query == -1 || query > fragment) {
-		query = -1
-	}
-	fragmentTail = -1
-	if fragment != -1 {
-		if i := strings.IndexByte(value[fragment+1:], '?'); i >= 0 {
-			fragmentTail = fragment + 1 + i
+		inFields := query >= 0 || fragment >= 0
+		bare := value[start] == '/'
+		if start > 0 && (!inFields || (!bare && structural != '=')) {
+			return start
 		}
+		searchFrom += loc[1]
 	}
-	return query, fragment, fragmentTail
 }
 
 func sanitizeSingleURL(value string, nested, inProse bool) string {
