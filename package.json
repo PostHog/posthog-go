@@ -3,7 +3,7 @@
   "version": "2.16.0",
   "private": true,
   "description": "Release metadata and changesets for the PostHog Go SDK",
-  "packageManager": "pnpm@11.7.0",
+  "packageManager": "pnpm@11.29.0",
   "scripts": {
     "changeset": "changeset"
   },
