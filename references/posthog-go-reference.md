@@ -1902,7 +1902,7 @@ const (
 ```
 
 ```go
-const Version = "2.15.0"
+const Version = "2.15.1"
 ```
 
 Version of the client.
