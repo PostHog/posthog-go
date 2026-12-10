@@ -143,6 +143,8 @@ func urlunsplit(u splitURL) string {
 
 type urlField struct {
 	key, value string
+	// keyOnly marks a field written without a `=` (`?download`).
+	keyOnly bool
 }
 
 // parseQSL is parse_qsl(text, keep_blank_values=True, max_num_fields=maxFields).
@@ -158,8 +160,8 @@ func parseQSL(text string, maxFields int) ([]urlField, error) {
 		if pair == "" {
 			continue
 		}
-		key, value, _ := strings.Cut(pair, "=")
-		fields = append(fields, urlField{key: unquotePlus(key), value: unquotePlus(value)})
+		key, value, hasValue := strings.Cut(pair, "=")
+		fields = append(fields, urlField{key: unquotePlus(key), value: unquotePlus(value), keyOnly: !hasValue})
 	}
 	return fields, nil
 }

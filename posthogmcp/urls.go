@@ -42,8 +42,9 @@ var (
 	// No leading `\b`, so `resource_https://user:pw@host` still matches. An
 	// absolute URL's authority is optional because an MCP resource uri need not
 	// have one.
-	urlPattern      = regexp.MustCompile(anyURLPattern)
-	wholeURLPattern = regexp.MustCompile(`^` + anyURLPattern + `$`)
+	urlPattern       = regexp.MustCompile(anyURLPattern)
+	wholeURLPattern  = regexp.MustCompile(`^` + anyURLPattern + `$`)
+	urlPrefixPattern = regexp.MustCompile(`^` + anyURLPattern)
 
 	// The length bound caps parsing work on an attacker-shaped authority, so it
 	// only applies to a match that opens with one: a long data uri must pass.
@@ -294,9 +295,11 @@ func redactUserinfo(netloc string) string {
 func sanitizeURLFields(fields []urlField, nested bool) []urlField {
 	sanitized := make([]urlField, len(fields))
 	for i, field := range fields {
-		sanitized[i] = urlField{
-			key:   sanitizeURLFieldKey(field.key),
-			value: sanitizeURLFieldValue(field.key, field.value, nested),
+		sanitized[i] = urlField{key: sanitizeURLFieldKey(field.key), value: field.value, keyOnly: field.keyOnly}
+		// A key-only field has no value to redact, and keeping it keeps code
+		// such as `user?.token` as written.
+		if !field.keyOnly {
+			sanitized[i].value = sanitizeURLFieldValue(field.key, field.value, nested)
 		}
 	}
 	return sanitized
@@ -313,11 +316,6 @@ func sanitizeURLFieldKey(key string) string {
 }
 
 func sanitizeURLFieldValue(key, value string, nested bool) string {
-	// An empty value has nothing to redact, and keeping it keeps code such as
-	// `user?.token` as written.
-	if value == "" {
-		return value
-	}
 	if shouldRedactQueryKey(key) {
 		return redactedValue
 	}
@@ -341,9 +339,10 @@ func sanitizeURLFieldValue(key, value string, nested bool) string {
 
 // namesACredential reports whether a field in value, before any query or
 // fragment of its own, names a credential. Only a piece with a `=` is a field,
-// and the nested pass reads the fields after a `?` or `#`.
+// and the nested pass reads the fields after a `?` or `#` that opens a URL
+// match; past one that opens none, nothing would read them, so they count.
 func namesACredential(value string) bool {
-	if i := strings.IndexAny(value, "?#"); i >= 0 {
+	if i := strings.IndexAny(value, "?#"); i >= 0 && urlPrefixPattern.MatchString(value[i:]) {
 		value = value[:i]
 	}
 	for _, piece := range strings.FieldsFunc(value, func(r rune) bool { return r == ';' || r == '&' }) {
@@ -357,10 +356,10 @@ func namesACredential(value string) bool {
 
 // sanitizeNestedURLValue sanitizes an address that was decoded out of a field.
 // Decoding can hide its user info: a `%2F` in a password ends the authority
-// before its `@`, and a `+` cuts a signature into words. Such a value goes
-// whole.
+// before its `@`, and a `+`, `"`, `<` or `>` ends a URL match inside a
+// signature. Such a value goes whole.
 func sanitizeNestedURLValue(value string) string {
-	if strings.ContainsFunc(value, isPythonSpace) {
+	if strings.ContainsFunc(value, endsAURLMatch) {
 		return redactedValue
 	}
 	sanitized := sanitizeURLs(value, false)
@@ -368,6 +367,10 @@ func sanitizeNestedURLValue(value string) string {
 		return redactedValue
 	}
 	return sanitized
+}
+
+func endsAURLMatch(r rune) bool {
+	return isPythonSpace(r) || r == '"' || r == '<' || r == '>'
 }
 
 // hidesUserinfo reports whether an `@` follows an authority opening in value.

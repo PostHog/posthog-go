@@ -308,6 +308,16 @@ func TestSanitizeURLsRedactsFieldsOfRelativeReferences(t *testing.T) {
 		{"https://h.test/?//x.test/cb?token=fakesecret", "https://h.test/?%2F%2Fx.test%2Fcb%3Ftoken=%5Bredacted%5D"},
 		{"/r?//x.test/cb?token=fakesecret", "/r?%2F%2Fx.test%2Fcb%3Ftoken=%5Bredacted%5D"},
 		{"/r?//x.test/cb?code=fakesecret", "/r?%2F%2Fx.test%2Fcb%3Fcode=%5Bredacted%5D"},
+		// A `?` or `#` that no URL match can start does not end the field list.
+		{"see https://h.test/?next=x?+;password=fakesecret ok", "see https://h.test/?next=%5Bredacted%5D ok"},
+		{"https://h.test/?next=a=1?%3E;token=abc", "https://h.test/?next=%5Bredacted%5D"},
+		// Only a key-only field is kept as written; prose punctuation trimmed off
+		// a value leaves it empty, not absent.
+		{"see https://h.test/?password=!!! ok", "see https://h.test/?password=%5Bredacted%5D ok"},
+		// A decoded `"`, `<` or `>` cuts a nested signature as a space would.
+		{"/fetch?url=https://h2.test/?sig=abc%22def", "/fetch?url=%5Bredacted%5D"},
+		{"https://h.test/fetch?url=https://h2.test/?sig=abc%3Cdef", "https://h.test/fetch?url=%5Bredacted%5D"},
+		{"https://h.test/fetch?target=https://svc:Zm9v%2FYmFy@db.internal/", "https://h.test/fetch?target=%5Bredacted%5D"},
 		{"/r?//fakeuser:fakepass@x.test/cb?token=fakesecret", "/r?%2F%2F%255Bredacted%255D%40x.test%2Fcb%3Ftoken=%5Bredacted%5D"},
 		{"/login?next=a%3D1%26password%3Dfakesecret", "/login?next=%5Bredacted%5D"},
 		{"https://a.test/?next=a%3D1%3B%20password%3Dfakesecret", "https://a.test/?next=%5Bredacted%5D"},
