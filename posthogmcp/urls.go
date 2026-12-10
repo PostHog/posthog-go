@@ -92,41 +92,55 @@ func sanitizeURLs(text string, nested bool) string {
 func sanitizeURL(value string, nested, inProse bool) string {
 	var b strings.Builder
 	for _, piece := range splitAddresses(value) {
-		b.WriteString(sanitizeSingleURL(piece, nested, inProse))
+		if piece.inFields {
+			b.WriteString(sanitizeAddressInFields(piece.text, inProse))
+			continue
+		}
+		b.WriteString(sanitizeSingleURL(piece.text, nested, inProse))
 	}
 	return b.String()
 }
 
 // splitAddresses cuts a match into the addresses it runs together (`URL:https://...`,
 // `/doc,https://...`), so a second address cannot hide in the first one's path.
-// Each address it cuts off is read on its own terms, with fields of its own.
-func splitAddresses(value string) []string {
-	pieces := []string{}
+// An address cut off outside any fields is read on its own terms. One cut off
+// inside another address's fields sits in that address's query, so it is
+// judged as a nested URL: kept only when plain.
+func splitAddresses(value string) []address {
+	pieces := []address{}
+	inFields := false
 	for {
-		next := nextAddress(value)
+		next, nextInFields := nextAddress(value)
 		if next < 0 {
-			return append(pieces, value)
+			return append(pieces, address{text: value, inFields: inFields})
 		}
-		pieces = append(pieces, value[:next])
-		value = value[next:]
+		pieces = append(pieces, address{text: value[:next], inFields: inFields})
+		// Once inside the first address's fields, every later address is too.
+		value, inFields = value[next:], inFields || nextInFields
 	}
 }
 
-// nextAddress reports where a second address starts in value, or -1. An address
+type address struct {
+	text     string
+	inFields bool
+}
+
+// nextAddress reports where a second address starts in value, or -1, and
+// whether it starts inside value's fields. An address
 // in a field's value stays with that field: the field pass judges it there,
 // and splitting it off would publish the value's tail. A bare `//` in the fields
 // region stays with its field too: split off, it would read the fields after it
 // as its authority. Whether an address sits in a value turns on the last
 // structural character before it. It walks forward only as far as the address it
 // returns, so cutting a match into many addresses stays linear.
-func nextAddress(value string) int {
+func nextAddress(value string) (int, bool) {
 	query, fragment, fragmentTail := -1, -1, -1
 	var structural byte
 	scanned, searchFrom := 0, 0
 	for {
 		loc := urlAuthorityOpening.FindStringIndex(value[searchFrom:])
 		if loc == nil {
-			return -1
+			return -1, false
 		}
 		start := searchFrom + loc[0]
 		for ; scanned < start; scanned++ {
@@ -150,10 +164,27 @@ func nextAddress(value string) int {
 		inFields := query >= 0 || fragment >= 0
 		bare := value[start] == '/'
 		if start > 0 && (!inFields || (!bare && structural != '=')) {
-			return start
+			return start, inFields
 		}
 		searchFrom += loc[1]
 	}
+}
+
+// sanitizeAddressInFields keeps an address cut off inside another address's
+// fields only when it is plain. Prose punctuation after it stays unless a
+// field in it is open, since then the punctuation may be the value's tail.
+func sanitizeAddressInFields(value string, inProse bool) string {
+	text := value
+	if inProse {
+		text = strings.TrimRight(value, urlTrailingPunctuation)
+	}
+	if sanitizeNestedURLValue(text) == text {
+		return value
+	}
+	if strings.Contains(text, "=") {
+		return redactedValue
+	}
+	return redactedValue + value[len(text):]
 }
 
 func sanitizeSingleURL(value string, nested, inProse bool) string {

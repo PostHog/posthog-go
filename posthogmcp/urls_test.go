@@ -24,12 +24,12 @@ func TestSanitizeStringRedactsURLCredentials(t *testing.T) {
 		{"https://example.com/doc#section-2", "https://example.com/doc#section-2"},
 		// A plain fragment is text, and text can carry an address: a match ends at
 		// the first `#`, so this pass is the only one that sees that address.
-		{"[a](https://public.test/#intro)[b](https://fakeuser:fakepass@private.test/doc)", "[a](https://public.test/#intro)[b](https://%5Bredacted%5D@private.test/doc)"},
+		{"[a](https://public.test/#intro)[b](https://fakeuser:fakepass@private.test/doc)", "[a](https://public.test/#intro)[b]([redacted])"},
 		{"[a](https://public.test/#intro)[b](https://private.test/doc)", "[a](https://public.test/#intro)[b](https://private.test/doc)"},
 		// A route prefix is that same plain text: it is kept verbatim, so it has to
 		// be sanitized too.
-		{"https://public.test/#https://fakeuser:fakepass@private.test/doc?page=1", "https://public.test/#https://%5Bredacted%5D@private.test/doc?page=1"},
-		{"[a](https://public.test/#intro)[b](https://fakeuser:fakepass@private.test/doc?page=1)", "[a](https://public.test/#intro)[b](https://%5Bredacted%5D@private.test/doc?page=1)"},
+		{"https://public.test/#https://fakeuser:fakepass@private.test/doc?page=1", "https://public.test/#[redacted]"},
+		{"[a](https://public.test/#intro)[b](https://fakeuser:fakepass@private.test/doc?page=1)", "[a](https://public.test/#intro)[b]([redacted]"},
 		// A hash-routed URL puts the route in the fragment: it stays verbatim, and
 		// only what follows the first `?` is a field list.
 		{"https://example.com/#/callback?token=fakesecret", "https://example.com/#/callback?token=%5Bredacted%5D"},
@@ -73,7 +73,7 @@ func TestSanitizeStringRedactsURLCredentials(t *testing.T) {
 		{"https://example.com/#/docs/id=1?https://fakeuser:fakepass@x.test/doc", "https://example.com/#/docs/id=1?https://%5Bredacted%5D@x.test/doc"},
 		// ... while a `?` that opens no value still divides: the address after it
 		// is its own.
-		{"https://example.com/?a=1#b?https://fakeuser:fakepass@x.test/doc", "https://example.com/?a=1#b?https://%5Bredacted%5D@x.test/doc"},
+		{"https://example.com/?a=1#b?https://fakeuser:fakepass@x.test/doc", "https://example.com/?a=1#b?[redacted]"},
 		{"https://example.com/x?jwt=fakejwt&sessionid=fakesession&code=fakecode&country_code=BR", "https://example.com/x?jwt=%5Bredacted%5D&sessionid=%5Bredacted%5D&code=%5Bredacted%5D&country_code=BR"},
 		// A redacted LAST field takes the split-off punctuation with it: the
 		// punctuation may be the credential's own tail (`?password=hunter2!!!`).
@@ -109,9 +109,9 @@ func TestSanitizeStringRedactsURLCredentials(t *testing.T) {
 		{"Note:https://example.com/doc", "Note:https://example.com/doc"},
 		{"a:b:https://fakeuser:fakepass@example.com/doc", "a:b:https://%5Bredacted%5D@example.com/doc"},
 		{"https://example.com/doc,https://fakeuser:fakepass@other.example.com/doc", "https://example.com/doc,https://%5Bredacted%5D@other.example.com/doc"},
-		// An adjacent address is adjacent wherever it sits: a query key holds one
-		// as readily as a path, and a key is never redacted on its own.
-		{"[a](https://public.test/?download)[b](https://fakeuser:fakepass@private.test/doc)", "[a](https://public.test/?download)[b](https://%5Bredacted%5D@private.test/doc)"},
+		// An adjacent address is split off wherever it sits; one in a query key
+		// sits in that query, so it stays only when plain.
+		{"[a](https://public.test/?download)[b](https://fakeuser:fakepass@private.test/doc)", "[a](https://public.test/?download)[b]([redacted])"},
 		// ... unless it sits in a field's value, where splitting it off would cut
 		// that value in two and publish the tail. The nearest structural character
 		// before the authority decides: `=` means value, `/` and the field
@@ -125,7 +125,7 @@ func TestSanitizeStringRedactsURLCredentials(t *testing.T) {
 		// Only the fields region holds values, so a `=` in the path never makes
 		// the address that follows it part of one.
 		{"https://example.com/redirect=https://fakeuser:fakepass@private.example.com/doc", "https://example.com/redirect=https://%5Bredacted%5D@private.example.com/doc"},
-		{"https://example.com/?https://fakeuser:fakepass@x.test/doc", "https://example.com/?https://%5Bredacted%5D@x.test/doc"},
+		{"https://example.com/?https://fakeuser:fakepass@x.test/doc", "https://example.com/?[redacted]"},
 		// The closing `)` goes with the redacted trailing field, by the rule above:
 		// punctuation after a rewritten last field may be the credential's own.
 		{"[a](https://example.com/a)[b](https://example.com/b?token=fakesecret)", "[a](https://example.com/a)[b](https://example.com/b?token=%5Bredacted%5D"},
@@ -249,15 +249,16 @@ func TestSanitizeStringRedactsRelativeURLCredentials(t *testing.T) {
 		{"https://example.com/x,//fakeuser:fakepass@private.example.com/doc", "https://example.com/x,//%5Bredacted%5D@private.example.com/doc"},
 		{"/doc,//fakeuser:fakepass@private.example.com/doc", "/doc,//%5Bredacted%5D@private.example.com/doc"},
 		{"https://a.test//b?page=1", "https://a.test//b?page=1"},
-		// Each split-off address has fields of its own: a `=` in the first
-		// one's path does not make the next address part of a value.
-		{"?https://a.test/x=1,https://fakeuser:fakepass@b.test/", "?https://a.test/x=1,https://%5Bredacted%5D@b.test/"},
-		{"see #https://a.test/x=1,//fakeuser:fakepass@b.test/ ok", "see #https://a.test/x=1,//%5Bredacted%5D@b.test/ ok"},
-		{"?https://a.test/path=https://fakeuser:fakepass@b.test/", "?https://a.test/path=https://%5Bredacted%5D@b.test/"},
-		{"#https://a.test/path=https://fakeuser:fakepass@b.test/", "#https://a.test/path=https://%5Bredacted%5D@b.test/"},
-		{"?https://a.test?https://a.test/p=https://fakeuser:fakepass@b.test/", "?https://a.test?https://a.test/p=https://%5Bredacted%5D@b.test/"},
-		// An `&` closes the value before it, so an address after one is its own.
-		{"https://h.test/?a=x&https://fakeuser:fakepass@b.test/doc", "https://h.test/?a=x&https://%5Bredacted%5D@b.test/doc"},
+		// Every address after one cut off inside the fields is inside them too,
+		// and goes whole when it is not plain.
+		{"?https://a.test/x=1,https://fakeuser:fakepass@b.test/", "?[redacted][redacted]"},
+		{"see #https://a.test/x=1,//fakeuser:fakepass@b.test/ ok", "see #[redacted][redacted] ok"},
+		{"?https://a.test/path=https://fakeuser:fakepass@b.test/", "?[redacted][redacted]"},
+		{"#https://a.test/path=https://fakeuser:fakepass@b.test/", "#[redacted][redacted]"},
+		{"?https://a.test?https://a.test/p=https://fakeuser:fakepass@b.test/", "?[redacted][redacted][redacted]"},
+		// An `&` closes the value before it, so an address after one is split
+		// off, and judged as a nested URL.
+		{"https://h.test/?a=x&https://fakeuser:fakepass@b.test/doc", "https://h.test/?a=x&[redacted]"},
 		// ... but a bare `//` in the fields region belongs to its field: split
 		// off, it would read the fields after it as its authority.
 		{"https://h.test/?a=1&b//c&token=fakesecret", "https://h.test/?a=1&b%2F%2Fc=&token=%5Bredacted%5D"},
@@ -340,7 +341,11 @@ func TestSanitizeURLsRedactsFieldsOfRelativeReferences(t *testing.T) {
 		// that field; a key that is an address without user info stays.
 		{"https://h.test/?download;code=fakesecret", "https://h.test/?download%3Bcode=%5Bredacted%5D"},
 		{"https://h.test/?a%23token=fakesecret", "https://h.test/?a%23token=%5Bredacted%5D"},
-		{"/r?https://h.test/docs=1", "/r?https://h.test/docs=1"},
+		{"/r?//h.test/docs=1", "/r?//h.test/docs=1"},
+		// An address cut off inside another's fields is judged as a nested URL.
+		{"https://a.test/?https://b.test/p=x?https://c.test/password=fakesecret", "https://a.test/?[redacted][redacted]"},
+		{"/r?https://h.test/docs=1", "/r?[redacted]"},
+		{"/r?https://h.test/docs,https://i.test/more", "/r?https://h.test/docs,https://i.test/more"},
 		{"/r?user@example.com=1", "/r?user@example.com=1"},
 		// A plain nested address, with no user info, query or fragment, stays.
 		{"/fetch?url=https://h.test/docs/intro", "/fetch?url=https://h.test/docs/intro"},
