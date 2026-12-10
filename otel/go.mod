@@ -3,7 +3,7 @@ module github.com/posthog/posthog-go/otel/v2
 go 1.26.0
 
 require (
-	github.com/posthog/posthog-go/v2 v2.16.0
+	github.com/posthog/posthog-go/v2 v2.17.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0
