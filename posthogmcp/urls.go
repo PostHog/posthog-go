@@ -48,7 +48,6 @@ var (
 	// The length bound caps parsing work on an attacker-shaped authority, so it
 	// only applies to a match that opens with one: a long data uri must pass.
 	urlAuthorityPrefix  = regexp.MustCompile(`^` + urlAuthorityOpeningPattern)
-	schemeAuthority     = regexp.MustCompile(`(?i)` + urlSchemePattern + `://`)
 	urlAuthorityOpening = regexp.MustCompile(urlAuthorityOpeningPattern)
 	urlAuthorityEnd     = regexp.MustCompile(`[/?#` + pythonWhitespace + `<>"]`)
 
@@ -117,7 +116,7 @@ func authorityStarts(value string) []authorityStart {
 	var starts []authorityStart
 	cursor := 0
 	var structural byte
-	for _, loc := range schemeAuthority.FindAllStringIndex(value, -1) {
+	for _, loc := range urlAuthorityOpening.FindAllStringIndex(value, -1) {
 		for i := cursor; i < loc[0]; i++ {
 			// The fragment's own `?` divides it only when no value is open.
 			if value[i] == '=' || value[i] == '&' || i == query || i == fragment ||
@@ -293,8 +292,9 @@ func sanitizeURLFieldValue(key, value string, nested bool) string {
 	}
 	// Some servers split fields on `;` and others do not. Splitting would
 	// publish the tail of `password=pre;fix`, so the whole value goes when any
-	// `;` piece names a credential.
-	if strings.Contains(value, ";") && namesACredential(value) {
+	// `;` piece names a credential. A `=` makes the value read as a field just
+	// as a `;` does (`next=password=x`).
+	if strings.ContainsAny(value, ";=") && namesACredential(value) {
 		return redactedValue
 	}
 	// One level of nesting is sanitized; a value still carrying a URL past it

@@ -242,10 +242,20 @@ func TestSanitizeStringRedactsRelativeURLCredentials(t *testing.T) {
 		{"//fakeuser:fakepass@example.com/doc", "//%5Bredacted%5D@example.com/doc"},
 		{"Fetch //fakeuser:fakepass@example.com/doc failed", "Fetch //%5Bredacted%5D@example.com/doc failed"},
 		{"//example.com/x?token=fakesecret", "//example.com/x?token=%5Bredacted%5D"},
+		// A scheme-relative address run onto another is split off like an
+		// absolute one, so it cannot hide in the first one's path.
+		{"https://example.com/x,//fakeuser:fakepass@private.example.com/doc", "https://example.com/x,//%5Bredacted%5D@private.example.com/doc"},
+		{"/doc,//fakeuser:fakepass@private.example.com/doc", "/doc,//%5Bredacted%5D@private.example.com/doc"},
+		{"https://a.test//b?page=1", "https://a.test//b?page=1"},
 		// Nested one level, as a field value.
 		{"https://gateway.example.com/fetch?next=/callback%3Fcode%3Dfakesecret", "https://gateway.example.com/fetch?next=%2Fcallback%3Fcode%3D%255Bredacted%255D"},
 		{"https://gateway.example.com/fetch?next=//fakeuser:fakepass@internal.example.com/doc", "https://gateway.example.com/fetch?next=%2F%2F%255Bredacted%255D%40internal.example.com%2Fdoc"},
 		{"https://example.com/#next=/callback%3Fcode%3Dfakesecret", "https://example.com/#next=%2Fcallback%3Fcode%3D%255Bredacted%255D"},
+		// A `=` makes a value read as a field just as a `;` does, so a value
+		// that binds a credential goes whole.
+		{"/login?next=password=fakesecret", "/login?next=%5Bredacted%5D"},
+		{"https://a.test/?next=token=fakesecret&page=2", "https://a.test/?next=%5Bredacted%5D&page=2"},
+		{"https://a.test/?q=a=b", "https://a.test/?q=a=b"},
 		// Two levels down, a value that still holds a relative reference is
 		// dropped rather than trusted, as an absolute URL is.
 		{"https://a.test/?next=https%3A%2F%2Fb.test%2F%3Fr%3D%2Fcb%253Fcode%253Dfakesecret", "https://a.test/?next=https%3A%2F%2Fb.test%2F%3Fr%3D%255Bredacted%255D"},
