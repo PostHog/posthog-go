@@ -303,6 +303,12 @@ func TestSanitizeURLsRedactsFieldsOfRelativeReferences(t *testing.T) {
 		{"/cb?a=1&b//c&token=fakesecret", "/cb?a=1&b%2F%2Fc=&token=%5Bredacted%5D"},
 		// A key that holds an address has its user info redacted.
 		{"?//fakeuser:fakepass@private.example.com/&page=2", "?%2F%2F%255Bredacted%255D%40private.example.com%2F=&page=2"},
+		// A key that is an address with its own query names the field that
+		// follows its `?`.
+		{"https://h.test/?//x.test/cb?token=fakesecret", "https://h.test/?%2F%2Fx.test%2Fcb%3Ftoken=%5Bredacted%5D"},
+		{"/r?//x.test/cb?token=fakesecret", "/r?%2F%2Fx.test%2Fcb%3Ftoken=%5Bredacted%5D"},
+		{"/r?//x.test/cb?code=fakesecret", "/r?%2F%2Fx.test%2Fcb%3Fcode=%5Bredacted%5D"},
+		{"/r?//fakeuser:fakepass@x.test/cb?token=fakesecret", "/r?%2F%2F%255Bredacted%255D%40x.test%2Fcb%3Ftoken=%5Bredacted%5D"},
 		{"/login?next=a%3D1%26password%3Dfakesecret", "/login?next=%5Bredacted%5D"},
 		{"https://a.test/?next=a%3D1%3B%20password%3Dfakesecret", "https://a.test/?next=%5Bredacted%5D"},
 		// A redirect whose path holds a credential word keeps its fields.

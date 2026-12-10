@@ -59,7 +59,16 @@ var (
 	sensitiveQueryKeyPattern = regexp.MustCompile(`(?i)^(?:code|AWSAccessKeyId|GoogleAccessId|Policy)\n?$`)
 )
 
+// A key that is an address with a query of its own (`//x.test/cb?token`) names
+// the field after its last `?`.
 func shouldRedactQueryKey(key string) bool {
+	if i := strings.LastIndexByte(key, '?'); i >= 0 && namesACredentialKey(key[i+1:]) {
+		return true
+	}
+	return namesACredentialKey(key)
+}
+
+func namesACredentialKey(key string) bool {
 	return sensitiveKeyPattern.MatchString(key) ||
 		sensitiveQuerySegmentPattern.MatchString(key) ||
 		sensitiveQueryKeyPattern.MatchString(key)
