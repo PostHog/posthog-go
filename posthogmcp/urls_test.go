@@ -145,8 +145,7 @@ func TestSanitizeStringRedactsURLCredentials(t *testing.T) {
 		// the URL: `!!!` is part of the password, `.` is part of the path.
 		{"https://example.com/login?password=fakepass!!!", "https://example.com/login?password=%5Bredacted%5D"},
 		{"https://example.com/x?a=b.", "https://example.com/x?a=b."},
-		// One level of nesting is sanitized; a value still carrying a URL past that
-		// is dropped rather than trusted.
+		// A nested URL that is not a plain address is dropped whole.
 		{"https://gateway.example.com/fetch?url=https%3A%2F%2Fgateway2.example.com%2Ffetch%3Furl%3Dhttps%253A%252F%252Finternal.test%252Fdoc%253Ftoken%253Dfakesecret", "https://gateway.example.com/fetch?url=%5Bredacted%5D"},
 		// PostHog tokens are redacted before the URL is rewritten: percent-encoding
 		// the `/` would put `%2F` where the token pattern's `\bph` boundary needs a
@@ -383,9 +382,8 @@ func TestSanitizeURLsRedactsFieldsOfRelativeReferences(t *testing.T) {
 	}
 }
 
-// A key spends the nesting budget as a value does: an address in a key two
-// levels down is dropped rather than parsed again, so nested keys cannot
-// recurse without bound.
+// An address with user info in a key is dropped rather than parsed again, so
+// keys cannot recurse without bound.
 func TestSanitizeURLsBoundsAddressesInKeys(t *testing.T) {
 	deep := strings.Repeat("?", 50) + strings.Repeat("a", 32_768) + "@h"
 	assert.NotContains(t, sanitizeURLs(deep, true), strings.Repeat("a", 64))
