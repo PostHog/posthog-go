@@ -19,12 +19,15 @@ const (
 
 	absoluteURLPattern = urlSchemePattern + `:` + urlBodyCharacter + `+`
 	// A relative reference has no scheme to find it by. A scheme-relative one
-	// opens with its authority, which can carry userinfo. A path-relative one
-	// (`/cb?code=x`, `./cb#token=x`, `?token=x`) is found by its fields, the
-	// only part of it with anything to redact, so a bare path never matches.
-	schemeRelativeURLPattern = `//` + urlBodyCharacter + `+`
-	pathRelativeURLPattern   = `(?:\.{0,2}/[^` + pythonWhitespace + `<>"?#]*)?[?#][^` + pythonWhitespace + `<>"=]*=` + urlBodyCharacter + `*`
-	anyURLPattern            = `(?i)(?:` + absoluteURLPattern + `|` + schemeRelativeURLPattern + `|` + pathRelativeURLPattern + `)`
+	// opens with a non-empty authority, which can carry user info. A
+	// path-relative one (`/cb?code=x`, `./cb#token=x`) is matched from its `?`
+	// or `#`: the path in front is never rewritten, and a bare path has nothing
+	// to redact.
+	schemeRelativeURLPattern = `//[^` + pythonWhitespace + `<>"/?#]` + urlBodyCharacter + `*`
+	urlFieldsPattern         = `[?#]` + urlBodyCharacter + `+`
+	// Where an authority opens, with or without a scheme in front.
+	urlAuthorityOpeningPattern = `(?i)(?:` + urlSchemePattern + `:)?//`
+	anyURLPattern              = `(?i)(?:` + absoluteURLPattern + `|` + schemeRelativeURLPattern + `|` + urlFieldsPattern + `)`
 
 	// Split off a URL found in prose and re-appended, so the sentence keeps
 	// its punctuation. `'` is in the URL body but closes a quote at its end.
@@ -43,9 +46,10 @@ var (
 
 	// The length bound caps parsing work on an attacker-shaped authority, so it
 	// only applies to a match that opens with one: a long data uri must pass.
-	urlAuthorityPrefix = regexp.MustCompile(`(?i)^(?:` + urlSchemePattern + `:)?//`)
-	urlAuthority       = regexp.MustCompile(`(?i)` + urlSchemePattern + `://`)
-	urlAuthorityEnd    = regexp.MustCompile(`[/?#` + pythonWhitespace + `<>"]`)
+	urlAuthorityPrefix  = regexp.MustCompile(`^` + urlAuthorityOpeningPattern)
+	urlAuthority        = regexp.MustCompile(`(?i)` + urlSchemePattern + `://`)
+	urlAuthorityOpening = regexp.MustCompile(urlAuthorityOpeningPattern)
+	urlAuthorityEnd     = regexp.MustCompile(`[/?#` + pythonWhitespace + `<>"]`)
 
 	// A query key is sensitive when any delimited segment names a credential
 	// (`private_token`, `X-Amz-Security-Token`). The `\n?$` ends mirror

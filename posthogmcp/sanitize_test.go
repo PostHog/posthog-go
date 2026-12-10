@@ -291,6 +291,9 @@ func TestCaptureToolCallNeverKeepsUserinfoCutOffByBothScans(t *testing.T) {
 		{"complete url", "https://ada:hunter2@localhost/" + strings.Repeat("x", 3_080)},
 		{"encoded url in a query value", "https://outer.test/?next=https%3A%2F%2Fada%3Ahunter2" + strings.Repeat("x", 3_100) + "%40localhost%2F"},
 		{"partly encoded url in a fragment", "https://outer.test/#next=https:%2F%2Fada:hunter2" + strings.Repeat("x", 3_100) + "@localhost/"},
+		{"scheme-relative url at the start", "//ada:hunter2" + strings.Repeat("x", 3_080) + "@localhost/"},
+		{"scheme-relative url near the limit", strings.Repeat("|", 1_900) + "//ada:hunter2" + strings.Repeat("x", 1_300) + "@localhost/"},
+		{"encoded scheme-relative url in a query value", "/outer?next=%2F%2Fada%3Ahunter2" + strings.Repeat("x", 3_100) + "%40localhost%2F"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			client := &fakeEnqueueClient{}

@@ -251,6 +251,13 @@ func TestSanitizeStringRedactsRelativeURLCredentials(t *testing.T) {
 		{"See /docs?page=2.", "See /docs?page=2."},
 		{"Read /usr/local/lib/app.py and/or retry?", "Read /usr/local/lib/app.py and/or retry?"},
 		{"// TODO: fix //later", "// TODO: fix //later"},
+		{"x = 1 // note", "x = 1 // note"},
+		{"See issue #123. What?", "See issue #123. What?"},
+		{"///", "///"},
+		{`{"next": "/cb?token=fakesecret"}`, `{"next": "/cb?token=%5Bredacted%5D"}`},
+		{"see /cb?token=fakesecret, then retry", "see /cb?token=%5Bredacted%5D then retry"},
+		// An authority the parser rejects fails closed, as for an absolute URL.
+		{"//[oops", "[redacted]"},
 		{"Why?Because=reasons", "Why?Because=reasons"},
 	} {
 		assert.Equal(t, test.want, sanitizeString(test.value), test.value)
