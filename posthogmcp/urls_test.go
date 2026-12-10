@@ -317,6 +317,14 @@ func TestSanitizeURLsRedactsFieldsOfRelativeReferences(t *testing.T) {
 		{"https://h.test/?//x.test/cb?token=fakesecret", "https://h.test/?%2F%2Fx.test%2Fcb%3Ftoken=%5Bredacted%5D"},
 		{"/r?//x.test/cb?token=fakesecret", "/r?%2F%2Fx.test%2Fcb%3Ftoken=%5Bredacted%5D"},
 		{"/r?//x.test/cb?code=fakesecret", "/r?%2F%2Fx.test%2Fcb%3Fcode=%5Bredacted%5D"},
+		// A decoded `&` or `#` would cut a nested credential and publish its
+		// tail, so a nested address that held one encoded goes whole once
+		// anything in it is redacted.
+		{"/fetch?url=https://h.test/?password=pre%26fakesecret", "/fetch?url=%5Bredacted%5D"},
+		{"https://x.test/fetch?url=https://h.test/?password=pre%26fakesecret", "https://x.test/fetch?url=%5Bredacted%5D"},
+		{"/fetch?url=https://h.test/?password=pre%23fakesecret", "/fetch?url=%5Bredacted%5D"},
+		{"/fetch?url=https://h2.test/?sig=abc%23fakesecret", "/fetch?url=%5Bredacted%5D"},
+		{"/fetch?url=https://h.test/?q=a%26b", "/fetch?url=https://h.test/?q=a%26b"},
 		// A legacy `;` field in a nested query names its credential too.
 		{"https://gateway.test/?next=https://app.test/cb?download;code=fakesecret", "https://gateway.test/?next=https%3A%2F%2Fapp.test%2Fcb%3Fdownload%253Bcode%3D%255Bredacted%255D"},
 		{"https://h.test/#next=#file:/guide#token=fakesecret", "https://h.test/#next=%23file%253A%252Fguide%2523token%3D%255Bredacted%255D"},

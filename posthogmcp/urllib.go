@@ -145,6 +145,8 @@ type urlField struct {
 	key, value string
 	// keyOnly marks a field written without a `=` (`?download`).
 	keyOnly bool
+	// rawValue is the value as written, before percent-decoding.
+	rawValue string
 }
 
 // parseQSL is parse_qsl(text, keep_blank_values=True, max_num_fields=maxFields).
@@ -161,7 +163,7 @@ func parseQSL(text string, maxFields int) ([]urlField, error) {
 			continue
 		}
 		key, value, hasValue := strings.Cut(pair, "=")
-		fields = append(fields, urlField{key: unquotePlus(key), value: unquotePlus(value), keyOnly: !hasValue})
+		fields = append(fields, urlField{key: unquotePlus(key), value: unquotePlus(value), keyOnly: !hasValue, rawValue: value})
 	}
 	return fields, nil
 }

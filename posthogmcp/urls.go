@@ -289,11 +289,11 @@ func redactUserinfo(netloc string) string {
 func sanitizeURLFields(fields []urlField, nested bool) []urlField {
 	sanitized := make([]urlField, len(fields))
 	for i, field := range fields {
-		sanitized[i] = urlField{key: sanitizeURLFieldKey(field.key, nested), value: field.value, keyOnly: field.keyOnly}
+		sanitized[i] = urlField{key: sanitizeURLFieldKey(field.key, nested), value: field.value, keyOnly: field.keyOnly, rawValue: field.rawValue}
 		// A key-only field has no value to redact, and keeping it keeps code
 		// such as `user?.token` as written.
 		if !field.keyOnly {
-			sanitized[i].value = sanitizeURLFieldValue(field.key, field.value, nested)
+			sanitized[i].value = sanitizeURLFieldValue(field.key, field.value, field.rawValue, nested)
 		}
 	}
 	return sanitized
@@ -312,7 +312,7 @@ func sanitizeURLFieldKey(key string, nested bool) string {
 	return redactedValue
 }
 
-func sanitizeURLFieldValue(key, value string, nested bool) string {
+func sanitizeURLFieldValue(key, value, rawValue string, nested bool) string {
 	if shouldRedactQueryKey(key) {
 		return redactedValue
 	}
@@ -327,7 +327,7 @@ func sanitizeURLFieldValue(key, value string, nested bool) string {
 	// is dropped rather than trusted.
 	if urlPattern.MatchString(value) {
 		if nested {
-			return sanitizeNestedURLValue(value)
+			return sanitizeNestedURLValue(value, rawValue)
 		}
 		return redactedValue
 	}
@@ -354,17 +354,24 @@ func namesACredential(value string) bool {
 // sanitizeNestedURLValue sanitizes an address that was decoded out of a field.
 // Decoding can hide its user info: a `%2F` in a password ends the authority
 // before its `@`, and a `+`, `"`, `<` or `>` ends a URL match inside a
-// signature. Such a value goes whole.
-func sanitizeNestedURLValue(value string) string {
+// signature. Such a value goes whole. So does a value that held an encoded
+// `&` or `#` once anything in it is redacted: decoded, the mark cuts a
+// credential short (`password=pre%26secret`) and would publish its tail.
+func sanitizeNestedURLValue(value, rawValue string) string {
 	if strings.ContainsFunc(value, endsAURLMatch) {
 		return redactedValue
 	}
 	sanitized := sanitizeURLs(value, false)
+	if sanitized != value && encodedFieldMark.MatchString(rawValue) {
+		return redactedValue
+	}
 	if hidesUserinfo(strings.ReplaceAll(sanitized, encodedRedactedValue+"@", "")) {
 		return redactedValue
 	}
 	return sanitized
 }
+
+var encodedFieldMark = regexp.MustCompile(`(?i)%2[36]`)
 
 func endsAURLMatch(r rune) bool {
 	return isPythonSpace(r) || r == '"' || r == '<' || r == '>'
