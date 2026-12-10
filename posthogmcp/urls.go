@@ -61,10 +61,10 @@ var (
 )
 
 // A key that is an address with a query or fragment of its own
-// (`//x.test/cb?token`, `file:/guide#token`) names the field after its last
-// `?` or `#`.
+// (`//x.test/cb?token`, `file:/guide#token`), or that runs legacy `;` fields
+// together (`download;code`), names the field after its last `?`, `#` or `;`.
 func shouldRedactQueryKey(key string) bool {
-	for _, delimiter := range []byte{'?', '#'} {
+	for _, delimiter := range []byte{'?', '#', ';'} {
 		if i := strings.LastIndexByte(key, delimiter); i >= 0 && namesACredentialKey(key[i+1:]) {
 			return true
 		}

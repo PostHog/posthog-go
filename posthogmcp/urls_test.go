@@ -317,6 +317,8 @@ func TestSanitizeURLsRedactsFieldsOfRelativeReferences(t *testing.T) {
 		{"https://h.test/?//x.test/cb?token=fakesecret", "https://h.test/?%2F%2Fx.test%2Fcb%3Ftoken=%5Bredacted%5D"},
 		{"/r?//x.test/cb?token=fakesecret", "/r?%2F%2Fx.test%2Fcb%3Ftoken=%5Bredacted%5D"},
 		{"/r?//x.test/cb?code=fakesecret", "/r?%2F%2Fx.test%2Fcb%3Fcode=%5Bredacted%5D"},
+		// A legacy `;` field in a nested query names its credential too.
+		{"https://gateway.test/?next=https://app.test/cb?download;code=fakesecret", "https://gateway.test/?next=https%3A%2F%2Fapp.test%2Fcb%3Fdownload%253Bcode%3D%255Bredacted%255D"},
 		{"https://h.test/#next=#file:/guide#token=fakesecret", "https://h.test/#next=%23file%253A%252Fguide%2523token%3D%255Bredacted%255D"},
 		// A `?` or `#` that no URL match can start does not end the field list.
 		{"see https://h.test/?next=x?+;password=fakesecret ok", "see https://h.test/?next=%5Bredacted%5D ok"},
