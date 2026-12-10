@@ -381,7 +381,7 @@ func (in *instrumentation) captureCall(
 	if handlerErr != nil {
 		call.Error = handlerErr
 		if started.asked.Load() {
-			call.ErrorType = errorTypeInputRequired
+			call.ErrorType = posthogmcp.ErrorTypeInputRequired
 		}
 	} else if result != nil && result.IsError {
 		call.Error = errors.New(toolResultText(result))
