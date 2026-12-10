@@ -308,6 +308,7 @@ func TestSanitizeURLsRedactsFieldsOfRelativeReferences(t *testing.T) {
 		{"https://h.test/?//x.test/cb?token=fakesecret", "https://h.test/?%2F%2Fx.test%2Fcb%3Ftoken=%5Bredacted%5D"},
 		{"/r?//x.test/cb?token=fakesecret", "/r?%2F%2Fx.test%2Fcb%3Ftoken=%5Bredacted%5D"},
 		{"/r?//x.test/cb?code=fakesecret", "/r?%2F%2Fx.test%2Fcb%3Fcode=%5Bredacted%5D"},
+		{"https://h.test/#next=#file:/guide#token=fakesecret", "https://h.test/#next=%23file%253A%252Fguide%2523token%3D%255Bredacted%255D"},
 		// A `?` or `#` that no URL match can start does not end the field list.
 		{"see https://h.test/?next=x?+;password=fakesecret ok", "see https://h.test/?next=%5Bredacted%5D ok"},
 		{"https://h.test/?next=a=1?%3E;token=abc", "https://h.test/?next=%5Bredacted%5D"},
@@ -337,4 +338,13 @@ func TestSanitizeURLsRedactsFieldsOfRelativeReferences(t *testing.T) {
 		assert.Equal(t, test.want, sanitizeURLs(test.value, true), test.value)
 		assert.Equal(t, test.want, sanitizeURLs(test.want, true), "sanitizing twice: "+test.value)
 	}
+}
+
+// A key spends the nesting budget as a value does: an address in a key two
+// levels down is dropped rather than parsed again, so nested keys cannot
+// recurse without bound.
+func TestSanitizeURLsBoundsAddressesInKeys(t *testing.T) {
+	deep := strings.Repeat("?", 50) + strings.Repeat("a", 32_768) + "@h"
+	assert.NotContains(t, sanitizeURLs(deep, true), strings.Repeat("a", 64))
+	assert.Equal(t, "?%2F%2F%255Bredacted%255D%40h.test%2F%3F%255Bredacted%255D%3D=", sanitizeURLs("?//u:p@h.test/?//v:q@i.test/", true))
 }

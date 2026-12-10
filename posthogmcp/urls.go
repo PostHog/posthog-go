@@ -60,11 +60,14 @@ var (
 	sensitiveQueryKeyPattern = regexp.MustCompile(`(?i)^(?:code|AWSAccessKeyId|GoogleAccessId|Policy)\n?$`)
 )
 
-// A key that is an address with a query of its own (`//x.test/cb?token`) names
-// the field after its last `?`.
+// A key that is an address with a query or fragment of its own
+// (`//x.test/cb?token`, `file:/guide#token`) names the field after its last
+// `?` or `#`.
 func shouldRedactQueryKey(key string) bool {
-	if i := strings.LastIndexByte(key, '?'); i >= 0 && namesACredentialKey(key[i+1:]) {
-		return true
+	for _, delimiter := range []byte{'?', '#'} {
+		if i := strings.LastIndexByte(key, delimiter); i >= 0 && namesACredentialKey(key[i+1:]) {
+			return true
+		}
 	}
 	return namesACredentialKey(key)
 }
@@ -295,7 +298,7 @@ func redactUserinfo(netloc string) string {
 func sanitizeURLFields(fields []urlField, nested bool) []urlField {
 	sanitized := make([]urlField, len(fields))
 	for i, field := range fields {
-		sanitized[i] = urlField{key: sanitizeURLFieldKey(field.key), value: field.value, keyOnly: field.keyOnly}
+		sanitized[i] = urlField{key: sanitizeURLFieldKey(field.key, nested), value: field.value, keyOnly: field.keyOnly}
 		// A key-only field has no value to redact, and keeping it keeps code
 		// such as `user?.token` as written.
 		if !field.keyOnly {
@@ -306,13 +309,16 @@ func sanitizeURLFields(fields []urlField, nested bool) []urlField {
 }
 
 // sanitizeURLFieldKey redacts the user info of an address that is a key
-// (`?//user:pw@host/&page=2`). A key is never dropped: it names, it does not
-// hold, a credential.
-func sanitizeURLFieldKey(key string) string {
-	if strings.Contains(key, "@") && urlPattern.MatchString(key) {
+// (`?//user:pw@host/&page=2`). A key spends the same one-level nesting budget
+// as a value, so an address past it is dropped rather than parsed again.
+func sanitizeURLFieldKey(key string, nested bool) string {
+	if !strings.Contains(key, "@") || !urlPattern.MatchString(key) {
+		return key
+	}
+	if nested {
 		return sanitizeURLs(key, false)
 	}
-	return key
+	return redactedValue
 }
 
 func sanitizeURLFieldValue(key, value string, nested bool) string {
