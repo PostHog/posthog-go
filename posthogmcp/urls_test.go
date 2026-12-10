@@ -246,6 +246,10 @@ func TestSanitizeStringRedactsRelativeURLCredentials(t *testing.T) {
 		{"https://gateway.example.com/fetch?next=/callback%3Fcode%3Dfakesecret", "https://gateway.example.com/fetch?next=%2Fcallback%3Fcode%3D%255Bredacted%255D"},
 		{"https://gateway.example.com/fetch?next=//fakeuser:fakepass@internal.example.com/doc", "https://gateway.example.com/fetch?next=%2F%2F%255Bredacted%255D%40internal.example.com%2Fdoc"},
 		{"https://example.com/#next=/callback%3Fcode%3Dfakesecret", "https://example.com/#next=%2Fcallback%3Fcode%3D%255Bredacted%255D"},
+		// Two levels down, a value that still holds a relative reference is
+		// dropped rather than trusted, as an absolute URL is.
+		{"https://a.test/?next=https%3A%2F%2Fb.test%2F%3Fr%3D%2Fcb%253Fcode%253Dfakesecret", "https://a.test/?next=https%3A%2F%2Fb.test%2F%3Fr%3D%255Bredacted%255D"},
+		{"https://a.test/?next=https%3A%2F%2Fb.test%2F%3Fr%3D%252F%252Ffakeuser%253Afakepass%2540c.test", "https://a.test/?next=https%3A%2F%2Fb.test%2F%3Fr%3D%255Bredacted%255D"},
 		// Nothing to redact: returned byte-for-byte.
 		{"/docs/intro", "/docs/intro"},
 		{"See /docs?page=2.", "See /docs?page=2."},

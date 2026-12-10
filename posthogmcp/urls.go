@@ -39,15 +39,16 @@ const (
 )
 
 var (
-	// No leading `\b`, so `resource_https://user:pw@host` still matches. The
-	// authority is optional because an MCP resource uri need not have one.
+	// No leading `\b`, so `resource_https://user:pw@host` still matches. An
+	// absolute URL's authority is optional because an MCP resource uri need not
+	// have one.
 	urlPattern      = regexp.MustCompile(anyURLPattern)
 	wholeURLPattern = regexp.MustCompile(`^` + anyURLPattern + `$`)
 
 	// The length bound caps parsing work on an attacker-shaped authority, so it
 	// only applies to a match that opens with one: a long data uri must pass.
 	urlAuthorityPrefix  = regexp.MustCompile(`^` + urlAuthorityOpeningPattern)
-	urlAuthority        = regexp.MustCompile(`(?i)` + urlSchemePattern + `://`)
+	schemeAuthority     = regexp.MustCompile(`(?i)` + urlSchemePattern + `://`)
 	urlAuthorityOpening = regexp.MustCompile(urlAuthorityOpeningPattern)
 	urlAuthorityEnd     = regexp.MustCompile(`[/?#` + pythonWhitespace + `<>"]`)
 
@@ -116,7 +117,7 @@ func authorityStarts(value string) []authorityStart {
 	var starts []authorityStart
 	cursor := 0
 	var structural byte
-	for _, loc := range urlAuthority.FindAllStringIndex(value, -1) {
+	for _, loc := range schemeAuthority.FindAllStringIndex(value, -1) {
 		for i := cursor; i < loc[0]; i++ {
 			// The fragment's own `?` divides it only when no value is open.
 			if value[i] == '=' || value[i] == '&' || i == query || i == fragment ||
