@@ -87,7 +87,9 @@ func sanitizeURL(value string, nested, inProse bool) string {
 // splitAddresses cuts a match into the addresses it runs together (`URL:https://...`,
 // `/doc,https://...`), so a second address cannot hide in the first one's path.
 // An address in a field's value stays with that field: the nested pass sanitizes
-// it there, and splitting it off would publish the value's tail.
+// it there, and splitting it off would publish the value's tail. A bare `//` in
+// the fields region stays with its field too: split off, it would read the
+// fields after it as its authority.
 func splitAddresses(value string) []string {
 	fieldsStart := len(value)
 	if i := strings.IndexAny(value, "?#"); i >= 0 {
@@ -96,7 +98,9 @@ func splitAddresses(value string) []string {
 	pieces := []string{}
 	begin := 0
 	for _, start := range authorityStarts(value) {
-		if start.index > 0 && (start.index < fieldsStart || start.structural != '=') {
+		inFields := start.index >= fieldsStart
+		bare := value[start.index] == '/'
+		if start.index > 0 && (!inFields || (!bare && start.structural != '=')) {
 			pieces = append(pieces, value[begin:start.index])
 			begin = start.index
 		}
@@ -281,41 +285,86 @@ func redactUserinfo(netloc string) string {
 func sanitizeURLFields(fields []urlField, nested bool) []urlField {
 	sanitized := make([]urlField, len(fields))
 	for i, field := range fields {
-		sanitized[i] = urlField{key: field.key, value: sanitizeURLFieldValue(field.key, field.value, nested)}
+		sanitized[i] = urlField{
+			key:   sanitizeURLFieldKey(field.key),
+			value: sanitizeURLFieldValue(field.key, field.value, nested),
+		}
 	}
 	return sanitized
 }
 
+// sanitizeURLFieldKey redacts the user info of an address that is a key
+// (`?//user:pw@host/&page=2`). A key is never dropped: it names, it does not
+// hold, a credential.
+func sanitizeURLFieldKey(key string) string {
+	if strings.Contains(key, "@") && urlPattern.MatchString(key) {
+		return sanitizeURLs(key, false)
+	}
+	return key
+}
+
 func sanitizeURLFieldValue(key, value string, nested bool) string {
+	// An empty value has nothing to redact, and keeping it keeps code such as
+	// `user?.token` as written.
+	if value == "" {
+		return value
+	}
 	if shouldRedactQueryKey(key) {
 		return redactedValue
 	}
-	// Some servers split fields on `;` and others do not. Splitting would
-	// publish the tail of `password=pre;fix`, so the whole value goes when any
-	// `;` piece names a credential. A `=` makes the value read as a field just
-	// as a `;` does (`next=password=x`).
-	if strings.ContainsAny(value, ";=") && namesACredential(value) {
+	// A value can be a field list of its own (`next=password=x`,
+	// `a=1;token=x`). Some servers split fields on `;` and others do not, and
+	// splitting would publish the tail of `password=pre;fix`, so the whole
+	// value goes when any field in it names a credential.
+	if namesACredential(value) {
 		return redactedValue
 	}
 	// One level of nesting is sanitized; a value still carrying a URL past it
 	// is dropped rather than trusted.
 	if urlPattern.MatchString(value) {
 		if nested {
-			return sanitizeURLs(value, false)
+			return sanitizeNestedURLValue(value)
 		}
 		return redactedValue
 	}
 	return value
 }
 
+// namesACredential reports whether a field in value, before any query or
+// fragment of its own, names a credential. Only a piece with a `=` is a field,
+// and the nested pass reads the fields after a `?` or `#`.
 func namesACredential(value string) bool {
-	for _, piece := range strings.Split(value, ";") {
-		key, _, _ := strings.Cut(piece, "=")
-		if shouldRedactQueryKey(key) {
+	if i := strings.IndexAny(value, "?#"); i >= 0 {
+		value = value[:i]
+	}
+	for _, piece := range strings.FieldsFunc(value, func(r rune) bool { return r == ';' || r == '&' }) {
+		key, _, isField := strings.Cut(piece, "=")
+		if isField && shouldRedactQueryKey(strings.TrimFunc(key, isPythonSpace)) {
 			return true
 		}
 	}
 	return false
+}
+
+// sanitizeNestedURLValue sanitizes an address that was decoded out of a field.
+// Decoding can hide its user info: a `%2F` in a password ends the authority
+// before its `@`, and a `+` cuts a signature into words. Such a value goes
+// whole.
+func sanitizeNestedURLValue(value string) string {
+	if strings.ContainsFunc(value, isPythonSpace) {
+		return redactedValue
+	}
+	sanitized := sanitizeURLs(value, false)
+	if hidesUserinfo(strings.ReplaceAll(sanitized, encodedRedactedValue+"@", "")) {
+		return redactedValue
+	}
+	return sanitized
+}
+
+// hidesUserinfo reports whether an `@` follows an authority opening in value.
+func hidesUserinfo(value string) bool {
+	opening := urlAuthorityOpening.FindStringIndex(value)
+	return opening != nil && strings.Contains(value[opening[1]:], "@")
 }
 
 func equalFields(a, b []urlField) bool {

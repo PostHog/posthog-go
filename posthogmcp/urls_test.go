@@ -232,6 +232,9 @@ func TestSanitizeStringRedactsRelativeURLCredentials(t *testing.T) {
 		{"/callback?code=fakesecret", "/callback?code=%5Bredacted%5D"},
 		{"Redirected to /callback?code=fakesecret then stopped", "Redirected to /callback?code=%5Bredacted%5D then stopped"},
 		{"./cb?token=fakesecret", "./cb?token=%5Bredacted%5D"},
+		// A string that is one query or fragment has no prose around it, so
+		// its tail belongs to the reference, as for an absolute URL.
+		{"?token=fakesecret&a=b)", "?token=%5Bredacted%5D&a=b%29"},
 		{"../cb?state=xyz&token=fakesecret", "../cb?state=xyz&token=%5Bredacted%5D"},
 		{"?access_token=fakesecret", "?access_token=%5Bredacted%5D"},
 		{"callback?code=fakesecret", "callback?code=%5Bredacted%5D"},
@@ -247,6 +250,12 @@ func TestSanitizeStringRedactsRelativeURLCredentials(t *testing.T) {
 		{"https://example.com/x,//fakeuser:fakepass@private.example.com/doc", "https://example.com/x,//%5Bredacted%5D@private.example.com/doc"},
 		{"/doc,//fakeuser:fakepass@private.example.com/doc", "/doc,//%5Bredacted%5D@private.example.com/doc"},
 		{"https://a.test//b?page=1", "https://a.test//b?page=1"},
+		// ... but a bare `//` in the fields region belongs to its field: split
+		// off, it would read the fields after it as its authority.
+		{"https://h.test/?a=1&b//c&token=fakesecret", "https://h.test/?a=1&b%2F%2Fc=&token=%5Bredacted%5D"},
+		{"https://h.test/path?//cdn.example.com&token=fakesecret", "https://h.test/path?%2F%2Fcdn.example.com=&token=%5Bredacted%5D"},
+		{"https://h.test/#a=1&b//c&access_token=fakesecret", "https://h.test/#a=1&b%2F%2Fc=&access_token=%5Bredacted%5D"},
+		{"https://h.test/?//fakeuser:fakepass@x.test/doc", "https://h.test/?%2F%2F%255Bredacted%255D%40x.test%2Fdoc="},
 		// Nested one level, as a field value.
 		{"https://gateway.example.com/fetch?next=/callback%3Fcode%3Dfakesecret", "https://gateway.example.com/fetch?next=%2Fcallback%3Fcode%3D%255Bredacted%255D"},
 		{"https://gateway.example.com/fetch?next=//fakeuser:fakepass@internal.example.com/doc", "https://gateway.example.com/fetch?next=%2F%2F%255Bredacted%255D%40internal.example.com%2Fdoc"},
@@ -283,4 +292,33 @@ func TestSanitizeStringBoundsSchemeRelativeURLs(t *testing.T) {
 	atLimit := "//example.com/" + strings.Repeat("a/", 4089)
 	assert.Equal(t, atLimit, sanitizeString(atLimit))
 	assert.Equal(t, redactedValue, sanitizeString(atLimit+"a"))
+}
+
+// The URL pass alone, on inputs the earlier secret-token detector would take
+// whole: each output is also posthog-python's `_sanitize_urls` output.
+func TestSanitizeURLsRedactsFieldsOfRelativeReferences(t *testing.T) {
+	for _, test := range []struct {
+		value, want string
+	}{
+		{"/cb?a=1&b//c&token=fakesecret", "/cb?a=1&b%2F%2Fc=&token=%5Bredacted%5D"},
+		// A key that holds an address has its user info redacted.
+		{"?//fakeuser:fakepass@private.example.com/&page=2", "?%2F%2F%255Bredacted%255D%40private.example.com%2F=&page=2"},
+		{"/login?next=a%3D1%26password%3Dfakesecret", "/login?next=%5Bredacted%5D"},
+		{"https://a.test/?next=a%3D1%3B%20password%3Dfakesecret", "https://a.test/?next=%5Bredacted%5D"},
+		// A redirect whose path holds a credential word keeps its fields.
+		{"/login?next=/auth/login?r=/home", "/login?next=/auth/login?r=/home"},
+		{"?redirect_uri=https%3A%2F%2Fapp.test%2Fauth%2Fcallback%3Fstate%3Dxyz", "?redirect_uri=https%3A%2F%2Fapp.test%2Fauth%2Fcallback%3Fstate%3Dxyz"},
+		// Decoding a nested address can hide its user info, so such a value goes
+		// whole: `%2F` would end the authority before its `@`, and `+` would cut
+		// a signature into words.
+		{"/fetch?target=https://svc:Zm9v%2FYmFy@db.internal/", "/fetch?target=%5Bredacted%5D"},
+		{"/fetch?target=//svc:Zm9v%3FYmFy@db.internal/", "/fetch?target=%5Bredacted%5D"},
+		{"/login?next=https://app.test/cb?sig=AB+CD+EF", "/login?next=%5Bredacted%5D"},
+		// An empty value has nothing to redact, so code such as `user?.token`
+		// is kept.
+		{"foo(session?.token) and user?.password;", "foo(session?.token) and user?.password;"},
+	} {
+		assert.Equal(t, test.want, sanitizeURLs(test.value, true), test.value)
+		assert.Equal(t, test.want, sanitizeURLs(test.want, true), "sanitizing twice: "+test.value)
+	}
 }
