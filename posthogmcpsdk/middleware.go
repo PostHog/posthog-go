@@ -701,13 +701,13 @@ func (m *middleware) captureToolCall(
 	if handlerErr != nil {
 		call.Error = handlerErr
 		if shimFailed(toolRequest, handlerErr) {
-			call.ErrorType = errorTypeInputRequired
+			call.ErrorType = posthogmcp.ErrorTypeInputRequired
 		}
 	} else if toolResult != nil && toolResult.IsError {
 		call.Error = toolResultError(toolResult)
 	} else if shimExhausted(toolRequest, toolResult) {
 		call.Error = errors.New("the handler still asked for input after go-sdk ran it again with the answers")
-		call.ErrorType = errorTypeInputRequired
+		call.ErrorType = posthogmcp.ErrorTypeInputRequired
 	}
 
 	call.Properties, call.EventOptions = m.resolveProperties(ctx, toolRequest, toolResult, handlerErr)
@@ -731,10 +731,6 @@ func (m *middleware) callIntent(ctx context.Context, prepared preparedCall) (str
 	}
 	return intent, posthogmcp.IntentSourceInferred
 }
-
-// errorTypeInputRequired is the $mcp_error_type of a call whose input_required
-// rounds ended without a final outcome.
-const errorTypeInputRequired = "input_required"
 
 // firstRoundRevision is the first protocol revision whose clients receive
 // input_required rounds. Revisions are dates, so they compare as text.

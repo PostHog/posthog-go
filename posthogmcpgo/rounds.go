@@ -13,10 +13,6 @@ import (
 	"github.com/posthog/posthog-go/v2/posthogmcp"
 )
 
-// errorTypeInputRequired is the $mcp_error_type of a call whose input_required
-// rounds ended without a final outcome.
-const errorTypeInputRequired = "input_required"
-
 // firstRoundRevision is the first protocol revision whose clients receive
 // input_required rounds. Revisions are dates, so they compare as text.
 const firstRoundRevision = "2026-07-28"
