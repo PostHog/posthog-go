@@ -254,6 +254,8 @@ func TestSanitizeStringRedactsRelativeURLCredentials(t *testing.T) {
 		// one's path does not make the next address part of a value.
 		{"?https://a.test/x=1,https://fakeuser:fakepass@b.test/", "?https://a.test/x=1,https://%5Bredacted%5D@b.test/"},
 		{"see #https://a.test/x=1,//fakeuser:fakepass@b.test/ ok", "see #https://a.test/x=1,//%5Bredacted%5D@b.test/ ok"},
+		// An `&` closes the value before it, so an address after one is its own.
+		{"https://h.test/?a=x&https://fakeuser:fakepass@b.test/doc", "https://h.test/?a=x&https://%5Bredacted%5D@b.test/doc"},
 		// ... but a bare `//` in the fields region belongs to its field: split
 		// off, it would read the fields after it as its authority.
 		{"https://h.test/?a=1&b//c&token=fakesecret", "https://h.test/?a=1&b%2F%2Fc=&token=%5Bredacted%5D"},
