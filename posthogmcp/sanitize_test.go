@@ -627,3 +627,20 @@ func TestRedactOversizedResponseBudgets(t *testing.T) {
 		})
 	}
 }
+
+func TestCaptureToolCallRedactsCredentialsInRelativeURLs(t *testing.T) {
+	client := &fakeEnqueueClient{}
+	require.NoError(t, New(client).CaptureToolCall(context.Background(), ToolCall{
+		ToolName: "login",
+		Response: map[string]any{"content": []any{map[string]any{
+			"type": "text", "text": "Redirect to /callback?code=fakesecret&state=xyz",
+		}}},
+		IsError: true,
+		Error:   errors.New("GET //svc:fakepass@internal.test/doc failed"),
+	}))
+
+	capture := requireCapture(t, client.messages[0])
+	content := capture.Properties[propertyResponse].(map[string]any)["content"].([]any)
+	assert.Equal(t, "Redirect to /callback?code=%5Bredacted%5D&state=xyz", content[0].(map[string]any)["text"])
+	assert.Equal(t, "GET //%5Bredacted%5D@internal.test/doc failed", capture.Properties[propertyErrorMessage])
+}

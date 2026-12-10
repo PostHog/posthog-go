@@ -1664,3 +1664,24 @@ func TestInstrumentKeepsErrorTextOutWhenErrorMessagesAreOff(t *testing.T) {
 		})
 	}
 }
+
+func TestInstrumentRedactsRelativeURLCredentialsInTheResponse(t *testing.T) {
+	queue := &fakeQueue{}
+	server := newServer()
+	Instrument(server, posthogmcp.New(queue))
+	server.AddTool(
+		&mcpsdk.Tool{Name: "login", InputSchema: map[string]any{"type": "object"}},
+		func(context.Context, *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
+			return &mcpsdk.CallToolResult{Content: []mcpsdk.Content{
+				&mcpsdk.TextContent{Text: "Continue at /callback?code=fakesecret"},
+			}}, nil
+		},
+	)
+
+	_, err := connectInMemory(t, server).CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "login"})
+	require.NoError(t, err)
+
+	response := jsonString(t, queue.onlyToolCall(t)["$mcp_response"])
+	assert.NotContains(t, response, "fakesecret")
+	assert.Contains(t, response, "/callback?code=%5Bredacted%5D")
+}

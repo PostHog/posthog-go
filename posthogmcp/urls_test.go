@@ -221,3 +221,45 @@ func TestSanitizeResourceNameKeepsIdentifiersAndRedactsURIs(t *testing.T) {
 	}
 	assert.Equal(t, redactedValue, sanitizeString("Get_Organization_Memberships"))
 }
+
+// A relative reference carries credentials as readily as an absolute URL: a
+// scheme-relative one in its userinfo, a path-relative one in its fields. A
+// path-relative reference with no query or fragment holds nothing to redact.
+func TestSanitizeStringRedactsRelativeURLCredentials(t *testing.T) {
+	for _, test := range []struct {
+		value, want string
+	}{
+		{"/callback?code=fakesecret", "/callback?code=%5Bredacted%5D"},
+		{"Redirected to /callback?code=fakesecret then stopped", "Redirected to /callback?code=%5Bredacted%5D then stopped"},
+		{"./cb?token=fakesecret", "./cb?token=%5Bredacted%5D"},
+		{"../cb?state=xyz&token=fakesecret", "../cb?state=xyz&token=%5Bredacted%5D"},
+		{"?access_token=fakesecret", "?access_token=%5Bredacted%5D"},
+		{"callback?code=fakesecret", "callback?code=%5Bredacted%5D"},
+		{"#access_token=fakesecret&state=xyz", "#access_token=%5Bredacted%5D&state=xyz"},
+		{"[b](/cb#access_token=fakesecret)", "[b](/cb#access_token=%5Bredacted%5D"},
+		// Without its own scheme, a scheme-relative userinfo must not be read as
+		// one: `fakeuser:` is not a scheme here.
+		{"//fakeuser:fakepass@example.com/doc", "//%5Bredacted%5D@example.com/doc"},
+		{"Fetch //fakeuser:fakepass@example.com/doc failed", "Fetch //%5Bredacted%5D@example.com/doc failed"},
+		{"//example.com/x?token=fakesecret", "//example.com/x?token=%5Bredacted%5D"},
+		// Nested one level, as a field value.
+		{"https://gateway.example.com/fetch?next=/callback%3Fcode%3Dfakesecret", "https://gateway.example.com/fetch?next=%2Fcallback%3Fcode%3D%255Bredacted%255D"},
+		{"https://gateway.example.com/fetch?next=//fakeuser:fakepass@internal.example.com/doc", "https://gateway.example.com/fetch?next=%2F%2F%255Bredacted%255D%40internal.example.com%2Fdoc"},
+		{"https://example.com/#next=/callback%3Fcode%3Dfakesecret", "https://example.com/#next=%2Fcallback%3Fcode%3D%255Bredacted%255D"},
+		// Nothing to redact: returned byte-for-byte.
+		{"/docs/intro", "/docs/intro"},
+		{"See /docs?page=2.", "See /docs?page=2."},
+		{"Read /usr/local/lib/app.py and/or retry?", "Read /usr/local/lib/app.py and/or retry?"},
+		{"// TODO: fix //later", "// TODO: fix //later"},
+		{"Why?Because=reasons", "Why?Because=reasons"},
+	} {
+		assert.Equal(t, test.want, sanitizeString(test.value), test.value)
+		assert.Equal(t, test.want, sanitizeString(test.want), "sanitizing twice: "+test.value)
+	}
+}
+
+func TestSanitizeStringBoundsSchemeRelativeURLs(t *testing.T) {
+	atLimit := "//example.com/" + strings.Repeat("a/", 4089)
+	assert.Equal(t, atLimit, sanitizeString(atLimit))
+	assert.Equal(t, redactedValue, sanitizeString(atLimit+"a"))
+}

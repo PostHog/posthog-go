@@ -14,8 +14,17 @@ import (
 const pythonWhitespace = `\t\n\v\f\r \x1c-\x1f\x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}`
 
 const (
-	urlSchemePattern = `(?i)[a-z][a-z0-9+.-]{0,63}`
-	urlBodyPattern   = `:[^` + pythonWhitespace + `<>"]+`
+	urlSchemePattern = `[a-z][a-z0-9+.-]{0,63}`
+	urlBodyCharacter = `[^` + pythonWhitespace + `<>"]`
+
+	absoluteURLPattern = urlSchemePattern + `:` + urlBodyCharacter + `+`
+	// A relative reference has no scheme to find it by. A scheme-relative one
+	// opens with its authority, which can carry userinfo. A path-relative one
+	// (`/cb?code=x`, `./cb#token=x`, `?token=x`) is found by its fields, the
+	// only part of it with anything to redact, so a bare path never matches.
+	schemeRelativeURLPattern = `//` + urlBodyCharacter + `+`
+	pathRelativeURLPattern   = `(?:\.{0,2}/[^` + pythonWhitespace + `<>"?#]*)?[?#][^` + pythonWhitespace + `<>"=]*=` + urlBodyCharacter + `*`
+	anyURLPattern            = `(?i)(?:` + absoluteURLPattern + `|` + schemeRelativeURLPattern + `|` + pathRelativeURLPattern + `)`
 
 	// Split off a URL found in prose and re-appended, so the sentence keeps
 	// its punctuation. `'` is in the URL body but closes a quote at its end.
@@ -29,13 +38,13 @@ const (
 var (
 	// No leading `\b`, so `resource_https://user:pw@host` still matches. The
 	// authority is optional because an MCP resource uri need not have one.
-	urlPattern      = regexp.MustCompile(urlSchemePattern + urlBodyPattern)
-	wholeURLPattern = regexp.MustCompile(`^` + urlSchemePattern + urlBodyPattern + `$`)
+	urlPattern      = regexp.MustCompile(anyURLPattern)
+	wholeURLPattern = regexp.MustCompile(`^` + anyURLPattern + `$`)
 
 	// The length bound caps parsing work on an attacker-shaped authority, so it
 	// only applies to a match that opens with one: a long data uri must pass.
-	urlAuthorityPrefix = regexp.MustCompile(`^` + urlSchemePattern + `://`)
-	urlAuthority       = regexp.MustCompile(urlSchemePattern + `://`)
+	urlAuthorityPrefix = regexp.MustCompile(`(?i)^(?:` + urlSchemePattern + `:)?//`)
+	urlAuthority       = regexp.MustCompile(`(?i)` + urlSchemePattern + `://`)
 	urlAuthorityEnd    = regexp.MustCompile(`[/?#` + pythonWhitespace + `<>"]`)
 
 	// A query key is sensitive when any delimited segment names a credential
