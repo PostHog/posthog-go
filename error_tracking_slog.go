@@ -76,18 +76,27 @@ func (h *SlogCaptureHandler) Handle(ctx context.Context, r slog.Record) error {
 		return err
 	}
 
+	// The handler owns $exception_level and $exception_source, so they win over
+	// the configured properties. Copy those first: the function may return a
+	// map it reuses.
+	properties := NewProperties().
+		Merge(h.cfg.properties(ctx, r)).
+		Set(propertyExceptionLevel, slogExceptionLevel(r.Level)).
+		Set(propertyExceptionSource, exceptionSourceSlog)
 	ex := Exception{
 		DistinctId: distinctID,
 		Timestamp:  r.Time,
 		ExceptionList: []ExceptionItem{
 			{
-				Type:       r.Message,
-				Value:      h.cfg.descriptionExtractor.ExtractDescription(r),
+				Type:  r.Message,
+				Value: h.cfg.descriptionExtractor.ExtractDescription(r),
+				// A log record turned into an exception, with a stack taken here.
+				Mechanism:  boundaryMechanism(exceptionMechanismLogger, true, true),
 				Stacktrace: h.cfg.stackTraceExtractor.GetStackTrace(h.cfg.skip),
 			},
 		},
 		ExceptionFingerprint: h.cfg.fingerprint(ctx, r),
-		Properties:           h.cfg.properties(ctx, r),
+		Properties:           properties,
 	}
 	if provider, ok := h.cfg.stackTraceExtractor.(DebugImageProvider); ok {
 		ex.DebugImages = provider.GetDebugImages()

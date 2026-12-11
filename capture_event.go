@@ -515,7 +515,7 @@ func (msg Alias) apifyEvent() apiEvent {
 func (msg Exception) apifyEvent() apiEvent {
 	myProperties := Properties{}.
 		Merge(msg.Properties).
-		Set("$exception_list", msg.ExceptionList)
+		Set("$exception_list", linkExceptionList(msg.ExceptionList))
 
 	if msg.ExceptionFingerprint != nil {
 		myProperties.Set("$exception_fingerprint", msg.ExceptionFingerprint)

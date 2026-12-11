@@ -724,8 +724,12 @@ type ExceptionItem struct {
 func (msg ExceptionItem) Validate() error
 
 type ExceptionMechanism struct {
+	Type string `json:"type,omitempty"`
 	Handled *bool `json:"handled,omitempty"`
+	Source string `json:"source,omitempty"`
 	Synthetic *bool `json:"synthetic,omitempty"`
+	ExceptionId *int `json:"exception_id,omitempty"`
+	ParentId *int `json:"parent_id,omitempty"`
 }
 
 type ExceptionStacktrace struct {
