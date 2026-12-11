@@ -1,10 +1,13 @@
 package posthogmcp
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 )
+
+const identifierSample = "checkout_latency_seconds_p95.orders_shipped_within_30_days.http_server_duration_p99."
 
 // Fixtures from posthog-python's test_code_variables.py. Vendor keys are
 // assembled from prefix + body so no complete secret literal lives in source.
@@ -46,6 +49,16 @@ func TestLooksLikeSecret(t *testing.T) {
 		{"xK9mP2vL5nQ8wRtZ", true},                                                             // strong password, no symbols
 		{"n8fK2pQ9vX7mL4wR8tY3uZ6bC1dE5gH", true},                                              // random mixed-case+digit token
 		{"dGhpc2lzYVNlY3JldFRva2VuMTIzNA==", true},                                             // base64 blob
+		{"k3x9_q7m2_z8w4_p1v6_r5t0", true},                                                     // random token split by underscores
+		{"a1b2c3d4e5_f6g7h8i9j0k1", true},                                                      // random token, digits interleaved
+		{"Xkmp-qrvt-wzab-cdef-7", true},                                                        // mixed-case token split by dashes
+		{"Trout.Cobalt.Ample.Pivot9", true},                                                    // generated passphrase
+		{"Trout-Cobalt-Ample-Pivot", true},                                                     // generated passphrase, no digit
+		{"vortex17-jigsaw4-quartz8-nymph29", true},                                             // generated passphrase, digits on words
+		{"v2_zqkmtvfjbdnrxwspghycuelaoski", true},                                              // version prefix on a random letter run
+		{"7kqzv-3mxpt-9brnw-2zflq", true},                                                      // random digit-first chunks
+		{"ABCDE-12345-FGHIJ-67890", true},                                                      // uppercase product key
+		{"948307qx-260581vm-793214bz-609528wk", true},                                          // long digit runs in each chunk
 		{"550e8400-e29b-41d4-a716-446655440000", false},                                        // UUID v4 (lowercase)
 		{"F47AC10B-58CC-4372-A567-0E02B2C3D479", false},                                        // UUID (uppercase)
 		{"507f1f77bcf86cd799439011", false},                                                    // Mongo ObjectId
@@ -57,6 +70,13 @@ func TestLooksLikeSecret(t *testing.T) {
 		{"<posthog.temporal.common._ActivityInterceptor object at 0xffff77a7a850>", false},
 		{"ExecuteActivityInput(fn=check_status,args=[Input(id=42,name=widget)])", false},
 		{"user_authentication_handler", false},                               // snake_case identifier
+		{"orders_shipped_within_30_days", false},                             // snake_case identifier with a number
+		{"checkout_latency_seconds_p95", false},                              // snake_case identifier with a percentile
+		{"http.server.duration_p99", false},                                  // dotted metric name
+		{"claude-sonnet-4-20250514", false},                                  // dated model id
+		{"retention_7d_cohort", false},                                       // short unit suffix
+		{strings.Repeat(identifierSample, 3), false},                         // 252 chars: within identifier length limit
+		{strings.Repeat(identifierSample, 4), true},                          // 336 chars: over identifier length limit
 		{"getUserByIdAndOrganization", false},                                // camelCase identifier
 		{"getUserById2024", false},                                           // camelCase with digits
 		{"ApplicationConfigurationManager", false},                           // PascalCase class name

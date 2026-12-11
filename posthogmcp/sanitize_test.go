@@ -518,6 +518,46 @@ func TestCaptureToolCallSanitizesIntentAndToolName(t *testing.T) {
 	assert.Equal(t, "https://%5Bredacted%5D@internal.test/tools/search", capture.Properties[propertyToolName])
 }
 
+func TestCaptureToolCallKeepsLowercaseIdentifiersWithNumbers(t *testing.T) {
+	client := &fakeEnqueueClient{}
+	require.NoError(t, New(client).CaptureToolCall(context.Background(), ToolCall{
+		ToolName:   "query",
+		DistinctID: "user_1",
+		Intent:     "compare orders_shipped_within_30_days with checkout_latency_seconds_p95 and k3x9_q7m2_z8w4_p1v6_r5t0",
+		Parameters: map[string]any{
+			"metric": "http.server.duration_p99",
+			"model":  "claude-sonnet-4-20250514",
+			"secret": "vortex17-jigsaw4-quartz8-nymph29",
+		},
+		Response: map[string]any{
+			"content": []any{
+				map[string]any{
+					"type": "text",
+					"text": "orders_shipped_within_30_days 42 checkout_latency_seconds_p95 k3x9_q7m2_z8w4_p1v6_r5t0",
+				},
+			},
+		},
+	}))
+
+	capture := requireCapture(t, client.messages[0])
+	assert.Equal(
+		t,
+		"compare orders_shipped_within_30_days with checkout_latency_seconds_p95 and [redacted]",
+		capture.Properties[propertyIntent],
+	)
+	assert.Equal(t, map[string]any{
+		"metric": "http.server.duration_p99",
+		"model":  "claude-sonnet-4-20250514",
+		"secret": redactedValue,
+	}, capture.Properties[propertyParameters])
+	content := capture.Properties[propertyResponse].(map[string]any)["content"].([]any)
+	assert.Equal(
+		t,
+		"orders_shipped_within_30_days 42 checkout_latency_seconds_p95 [redacted]",
+		content[0].(map[string]any)["text"],
+	)
+}
+
 type resultContentBlock struct {
 	Type     string         `json:"type"`
 	Text     string         `json:"text,omitempty"`

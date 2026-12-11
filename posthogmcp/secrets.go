@@ -16,6 +16,7 @@ const (
 	secretMinEntropyBits     = 3.8
 	secretMinCharClasses     = 3
 	knownSecretMaxScanLength = 200
+	identifierMaxLength      = 256
 	pemPrivateKeyMarker      = "PRIVATE KEY-----"
 	// Punctuation seen in object reprs and structured strings but never in a
 	// bare token.
@@ -25,6 +26,16 @@ const (
 var (
 	uuidPattern     = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	pathWordPattern = regexp.MustCompile(`^[a-z][a-z.]*$`)
+	// Lowercase identifiers with a number (`orders_shipped_within_30_days`,
+	// `checkout_latency_seconds_p95`, `http.server.duration_p99`). Their
+	// separators would otherwise count as a symbol class. Each segment is a
+	// word of up to 16 letters, one letter and a number (`p95`, `v2`), a
+	// number (`30`, `20250514`), or a number of up to four digits with a short
+	// unit (`7d`), so random tokens (`k3x9_q7m2_z8w4`), passphrases with
+	// digits glued to words (`vortex17-jigsaw4`), `v2_<random letters>` and
+	// recovery codes (`948307qx-260581vm`) do not match.
+	identifierSegment = `(?:[a-z]{1,16}|[a-z][0-9]+|[0-9]+|[0-9]{1,4}[a-z]{1,2})`
+	identifierPattern = regexp.MustCompile(`\A[_.-]*` + identifierSegment + `(?:[_.-]+` + identifierSegment + `)*[_.-]*\z`)
 
 	knownSecretPattern = regexp.MustCompile(strings.Join([]string{
 		`sk-ant-[A-Za-z0-9_-]{16,}`,
@@ -119,6 +130,9 @@ func isHighEntropySecret(value string, length int) bool {
 		}
 	}
 	if classes < secretMinCharClasses {
+		return false
+	}
+	if length <= identifierMaxLength && identifierPattern.MatchString(value) {
 		return false
 	}
 
