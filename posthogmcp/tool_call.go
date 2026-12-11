@@ -67,6 +67,16 @@ type ToolCall struct {
 	ClientVersion string
 	// ProtocolVersion is captured as $mcp_protocol_version on both events.
 	ProtocolVersion string
+	// RequestMeta is the request's _meta as the client sent it, decoded from
+	// JSON, reserved io.modelcontextprotocol/ keys included. The capabilities
+	// the request declares under io.modelcontextprotocol/clientCapabilities
+	// are captured as $mcp_client_capabilities on $mcp_tool_call, never on the
+	// $exception: a sorted array of the declared capability names, and []
+	// when it declares none. Without that key, or when its value is not a
+	// JSON object, the property is not sent. Nothing else of _meta is captured.
+	// Pass it as decoded from JSON, each object a map[string]any, such as
+	// go-sdk's req.Params.Meta or mcp-go's req.Params.Meta.AdditionalFields.
+	RequestMeta map[string]any
 
 	// ConversationID is captured as $mcp_conversation_id on both events, since it
 	// joins tool calls into a conversation. Only a UUIDv7-shaped value is kept,

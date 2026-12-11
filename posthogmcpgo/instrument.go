@@ -362,6 +362,10 @@ func (in *instrumentation) captureCall(
 	}
 	client := clientInfo(session)
 	call.ClientName, call.ClientVersion = client.Name, client.Version
+	if req.Params.Meta != nil {
+		// mcp-go keeps every _meta key but progressToken here, reserved ones included.
+		call.RequestMeta = req.Params.Meta.AdditionalFields
+	}
 
 	if intent := arguments.text(contextArgument); info.injects(contextArgument) && intent != "" && intent != emptyJSONObject {
 		call.Intent, call.IntentSource = intent, posthogmcp.IntentSourceContextParameter
