@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -196,6 +197,48 @@ func TestClientCapabilityTokensBuildNoTokenForAKeyTooLong(t *testing.T) {
 	assert.Equal(t, []string{"roots"}, clientCapabilityTokens(meta))
 	// Building each child token would allocate 4096 strings of 16 KiB.
 	assert.Less(t, allocated, 100.0)
+}
+
+// A key just short enough to be a token, with many children, builds only the
+// tokens it keeps, so the work does not grow with the key's length.
+func TestClientCapabilityTokensBuildOnlyTheTokensKept(t *testing.T) {
+	children := map[string]any{}
+	for i := range 4096 {
+		children[fmt.Sprintf("c%d", i)] = map[string]any{}
+	}
+	key := strings.Repeat("😀", 120)
+	meta := map[string]any{clientCapabilitiesMetaKey: map[string]any{key: children}}
+
+	allocated := testing.AllocsPerRun(5, func() { clientCapabilityTokens(meta) })
+
+	tokens := clientCapabilityTokens(meta)
+	require.Len(t, tokens, 32)
+	assert.Equal(t, key, tokens[0])
+	assert.Equal(t, key+".c0", tokens[1])
+	// Building every child token would allocate 4096 strings of about 490 bytes.
+	assert.Less(t, allocated, 1000.0)
+}
+
+// The 32 tokens kept hold nothing of the tokens left out.
+func TestClientCapabilityTokensRetainOnlyTheTokensKept(t *testing.T) {
+	children := map[string]any{}
+	for i := range 100_000 {
+		children[fmt.Sprintf("c%d", i)] = map[string]any{}
+	}
+	meta := map[string]any{clientCapabilitiesMetaKey: map[string]any{"k": children}}
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	tokens := clientCapabilityTokens(meta)
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	runtime.KeepAlive(meta)
+
+	require.Len(t, tokens, 32)
+	// Keeping every token alive would hold about 100,000 strings, over 2 MB.
+	assert.Less(t, int64(after.HeapAlloc)-int64(before.HeapAlloc), int64(512<<10))
+	runtime.KeepAlive(tokens)
 }
 
 func TestCaptureToolCallClientCapabilities(t *testing.T) {
