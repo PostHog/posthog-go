@@ -49,6 +49,7 @@ func TestBoundedName(t *testing.T) {
 		{"a long name", strings.Repeat("k", 5_000), strings.Repeat("k", 253) + "..."},
 		{"a key split by the cut", strings.Repeat("k", 250) + " " + openAI + strings.Repeat(" k", 2_000), strings.Repeat("k", 250) + " ..."},
 		{"a URL password whose end is out of reach", "https://hunter2" + strings.Repeat("p", 5_000) + "@host", "[redacted]..."},
+		{"a scheme-relative URL password whose end is out of reach", "//hunter2" + strings.Repeat("p", 5_000) + "@host", "[redacted]..."},
 		{"an encoded URL password whose end is out of reach", "a?u=https%3A%2F%2Fhunter2" + strings.Repeat("p", 5_000) + "%40host", "[redacted]..."},
 		{"a JWT whose end is out of reach", "auth eyJhbGci" + strings.Repeat("x", 5_000), "auth [redacted]..."},
 		{"a long URL with a path", "https://host/" + strings.Repeat("a", 5_000), "https://host/" + strings.Repeat("a", 240) + "..."},

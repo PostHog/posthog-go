@@ -7,15 +7,28 @@ import (
 )
 
 // A port of posthog-python's _sanitize_urls: redact URL userinfo and the
-// values of credential-bearing query and fragment fields, one level into
-// nested URLs, returning any URL with nothing to redact byte-for-byte.
+// values of credential-bearing query and fragment fields, returning any URL
+// with nothing to redact byte-for-byte. A URL nested in a field value stays
+// only when it is plain (see sanitizeNestedURLValue).
 
 // Python's `\s` on str, which is wider than RE2's ASCII `\s`.
 const pythonWhitespace = `\t\n\v\f\r \x1c-\x1f\x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}`
 
 const (
-	urlSchemePattern = `(?i)[a-z][a-z0-9+.-]{0,63}`
-	urlBodyPattern   = `:[^` + pythonWhitespace + `<>"]+`
+	urlSchemePattern = `[a-z][a-z0-9+.-]{0,63}`
+	urlBodyCharacter = `[^` + pythonWhitespace + `<>"]`
+
+	absoluteURLPattern = urlSchemePattern + `:` + urlBodyCharacter + `+`
+	// A relative reference has no scheme to find it by. A scheme-relative one
+	// opens with a non-empty authority, which can carry user info. A
+	// path-relative one (`/cb?code=x`, `./cb#token=x`) is matched from its `?`
+	// or `#`: the path in front is never rewritten, and a bare path has nothing
+	// to redact.
+	schemeRelativeURLPattern = `//[^` + pythonWhitespace + `<>"/?#]` + urlBodyCharacter + `*`
+	urlFieldsPattern         = `[?#]` + urlBodyCharacter + `+`
+	// Where an authority opens, with or without a scheme in front.
+	urlAuthorityOpeningPattern = `(?i)(?:` + urlSchemePattern + `:)?//`
+	anyURLPattern              = `(?i)(?:` + absoluteURLPattern + `|` + schemeRelativeURLPattern + `|` + urlFieldsPattern + `)`
 
 	// Split off a URL found in prose and re-appended, so the sentence keeps
 	// its punctuation. `'` is in the URL body but closes a quote at its end.
@@ -27,16 +40,17 @@ const (
 )
 
 var (
-	// No leading `\b`, so `resource_https://user:pw@host` still matches. The
-	// authority is optional because an MCP resource uri need not have one.
-	urlPattern      = regexp.MustCompile(urlSchemePattern + urlBodyPattern)
-	wholeURLPattern = regexp.MustCompile(`^` + urlSchemePattern + urlBodyPattern + `$`)
+	// No leading `\b`, so `resource_https://user:pw@host` still matches. An
+	// absolute URL's authority is optional because an MCP resource uri need not
+	// have one.
+	urlPattern      = regexp.MustCompile(anyURLPattern)
+	wholeURLPattern = regexp.MustCompile(`^` + anyURLPattern + `$`)
 
 	// The length bound caps parsing work on an attacker-shaped authority, so it
 	// only applies to a match that opens with one: a long data uri must pass.
-	urlAuthorityPrefix = regexp.MustCompile(`^` + urlSchemePattern + `://`)
-	urlAuthority       = regexp.MustCompile(urlSchemePattern + `://`)
-	urlAuthorityEnd    = regexp.MustCompile(`[/?#` + pythonWhitespace + `<>"]`)
+	urlAuthorityPrefix  = regexp.MustCompile(`^` + urlAuthorityOpeningPattern)
+	urlAuthorityOpening = regexp.MustCompile(urlAuthorityOpeningPattern)
+	urlAuthorityEnd     = regexp.MustCompile(`[/?#` + pythonWhitespace + `<>"]`)
 
 	// A query key is sensitive when any delimited segment names a credential
 	// (`private_token`, `X-Amz-Security-Token`). The `\n?$` ends mirror
@@ -46,7 +60,19 @@ var (
 	sensitiveQueryKeyPattern = regexp.MustCompile(`(?i)^(?:code|AWSAccessKeyId|GoogleAccessId|Policy)\n?$`)
 )
 
+// A key that is an address with a query or fragment of its own
+// (`//x.test/cb?token`, `file:/guide#token`), or that runs legacy `;` fields
+// together (`download;code`), names the field after its last `?`, `#` or `;`.
 func shouldRedactQueryKey(key string) bool {
+	for _, delimiter := range []byte{'?', '#', ';'} {
+		if i := strings.LastIndexByte(key, delimiter); i >= 0 && namesACredentialKey(key[i+1:]) {
+			return true
+		}
+	}
+	return namesACredentialKey(key)
+}
+
+func namesACredentialKey(key string) bool {
 	return sensitiveKeyPattern.MatchString(key) ||
 		sensitiveQuerySegmentPattern.MatchString(key) ||
 		sensitiveQueryKeyPattern.MatchString(key)
@@ -66,73 +92,99 @@ func sanitizeURLs(text string, nested bool) string {
 func sanitizeURL(value string, nested, inProse bool) string {
 	var b strings.Builder
 	for _, piece := range splitAddresses(value) {
-		b.WriteString(sanitizeSingleURL(piece, nested, inProse))
+		if piece.inFields {
+			b.WriteString(sanitizeAddressInFields(piece.text, inProse))
+			continue
+		}
+		b.WriteString(sanitizeSingleURL(piece.text, nested, inProse))
 	}
 	return b.String()
 }
 
 // splitAddresses cuts a match into the addresses it runs together (`URL:https://...`,
 // `/doc,https://...`), so a second address cannot hide in the first one's path.
-// An address in a field's value stays with that field: the nested pass sanitizes
-// it there, and splitting it off would publish the value's tail.
-func splitAddresses(value string) []string {
-	fieldsStart := len(value)
-	if i := strings.IndexAny(value, "?#"); i >= 0 {
-		fieldsStart = i
-	}
-	pieces := []string{}
-	begin := 0
-	for _, start := range authorityStarts(value) {
-		if start.index > 0 && (start.index < fieldsStart || start.structural != '=') {
-			pieces = append(pieces, value[begin:start.index])
-			begin = start.index
+// An address cut off outside any fields is read on its own terms. One cut off
+// inside another address's fields sits in that address's query, so it is
+// judged as a nested URL: kept only when plain.
+func splitAddresses(value string) []address {
+	pieces := []address{}
+	inFields := false
+	for {
+		next, nextInFields := nextAddress(value)
+		if next < 0 {
+			return append(pieces, address{text: value, inFields: inFields})
 		}
+		pieces = append(pieces, address{text: value[:next], inFields: inFields})
+		// Once inside the first address's fields, every later address is too.
+		value, inFields = value[next:], inFields || nextInFields
 	}
-	return append(pieces, value[begin:])
 }
 
-type authorityStart struct {
-	index      int
-	structural byte
+type address struct {
+	text     string
+	inFields bool
 }
 
-// authorityStarts pairs every authority start with the last structural
-// character before it, in one forward pass.
-func authorityStarts(value string) []authorityStart {
-	query, fragment, fragmentTail := structuralDelimiters(value)
-	var starts []authorityStart
-	cursor := 0
+// nextAddress reports where a second address starts in value, or -1, and
+// whether it starts inside value's fields. An address
+// in a field's value stays with that field: the field pass judges it there,
+// and splitting it off would publish the value's tail. A bare `//` in the fields
+// region stays with its field too: split off, it would read the fields after it
+// as its authority. Whether an address sits in a value turns on the last
+// structural character before it. It walks forward only as far as the address it
+// returns, so cutting a match into many addresses stays linear.
+func nextAddress(value string) (int, bool) {
+	query, fragment, fragmentTail := -1, -1, -1
 	var structural byte
-	for _, loc := range urlAuthority.FindAllStringIndex(value, -1) {
-		for i := cursor; i < loc[0]; i++ {
+	scanned, searchFrom := 0, 0
+	for {
+		loc := urlAuthorityOpening.FindStringIndex(value[searchFrom:])
+		if loc == nil {
+			return -1, false
+		}
+		start := searchFrom + loc[0]
+		for ; scanned < start; scanned++ {
+			switch c := value[scanned]; {
+			case c == '#' && fragment < 0:
+				fragment = scanned
+				structural = c
+			case c == '?' && fragment < 0 && query < 0:
+				query = scanned
+				structural = c
 			// The fragment's own `?` divides it only when no value is open.
-			if value[i] == '=' || value[i] == '&' || i == query || i == fragment ||
-				(i == fragmentTail && structural != '=') {
-				structural = value[i]
+			case c == '?' && fragment >= 0 && fragmentTail < 0:
+				fragmentTail = scanned
+				if structural != '=' {
+					structural = c
+				}
+			case c == '=' || c == '&':
+				structural = c
 			}
 		}
-		cursor = loc[0]
-		starts = append(starts, authorityStart{index: loc[0], structural: structural})
+		inFields := query >= 0 || fragment >= 0
+		bare := value[start] == '/'
+		if start > 0 && (!inFields || (!bare && structural != '=')) {
+			return start, inFields
+		}
+		searchFrom += loc[1]
 	}
-	return starts
 }
 
-// structuralDelimiters finds the query's `?`, the fragment's `#`, and the `?`
-// splitting the fragment (-1 when absent). Any other `?` or `#` is a character
-// of a value.
-func structuralDelimiters(value string) (query, fragment, fragmentTail int) {
-	fragment = strings.IndexByte(value, '#')
-	query = strings.IndexByte(value, '?')
-	if fragment != -1 && (query == -1 || query > fragment) {
-		query = -1
+// sanitizeAddressInFields keeps an address cut off inside another address's
+// fields only when it is plain. Prose punctuation after it stays unless a
+// field in it is open, since then the punctuation may be the value's tail.
+func sanitizeAddressInFields(value string, inProse bool) string {
+	text := value
+	if inProse {
+		text = strings.TrimRight(value, urlTrailingPunctuation)
 	}
-	fragmentTail = -1
-	if fragment != -1 {
-		if i := strings.IndexByte(value[fragment+1:], '?'); i >= 0 {
-			fragmentTail = fragment + 1 + i
-		}
+	if sanitizeNestedURLValue(text) == text {
+		return value
 	}
-	return query, fragment, fragmentTail
+	if strings.Contains(text, "=") {
+		return redactedValue
+	}
+	return redactedValue + value[len(text):]
 }
 
 func sanitizeSingleURL(value string, nested, inProse bool) string {
@@ -268,40 +320,74 @@ func redactUserinfo(netloc string) string {
 func sanitizeURLFields(fields []urlField, nested bool) []urlField {
 	sanitized := make([]urlField, len(fields))
 	for i, field := range fields {
-		sanitized[i] = urlField{key: field.key, value: sanitizeURLFieldValue(field.key, field.value, nested)}
+		sanitized[i] = urlField{key: sanitizeURLFieldKey(field.key), value: field.value, keyOnly: field.keyOnly}
+		// A key-only field has no value to redact, and keeping it keeps code
+		// such as `user?.token` as written.
+		if !field.keyOnly {
+			sanitized[i].value = sanitizeURLFieldValue(field.key, field.value, nested)
+		}
 	}
 	return sanitized
+}
+
+// sanitizeURLFieldKey drops a key that is an address with user info
+// (`?//user:pw@host/&page=2`). A key is percent-decoded like a value, so it
+// is never parsed again: see sanitizeNestedURLValue.
+func sanitizeURLFieldKey(key string) string {
+	if strings.Contains(key, "@") && urlPattern.MatchString(key) {
+		return redactedValue
+	}
+	return key
 }
 
 func sanitizeURLFieldValue(key, value string, nested bool) string {
 	if shouldRedactQueryKey(key) {
 		return redactedValue
 	}
-	// Some servers split fields on `;` and others do not. Splitting would
-	// publish the tail of `password=pre;fix`, so the whole value goes when any
-	// `;` piece names a credential.
-	if strings.Contains(value, ";") && namesACredential(value) {
+	// A value can be a field list of its own (`next=password=x`,
+	// `a=1;token=x`). Some servers split fields on `;` and others do not, and
+	// splitting would publish the tail of `password=pre;fix`, so the whole
+	// value goes when any field in it names a credential.
+	if namesACredential(value) {
 		return redactedValue
 	}
-	// One level of nesting is sanitized; a value still carrying a URL past it
-	// is dropped rather than trusted.
 	if urlPattern.MatchString(value) {
 		if nested {
-			return sanitizeURLs(value, false)
+			return sanitizeNestedURLValue(value)
 		}
 		return redactedValue
 	}
 	return value
 }
 
+// namesACredential reports whether a field in value names a credential. Only
+// a piece with a `=` is a field.
 func namesACredential(value string) bool {
-	for _, piece := range strings.Split(value, ";") {
-		key, _, _ := strings.Cut(piece, "=")
-		if shouldRedactQueryKey(key) {
+	for _, piece := range strings.FieldsFunc(value, func(r rune) bool { return r == ';' || r == '&' }) {
+		key, _, isField := strings.Cut(piece, "=")
+		if isField && shouldRedactQueryKey(strings.TrimFunc(key, isPythonSpace)) {
 			return true
 		}
 	}
 	return false
+}
+
+// sanitizeNestedURLValue keeps an address decoded out of a field only when it
+// is plain: a scheme, a host and a path. Anything that could carry a
+// credential goes whole. Decoding changes where an address's parts end (a
+// `%2F` in a password ends the authority before its `@`, a `%26` cuts a
+// token short), so a decoded address is never parsed again.
+func sanitizeNestedURLValue(value string) string {
+	if strings.ContainsFunc(value, endsPlainAddress) {
+		return redactedValue
+	}
+	return value
+}
+
+// endsPlainAddress reports whether r can open user info, a field, a query or
+// a fragment, carry an encoding, or end a URL match.
+func endsPlainAddress(r rune) bool {
+	return isPythonSpace(r) || strings.ContainsRune(`"<>?#@;&=%`, r)
 }
 
 func equalFields(a, b []urlField) bool {

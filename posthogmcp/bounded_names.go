@@ -95,7 +95,7 @@ func unfinishedCredential(value string, end int) (start int, open bool) {
 		return start, true
 	}
 	for _, text := range []string{word, string(percentDecode(word))} {
-		if authority := strings.LastIndex(text, "://"); authority >= 0 && !strings.ContainsAny(text[authority+len("://"):], "/?#") {
+		if authority := strings.LastIndex(text, "//"); authority >= 0 && !strings.ContainsAny(text[authority+len("//"):], "/?#") {
 			return start, true
 		}
 	}

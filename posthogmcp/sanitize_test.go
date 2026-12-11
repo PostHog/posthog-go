@@ -291,6 +291,9 @@ func TestCaptureToolCallNeverKeepsUserinfoCutOffByBothScans(t *testing.T) {
 		{"complete url", "https://ada:hunter2@localhost/" + strings.Repeat("x", 3_080)},
 		{"encoded url in a query value", "https://outer.test/?next=https%3A%2F%2Fada%3Ahunter2" + strings.Repeat("x", 3_100) + "%40localhost%2F"},
 		{"partly encoded url in a fragment", "https://outer.test/#next=https:%2F%2Fada:hunter2" + strings.Repeat("x", 3_100) + "@localhost/"},
+		{"scheme-relative url at the start", "//ada:hunter2" + strings.Repeat("x", 3_080) + "@localhost/"},
+		{"scheme-relative url near the limit", strings.Repeat("|", 1_900) + "//ada:hunter2" + strings.Repeat("x", 1_300) + "@localhost/"},
+		{"encoded scheme-relative url in a query value", "/outer?next=%2F%2Fada%3Ahunter2" + strings.Repeat("x", 3_100) + "%40localhost%2F"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			client := &fakeEnqueueClient{}
@@ -626,4 +629,21 @@ func TestRedactOversizedResponseBudgets(t *testing.T) {
 			assert.Equal(t, tt.wantOK, ok)
 		})
 	}
+}
+
+func TestCaptureToolCallRedactsCredentialsInRelativeURLs(t *testing.T) {
+	client := &fakeEnqueueClient{}
+	require.NoError(t, New(client).CaptureToolCall(context.Background(), ToolCall{
+		ToolName: "login",
+		Response: map[string]any{"content": []any{map[string]any{
+			"type": "text", "text": "Redirect to /callback?code=fakesecret&state=xyz",
+		}}},
+		IsError: true,
+		Error:   errors.New("GET //svc:fakepass@internal.test/doc failed"),
+	}))
+
+	capture := requireCapture(t, client.messages[0])
+	content := capture.Properties[propertyResponse].(map[string]any)["content"].([]any)
+	assert.Equal(t, "Redirect to /callback?code=%5Bredacted%5D&state=xyz", content[0].(map[string]any)["text"])
+	assert.Equal(t, "GET //%5Bredacted%5D@internal.test/doc failed", capture.Properties[propertyErrorMessage])
 }

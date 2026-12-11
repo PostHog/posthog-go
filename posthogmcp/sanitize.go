@@ -569,7 +569,7 @@ func withoutOpenURLAuthority(value string) string {
 // openURLAuthority reports where the last URL in value starts and whether its
 // authority runs to the end of value.
 func openURLAuthority(value string) (start int, open bool) {
-	starts := urlAuthority.FindAllStringIndex(value, -1)
+	starts := urlAuthorityOpening.FindAllStringIndex(value, -1)
 	if len(starts) == 0 {
 		return 0, false
 	}
