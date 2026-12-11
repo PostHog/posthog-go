@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -396,7 +397,8 @@ func isRetryableFlagsRequestError(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err) {
 		return true
 	}
-	return false
+	var dnsErr *net.DNSError
+	return errors.As(err, &dnsErr)
 }
 
 func isRetryableFlagsStatusCode(statusCode int) bool {
