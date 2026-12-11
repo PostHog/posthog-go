@@ -1,6 +1,7 @@
 package posthog
 
 import (
+	"encoding/json"
 	"errors"
 	"math"
 	"runtime"
@@ -425,6 +426,41 @@ func TestMatchPropertyNumberStoredAsString(t *testing.T) {
 			matched, err := matchProperty(property, NewProperties().Set("Number", test.override))
 			require.NoError(t, err)
 			require.Equal(t, test.expected, matched)
+		})
+	}
+}
+
+func TestMatchPropertyOrderableUintAndJSONNumber(t *testing.T) {
+	// uint and json.Number are numbers everywhere else in the SDK, so a comparison against
+	// one of them has to be evaluated locally instead of failing as not orderable.
+	for _, test := range []struct {
+		name     string
+		value    interface{}
+		operator string
+		override interface{}
+		expected bool
+	}{
+		{"uint person property", 18, "gt", uint(30), true},
+		{"uint operand", uint(18), "lte", 17, true},
+		{"json.Number person property", 18, "gte", json.Number("18"), true},
+		{"json.Number operand", json.Number("18.5"), "lt", 18, true},
+		{"json.Number does not match", json.Number("18"), "gt", 3, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			property := FlagProperty{Key: "Number", Value: test.value, Operator: test.operator}
+			matched, err := matchProperty(property, NewProperties().Set("Number", test.override))
+			require.NoError(t, err)
+			require.Equal(t, test.expected, matched)
+		})
+	}
+}
+
+func TestMatchPropertyNonNumericJSONNumberIsNotOrderable(t *testing.T) {
+	for _, value := range []json.Number{"not-a-number", "NaN", "Inf"} {
+		t.Run(string(value), func(t *testing.T) {
+			property := FlagProperty{Key: "Number", Value: value, Operator: "gt"}
+			_, err := matchProperty(property, NewProperties().Set("Number", 7))
+			require.Error(t, err)
 		})
 	}
 }
