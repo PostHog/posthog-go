@@ -12,6 +12,11 @@ type SlogCaptureHandler struct {
 	next   slog.Handler
 	client EnqueueClient
 	cfg    captureConfig
+	// attrs holds the attributes added with WithAttrs (logger.With), each one
+	// nested under the groups that were open when it was added.
+	attrs []slog.Attr
+	// groups holds the group names opened with WithGroup, outermost first.
+	groups []string
 }
 
 // NewSlogCaptureHandler wraps next and mirrors qualifying slog records to PostHog.
@@ -71,6 +76,9 @@ func (h *SlogCaptureHandler) Handle(ctx context.Context, r slog.Record) error {
 	if h.client == nil || r.Level < h.cfg.minCaptureLevel {
 		return err
 	}
+	// The callbacks below read the record, which holds only the attributes of
+	// the log call. Give them the attributes added with logger.With as well.
+	r = h.withHandlerAttrs(r)
 	distinctID := h.cfg.distinctID(ctx, r)
 	if distinctID == "" {
 		return err
@@ -98,26 +106,123 @@ func (h *SlogCaptureHandler) Handle(ctx context.Context, r slog.Record) error {
 }
 
 // WithAttrs returns a handler with attrs applied to the wrapped handler.
+// Captured exceptions also see attrs, nested under the handler's open groups.
 func (h *SlogCaptureHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	added := attrs
+	if len(attrs) > 0 {
+		for i := len(h.groups) - 1; i >= 0; i-- {
+			added = []slog.Attr{{Key: h.groups[i], Value: slog.GroupValue(added...)}}
+		}
+	}
 	return &SlogCaptureHandler{
 		next:   h.next.WithAttrs(attrs),
 		client: h.client,
 		cfg:    h.cfg,
+		attrs:  append(h.attrs[:len(h.attrs):len(h.attrs)], added...),
+		groups: h.groups,
 	}
 }
 
 // WithGroup returns a handler with name applied to the wrapped handler's group.
 func (h *SlogCaptureHandler) WithGroup(name string) slog.Handler {
+	groups := h.groups
+	if name != "" {
+		groups = append(h.groups[:len(h.groups):len(h.groups)], name)
+	}
 	return &SlogCaptureHandler{
 		next:   h.next.WithGroup(name),
 		client: h.client,
 		cfg:    h.cfg,
+		attrs:  h.attrs,
+		groups: groups,
 	}
+}
+
+// withHandlerAttrs returns r with the attributes added with WithAttrs after its
+// own attributes. The log call's own attributes come first and are kept as they
+// are, so callbacks that stop at the first match, such as ErrorExtractor, still
+// find them first. An attribute added with WithAttrs is left out when the log
+// call, or a later WithAttrs call, sets the same key. Inside groups, this
+// applies to each attribute of the group.
+func (h *SlogCaptureHandler) withHandlerAttrs(r slog.Record) slog.Record {
+	if len(h.attrs) == 0 {
+		return r
+	}
+	merged := r.Clone()
+	seen := slogKeys{}
+	r.Attrs(func(a slog.Attr) bool {
+		seen.add(a)
+		return true
+	})
+	for i := len(h.attrs) - 1; i >= 0; i-- {
+		for _, a := range seen.unset(h.attrs[i : i+1]) {
+			merged.AddAttrs(a)
+			seen.add(a)
+		}
+	}
+	return merged
+}
+
+// slogKeys is the set of keys that attributes set. A group maps to the keys set
+// inside it, any other value maps to nil. The keys of an unnamed group belong to
+// the enclosing level, as slog inlines them, and empty groups set no key.
+type slogKeys map[string]slogKeys
+
+func (k slogKeys) add(attrs ...slog.Attr) {
+	for _, a := range attrs {
+		value := a.Value.Resolve()
+		if value.Kind() != slog.KindGroup {
+			k[a.Key] = nil
+			continue
+		}
+		if a.Key == "" {
+			k.add(value.Group()...)
+			continue
+		}
+		group, found := k[a.Key]
+		if found && group == nil {
+			continue
+		}
+		if !found {
+			group = slogKeys{}
+		}
+		group.add(value.Group()...)
+		if len(group) > 0 {
+			k[a.Key] = group
+		}
+	}
+}
+
+// unset returns the attributes whose key is not in k. A group that is in k keeps
+// only its attributes that are not.
+func (k slogKeys) unset(attrs []slog.Attr) []slog.Attr {
+	var kept []slog.Attr
+	for _, a := range attrs {
+		value := a.Value.Resolve()
+		group, found := k[a.Key]
+		if value.Kind() == slog.KindGroup && a.Key == "" {
+			group, found = k, true
+		}
+		if !found {
+			kept = append(kept, a)
+			continue
+		}
+		if value.Kind() != slog.KindGroup || group == nil {
+			continue
+		}
+		if children := group.unset(value.Group()); len(children) > 0 {
+			kept = append(kept, slog.Attr{Key: a.Key, Value: slog.GroupValue(children...)})
+		}
+	}
+	return kept
 }
 
 // SlogAttrsAsProperties is a convenience implementation of the fn passed to
 // WithPropertiesFn. It copies every slog.Record attribute into a Properties
 // map, resolving LogValuer values and converting groups to nested maps.
+// SlogCaptureHandler passes a record that also holds the attributes added
+// with logger.With, nested under the groups opened with logger.WithGroup,
+// after the log call's own attributes.
 //
 // Usage: posthog.WithPropertiesFn(posthog.SlogAttrsAsProperties)
 //
@@ -148,7 +253,15 @@ func addSlogProperty(props Properties, attr slog.Attr) {
 		}
 		return
 	}
+	// A record can hold several groups with the same key, so add to an existing
+	// group. Copy it first: it may be a map the caller logged, which must not
+	// be changed.
 	group := NewProperties()
+	if existing, ok := props[attr.Key].(Properties); ok {
+		for k, v := range existing {
+			group[k] = v
+		}
+	}
 	for _, child := range attr.Value.Group() {
 		addSlogProperty(group, child)
 	}
