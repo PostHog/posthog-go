@@ -51,8 +51,8 @@ func clientCapabilityTokens(meta map[string]any) []string {
 		}
 		seen[key] = struct{}{}
 		room := maxCapabilityTokenRunes - keyRunes - 1
-		for child, value := range children {
-			if _, ok := value.(map[string]any); !ok || child == "" || utf8.RuneCountInString(child) > room {
+		for child, grandchildren := range children {
+			if _, ok := grandchildren.(map[string]any); !ok || child == "" || utf8.RuneCountInString(child) > room {
 				continue
 			}
 			seen[key+"."+child] = struct{}{}

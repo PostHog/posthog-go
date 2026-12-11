@@ -254,8 +254,8 @@ func TestHostPropertiesCannotSetClientCapabilities(t *testing.T) {
 		require.NoError(t, analytics.CaptureMissingCapability(ctx, MissingCapability{EventContext: event, ToolName: "missing"}))
 
 		require.Len(t, client.messages, 5)
-		for i, message := range client.messages {
-			if i == 1 {
+		for _, message := range client.messages {
+			if _, ok := message.(posthog.Exception); ok {
 				assertSerializedProperty(t, message, propertyClientCapabilities, nil)
 				continue
 			}
@@ -303,7 +303,7 @@ func longTokensMeta() (map[string]any, []any) {
 }
 
 // The property is kept whole while the event fits and dropped whole after
-// everything else optional, never shortened.
+// everything else optional, $set included, never shortened.
 func TestClientCapabilitiesAreDroppedWholeUnderTheSizeBound(t *testing.T) {
 	meta, tokens := longTokensMeta()
 	for _, test := range []struct {
@@ -318,11 +318,12 @@ func TestClientCapabilitiesAreDroppedWholeUnderTheSizeBound(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			distinctID := strings.Repeat("d", test.required)
 			custom := posthog.Properties{"blob": strings.Repeat("x", 30_000)}
-			event := EventContext{DistinctID: distinctID, RequestMeta: meta, Properties: custom}
+			set := posthog.Properties{"bio": strings.Repeat("s", 30_000)}
+			event := EventContext{DistinctID: distinctID, RequestMeta: meta, Properties: custom, SetProperties: set}
 			for name, capture := range map[string]func(*Analytics) error{
 				"$mcp_tool_call": func(a *Analytics) error {
 					return a.CaptureToolCall(context.Background(), ToolCall{
-						ToolName: "export", DistinctID: distinctID, RequestMeta: meta, Properties: custom,
+						ToolName: "export", DistinctID: distinctID, RequestMeta: meta, Properties: custom, SetProperties: set,
 						Response: map[string]any{"text": strings.Repeat("r", 50_000)},
 					})
 				},
@@ -337,10 +338,13 @@ func TestClientCapabilitiesAreDroppedWholeUnderTheSizeBound(t *testing.T) {
 					return a.CaptureMissingCapability(context.Background(), MissingCapability{EventContext: event, ToolName: "missing"})
 				},
 			} {
-				captured := captureOptional(t, capture)
-				assert.LessOrEqual(t, capturedSize(t, captured), maxEventBytes, name)
-				assert.NotContains(t, captured.Properties, "blob", name)
-				assertSerializedProperty(t, captured, propertyClientCapabilities, test.want)
+				t.Run(name, func(t *testing.T) {
+					captured := captureOptional(t, capture)
+					assert.LessOrEqual(t, capturedSize(t, captured), maxEventBytes)
+					assert.NotContains(t, captured.Properties, "blob")
+					assert.NotContains(t, captured.Properties, "$set")
+					assertSerializedProperty(t, captured, propertyClientCapabilities, test.want)
+				})
 			}
 		})
 	}
@@ -396,4 +400,34 @@ func (q *lockedQueue) Enqueue(message posthog.Message) error {
 	defer q.mu.Unlock()
 	q.messages = append(q.messages, message)
 	return nil
+}
+
+// Every stage table drops the property only in its last stage, so a new table
+// cannot lose an event that would fit without it, or drop it before the host's
+// own optional properties.
+func TestOnlyTheLastStageDropsClientCapabilities(t *testing.T) {
+	toolCall := make([]bool, len(captureStages))
+	for i, stage := range captureStages {
+		toolCall[i] = stage.dropCapabilities
+	}
+	for name, drops := range map[string][]bool{
+		"$mcp_tool_call":      toolCall,
+		"optional events":     optionalDrops(optionalStages),
+		"$mcp_input_required": optionalDrops(inputRequiredStages),
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NotEmpty(t, drops)
+			for i, drop := range drops {
+				assert.Equal(t, i == len(drops)-1, drop, "stage %d", i)
+			}
+		})
+	}
+}
+
+func optionalDrops(stages []optionalStage) []bool {
+	drops := make([]bool, len(stages))
+	for i, stage := range stages {
+		drops[i] = stage.dropCapabilities
+	}
+	return drops
 }

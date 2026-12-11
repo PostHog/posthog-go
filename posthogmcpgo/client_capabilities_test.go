@@ -224,7 +224,8 @@ func TestInstrumentKeepsClientCapabilitiesPerRequest(t *testing.T) {
 }
 
 // The round and the retry carry their own request's declaration; each
-// rpcClient call declares a bare elicitation.
+// rpcClient call declares a bare elicitation. It skips on the pinned mcp-go,
+// which has no multi round-trip results; CI runs it on mcp-go v1.7.0.
 func TestInputRequiredRecordsClientCapabilities(t *testing.T) {
 	queue := &fakeQueue{}
 	c := newRPCClient(t, newRoundServer(queue, askingHandler(t, "confirm"), false))

@@ -34,11 +34,13 @@ var (
 // captureStages lists what to try, richest first: full content at every depth
 // from maxDepth down to 1, then each optional group dropped in turn.
 var captureStages = func() []captureStage {
-	stages := make([]captureStage, 0, maxDepth+4)
+	stages := make([]captureStage, 0, maxDepth+5)
 	for depth := maxDepth; depth >= 1; depth-- {
 		stages = append(stages, captureStage{depth: depth, response: true, parameters: true, custom: true, set: true, answers: true})
 	}
-	// $mcp_client_capabilities goes last: it is at most 32 short names.
+	// $mcp_client_capabilities goes last, as in the other SDKs: it is at most
+	// 32 names of 128 code points, so it fits beside the required properties
+	// unless those alone are near the bound.
 	return append(stages, withoutResponse, withoutPayloads, withoutCustom, requiredOnly,
 		captureStage{depth: 1, dropCapabilities: true})
 }()

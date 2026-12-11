@@ -73,7 +73,8 @@ type ToolCall struct {
 	// are captured as $mcp_client_capabilities on $mcp_tool_call, never on the
 	// $exception: a sorted array of the declared capability names, and []
 	// when it declares none. Without that key, or when its value is not a
-	// JSON object, the property is not sent. Nothing else of _meta is captured.
+	// JSON object, the property is not sent. Nothing else of _meta is captured:
+	// the model is not read from it, so set LLMModel.
 	// Pass it as decoded from JSON, each object a map[string]any, such as
 	// go-sdk's req.Params.Meta or mcp-go's req.Params.Meta.AdditionalFields.
 	RequestMeta map[string]any

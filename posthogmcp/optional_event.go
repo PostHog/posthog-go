@@ -31,8 +31,10 @@ type EventContext struct {
 	ConversationID  string
 	ClientUserAgent string
 	VendorClient    string
-	// RequestMeta is the request's _meta as the client sent it, captured as
-	// ToolCall.RequestMeta is.
+	// RequestMeta is the request's _meta as the client sent it, decoded from
+	// JSON. The capabilities it declares are captured as
+	// $mcp_client_capabilities on this event, by the rules ToolCall.RequestMeta
+	// describes.
 	RequestMeta map[string]any
 
 	// Properties adds custom event metadata. $mcp_* and identity control keys
