@@ -141,6 +141,13 @@ func TestInstrumentCapturesToolCallEndToEnd(t *testing.T) {
 	// Protocol version and result shape follow the go-sdk version under test.
 	assert.Equal(t, client.InitializeResult().ProtocolVersion, properties["$mcp_protocol_version"])
 	delete(properties, "$mcp_protocol_version")
+	// A go-sdk v1.8+ client declares its capabilities on each 2026-07-28 request.
+	if client.InitializeResult().ProtocolVersion >= latestProtocol {
+		assert.Equal(t, []string{"roots"}, properties["$mcp_client_capabilities"])
+	} else {
+		assert.NotContains(t, properties, "$mcp_client_capabilities")
+	}
+	delete(properties, "$mcp_client_capabilities")
 	received := *result
 	received.Meta = nil // go-sdk v1.8+ stamps serverInfo on the way out, after the middleware
 	assert.JSONEq(t, jsonString(t, &received), jsonString(t, properties["$mcp_response"]))

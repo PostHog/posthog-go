@@ -31,6 +31,11 @@ type EventContext struct {
 	ConversationID  string
 	ClientUserAgent string
 	VendorClient    string
+	// RequestMeta is the request's _meta as the client sent it, decoded from
+	// JSON. The capabilities it declares are captured as
+	// $mcp_client_capabilities on this event, by the rules ToolCall.RequestMeta
+	// describes.
+	RequestMeta map[string]any
 
 	// Properties adds custom event metadata. $mcp_* and identity control keys
 	// are reserved; use the fields above instead, and EventOptions for person
@@ -61,6 +66,7 @@ func (c EventContext) toolCall(toolName string) ToolCall {
 		ConversationID:  c.ConversationID,
 		ClientUserAgent: c.ClientUserAgent,
 		VendorClient:    c.VendorClient,
+		RequestMeta:     c.RequestMeta,
 		Properties:      c.Properties,
 		EventOptions:    c.EventOptions,
 		Timestamp:       c.Timestamp,
@@ -207,6 +213,9 @@ func (p preparedToolCall) buildStagedEvent(event string, specific posthog.Proper
 		}
 		properties := mergeProperties(specific, p.customOrLibrary(!stage.dropCustom))
 		applyIdentityProperties(properties, p, !stage.dropSet)
+		if stage.dropCapabilities {
+			delete(properties, propertyClientCapabilities)
+		}
 		capture := posthog.Capture{
 			DistinctId: p.distinctID,
 			Event:      event,

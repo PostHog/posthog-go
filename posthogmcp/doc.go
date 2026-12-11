@@ -11,6 +11,8 @@
 // inputResponses as received: the package keeps what the server asked and what
 // the user chose, and never what the user answered. Parameter or response JSON
 // exceeding 1 MiB after media redaction is replaced with an omission marker.
+// Pass each request's _meta as RequestMeta: the capabilities a 2026-07-28
+// request declares there are recorded as $mcp_client_capabilities.
 //
 // MCP events carry $lib posthog-go-mcp and $lib_version set to the SDK
 // version. ToolCall.Properties, the EventContext's Properties and the request

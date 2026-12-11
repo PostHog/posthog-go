@@ -11,13 +11,16 @@ import (
 
 // captureStage says what a $mcp_tool_call keeps: nested values are cut to depth
 // levels, and each flag keeps one optional group of properties.
+// $mcp_client_capabilities is kept unless dropCapabilities is set: it is never
+// shortened, only dropped whole.
 type captureStage struct {
-	depth      int
-	response   bool
-	parameters bool
-	custom     bool
-	set        bool
-	answers    bool
+	depth            int
+	response         bool
+	parameters       bool
+	custom           bool
+	set              bool
+	answers          bool
+	dropCapabilities bool
 }
 
 // Each optional group dropped by a stage stays dropped in the stages after it.
@@ -31,11 +34,15 @@ var (
 // captureStages lists what to try, richest first: full content at every depth
 // from maxDepth down to 1, then each optional group dropped in turn.
 var captureStages = func() []captureStage {
-	stages := make([]captureStage, 0, maxDepth+4)
+	stages := make([]captureStage, 0, maxDepth+5)
 	for depth := maxDepth; depth >= 1; depth-- {
 		stages = append(stages, captureStage{depth: depth, response: true, parameters: true, custom: true, set: true, answers: true})
 	}
-	return append(stages, withoutResponse, withoutPayloads, withoutCustom, requiredOnly)
+	// $mcp_client_capabilities goes last, as in the other SDKs: it is at most
+	// 32 names of 128 code points, so it fits beside the required properties
+	// unless those alone are near the bound.
+	return append(stages, withoutResponse, withoutPayloads, withoutCustom, requiredOnly,
+		captureStage{depth: 1, dropCapabilities: true})
 }()
 
 func (p preparedToolCall) buildCapture() (posthog.Capture, error) {
@@ -59,6 +66,9 @@ func (p preparedToolCall) captureAt(base posthog.Properties, stage captureStage)
 	limitProperty(properties, propertyParameters, stage.parameters, stage.depth)
 	if !stage.answers {
 		cutEntryIDs(properties, propertyInputResponses)
+	}
+	if stage.dropCapabilities {
+		delete(properties, propertyClientCapabilities)
 	}
 	applyIdentityProperties(properties, p, stage.set)
 	return posthog.Capture{

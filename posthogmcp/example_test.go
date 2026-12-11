@@ -2,6 +2,7 @@ package posthogmcp_test
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"time"
 
@@ -16,11 +17,16 @@ func ExampleAnalytics_CaptureToolCall() {
 	}
 	defer client.Close()
 
+	// The request's _meta as the client sent it, decoded from JSON.
+	var meta map[string]any
+	_ = json.Unmarshal([]byte(`{"io.modelcontextprotocol/clientCapabilities": {"elicitation": {}}}`), &meta)
+
 	analytics := posthogmcp.New(client)
 	err = analytics.CaptureToolCall(context.Background(), posthogmcp.ToolCall{
-		ToolName:   "search_docs",
-		DistinctID: "user_123",
-		Duration:   42 * time.Millisecond,
+		ToolName:    "search_docs",
+		DistinctID:  "user_123",
+		Duration:    42 * time.Millisecond,
+		RequestMeta: meta, // $mcp_client_capabilities: ["elicitation", "elicitation.form"]
 	})
 	if err != nil {
 		log.Printf("capture MCP analytics: %v", err)
