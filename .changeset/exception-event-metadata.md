@@ -1,0 +1,5 @@
+---
+"posthog-go": minor
+---
+
+Exception events carry the metadata PostHog uses to link and label them. `ExceptionMechanism` gains `Type`, `Source`, `ExceptionId` and `ParentId`. `Enqueue` gives every `$exception_list` entry a mechanism with `exception_id`, and every later entry a `parent_id` and the type `chained`, reading an unlinked list as a chain, outermost first. A list whose own IDs form a valid tree keeps them and is sent depth first. An event sends at most 50 entries, the first ones in that order. `NewDefaultException` sends `$exception_level` `error` and a `generic`, handled, synthetic mechanism. The slog handler sends `$exception_source` `go.slog`, `$exception_level` from the record's level (`warning` for `slog.LevelWarn`) and a `logger`, handled mechanism; these two properties win over the ones `WithPropertiesFn` returns. The panic middleware's `$exception_source` changes from `panic` to `go.http_recover_middleware`, so update any insight or alert that filters on `panic`; it also sends `$exception_level` `error` and a `middleware`, unhandled mechanism.

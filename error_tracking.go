@@ -58,12 +58,30 @@ type ExceptionItem struct {
 	Stacktrace *ExceptionStacktrace `json:"stacktrace,omitempty"`
 }
 
-// ExceptionMechanism describes whether an exception was handled or synthesized.
+// ExceptionMechanism describes how an exception entered the event and how it
+// relates to the other entries of $exception_list. Leave a field unset when its
+// value is unknown.
 type ExceptionMechanism struct {
+	// Type names how the exception entered the event, such as "generic",
+	// "logger" or "middleware" for the first entry. Enqueue sets "chained" on
+	// later entries that leave it empty.
+	Type string `json:"type,omitempty"`
 	// Handled reports whether the exception was handled by application code.
 	Handled *bool `json:"handled,omitempty"`
+	// Source names a nested exception's relationship to its parent, such as
+	// "cause", "unwrap" or "member". Enqueue drops it from the first entry,
+	// which has no parent.
+	Source string `json:"source,omitempty"`
 	// Synthetic reports whether the exception was synthesized by instrumentation.
 	Synthetic *bool `json:"synthetic,omitempty"`
+	// ExceptionId identifies the entry within the event. Enqueue numbers the
+	// entries by their position unless every entry carries a valid ExceptionId,
+	// with 0 on the first, and every later entry a valid ParentId.
+	ExceptionId *int `json:"exception_id,omitempty"`
+	// ParentId is the ExceptionId of an earlier entry this one was reached
+	// from. Enqueue links each later entry to the one before it unless the
+	// list's own linkage is valid.
+	ParentId *int `json:"parent_id,omitempty"`
 }
 
 // ExceptionStacktrace is a PostHog-compatible stack trace.
@@ -260,7 +278,7 @@ func (msg Exception) APIfy() APIMessage {
 			DistinctId:           msg.DistinctId,
 			DisableGeoIP:         msg.DisableGeoIP,
 			DebugImages:          msg.DebugImages,
-			ExceptionList:        msg.ExceptionList,
+			ExceptionList:        linkExceptionList(msg.ExceptionList),
 			ExceptionFingerprint: msg.ExceptionFingerprint,
 			Custom:               msg.Properties,
 		},
@@ -272,9 +290,12 @@ func (msg Exception) APIfy() APIMessage {
 // The timestamp parameter becomes Exception.Timestamp; UTC is preferred, and
 // Enqueue converts non-UTC values to the equivalent UTC instant. distinctID becomes
 // Exception.DistinctId, title becomes the first ExceptionItem.Type, and
-// description becomes the first ExceptionItem.Value. The returned Exception is
-// ready to pass to Client.Enqueue. Build Exception manually if you need custom
-// properties, fingerprints, mechanisms, or stack frames.
+// description becomes the first ExceptionItem.Value. It is a manual capture:
+// the item's mechanism has type "generic", handled true and synthetic true,
+// because the stack is generated here rather than taken from an error, and
+// $exception_level is "error". The returned Exception is ready to pass to
+// Client.Enqueue. Build Exception manually if you need custom properties,
+// fingerprints, mechanisms, or stack frames.
 //
 //	if err := doWork(); err != nil {
 //		_ = client.Enqueue(posthog.NewDefaultException(
@@ -293,10 +314,12 @@ func NewDefaultException(
 	return Exception{
 		DistinctId: distinctID,
 		Timestamp:  timestamp,
+		Properties: NewProperties().Set(propertyExceptionLevel, exceptionLevelError),
 		ExceptionList: []ExceptionItem{
 			{
 				Type:       title,
 				Value:      description,
+				Mechanism:  boundaryMechanism(exceptionMechanismGeneric, true, true),
 				Stacktrace: defaultStackTrace.GetStackTrace(3),
 			},
 		},

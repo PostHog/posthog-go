@@ -587,6 +587,14 @@ func cloneExceptionList(items []ExceptionItem) []ExceptionItem {
 				synthetic := *item.Mechanism.Synthetic
 				mechanism.Synthetic = &synthetic
 			}
+			if item.Mechanism.ExceptionId != nil {
+				exceptionID := *item.Mechanism.ExceptionId
+				mechanism.ExceptionId = &exceptionID
+			}
+			if item.Mechanism.ParentId != nil {
+				parentID := *item.Mechanism.ParentId
+				mechanism.ParentId = &parentID
+			}
 			item.Mechanism = &mechanism
 		}
 		if item.Stacktrace != nil {
