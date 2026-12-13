@@ -317,6 +317,9 @@ type FeatureFlagsPoller struct {
 	state atomic.Pointer[flagsState]
 
 	personalApiKey string
+	// workloadTokens, when set, supplies the definitions request's credential
+	// in place of personalApiKey.
+	workloadTokens *workloadTokenSource
 	projectApiKey  string
 	localEvalUrl   *url.URL
 	// Logger receives poller warnings and errors.
@@ -1023,7 +1026,7 @@ func (poller *FeatureFlagsPoller) fetchNewFeatureFlags() error {
 	}
 
 	// Cache-only readers must not claim fetch leadership they cannot use.
-	if poller.personalApiKey == "" {
+	if !poller.canFetchDefinitions() {
 		if poller.loadFlagDefinitionsFromCache() {
 			return nil
 		}
@@ -1443,12 +1446,10 @@ func (poller *FeatureFlagsPoller) fetchFlagDefinitions(publish bool) error {
 		return ErrClosed
 	}
 
-	personalApiKey := poller.personalApiKey
-	if personalApiKey == "" {
-		poller.Logger.Warnf("PostHog secret key is not configured; fetching feature flag definitions requires a SecretKey.")
-		return ErrNoSecretKey
+	credential, err := poller.flagDefinitionsCredential()
+	if err != nil {
+		return err
 	}
-	headers := http.Header{"Authorization": []string{"Bearer " + personalApiKey}}
 
 	// Read current ETag from state (lock-free)
 	currentState := poller.state.Load()
@@ -1457,7 +1458,17 @@ func (poller *FeatureFlagsPoller) fetchFlagDefinitions(publish bool) error {
 		currentEtag = currentState.flagsEtag
 	}
 
-	res, cancel, err := poller.localEvaluationFlags(headers, currentEtag)
+	res, cancel, err := poller.localEvaluationFlags(bearerHeader(credential), currentEtag)
+	if err == nil && res.StatusCode == http.StatusUnauthorized && poller.workloadTokens != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, maxWorkloadResponseBytes))
+		res.Body.Close()
+		cancel()
+		poller.workloadTokens.invalidate(credential)
+		if credential, err = poller.flagDefinitionsCredential(); err != nil {
+			return err
+		}
+		res, cancel, err = poller.localEvaluationFlags(bearerHeader(credential), currentEtag)
+	}
 	if err != nil {
 		if poller.shuttingDown() {
 			return ErrClosed
@@ -1527,6 +1538,37 @@ func (poller *FeatureFlagsPoller) fetchFlagDefinitions(publish bool) error {
 		poller.publishFlagDefinitions(resBody)
 	}
 	return nil
+}
+
+// canFetchDefinitions reports whether the poller has a credential for the
+// definitions endpoint.
+func (poller *FeatureFlagsPoller) canFetchDefinitions() bool {
+	return poller.personalApiKey != "" || poller.workloadTokens != nil
+}
+
+// flagDefinitionsCredential returns the bearer credential for the definitions
+// request: a workload token when workload identity is configured, otherwise
+// the secret key.
+func (poller *FeatureFlagsPoller) flagDefinitionsCredential() (string, error) {
+	if poller.workloadTokens != nil {
+		token, err := poller.workloadTokens.accessToken(poller.ctx)
+		if err != nil {
+			if poller.shuttingDown() {
+				return "", ErrClosed
+			}
+			return "", fmt.Errorf("fetch feature flag definitions: %w", err)
+		}
+		return token, nil
+	}
+	if poller.personalApiKey == "" {
+		poller.Logger.Warnf("PostHog secret key is not configured; fetching feature flag definitions requires a SecretKey.")
+		return "", ErrNoSecretKey
+	}
+	return poller.personalApiKey, nil
+}
+
+func bearerHeader(credential string) http.Header {
+	return http.Header{"Authorization": []string{"Bearer " + credential}}
 }
 
 // getMinimalFlagCalledEvents reports whether the local-evaluation payload

@@ -406,7 +406,7 @@ func NewWithConfig(apiKey string, config Config) (cli Client, err error) {
 	}
 
 	secretKey := c.Config.effectiveSecretKey()
-	if len(secretKey) > 0 || c.FlagDefinitionCacheProvider != nil {
+	if len(secretKey) > 0 || c.FlagDefinitionCacheProvider != nil || c.WorkloadIdentity != nil {
 		c.featureFlagsPoller, err = newStoppedFeatureFlagsPoller(
 			c.key,
 			secretKey,
@@ -422,6 +422,9 @@ func NewWithConfig(apiKey string, config Config) (cli Client, err error) {
 		)
 		if err != nil {
 			return nil, err
+		}
+		if c.WorkloadIdentity != nil {
+			c.featureFlagsPoller.workloadTokens = newWorkloadTokenSource(c.Config, c.secretKeyHTTP)
 		}
 		if config.Disabled {
 			c.featureFlagsPoller.setPaused(true)

@@ -80,6 +80,15 @@ type Config struct {
 	// Deprecated: use SecretKey instead.
 	PersonalApiKey string
 
+	// WorkloadIdentity, when set, makes local evaluation fetch flag definitions
+	// with a short-lived PostHog token that the SDK gets by exchanging the
+	// platform's OIDC token, so the app needs no long-lived key for them. It
+	// cannot be combined with SecretKey or PersonalApiKey. Event capture and
+	// remote flag evaluation keep using the project API key. A failed exchange
+	// never stops flag evaluation: the SDK keeps the definitions it has and
+	// retries. See WorkloadIdentity.
+	WorkloadIdentity *WorkloadIdentity
+
 	// Disabled makes NewWithConfig return a client that starts disabled: it
 	// sends nothing, its methods return default values and ErrSDKDisabled,
 	// and it loads no feature flag definitions. Use it in tests, local
@@ -319,7 +328,9 @@ type Config struct {
 	// AllowInsecureAppHost lets Client.Emails send to an http AppHost, such as
 	// http://localhost:8010 during local development, and upload attachments
 	// to an http file storage URL. Email requests carry SecretKey and the
-	// email itself, so over http both travel unencrypted.
+	// email itself, so over http both travel unencrypted. It also allows an
+	// http WorkloadIdentity exchange host, which receives the platform's OIDC
+	// token.
 	AllowInsecureAppHost bool
 
 	// EmailRequestTimeout is the timeout of each Client.Emails request to
@@ -582,7 +593,79 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	if err := c.validateWorkloadIdentity(); err != nil {
+		return err
+	}
+
 	return c.validateEmailOptions()
+}
+
+func (c *Config) validateWorkloadIdentity() error {
+	w := c.WorkloadIdentity
+	if w == nil {
+		return nil
+	}
+	if c.SecretKey != "" || c.PersonalApiKey != "" {
+		return ConfigError{
+			Reason: "set either WorkloadIdentity or SecretKey (PersonalApiKey) to fetch flag definitions, not both",
+			Field:  "WorkloadIdentity",
+			Value:  "set together with a secret key",
+		}
+	}
+	if w.ProjectID <= 0 {
+		return ConfigError{
+			Reason: "workload identity needs the ID of the PostHog project",
+			Field:  "WorkloadIdentity.ProjectID",
+			Value:  w.ProjectID,
+		}
+	}
+	if w.SubjectToken == nil {
+		return ConfigError{
+			Reason: "workload identity needs a SubjectToken source, such as FileSubjectToken or GCPSubjectToken",
+			Field:  "WorkloadIdentity.SubjectToken",
+			Value:  nil,
+		}
+	}
+
+	host := c.workloadExchangeHost()
+	if host == "" {
+		return ConfigError{
+			Reason: "set the exchange host: it can only be derived from a PostHog Cloud Endpoint or from AppHost",
+			Field:  "WorkloadIdentity.ExchangeHost",
+			Value:  w.ExchangeHost,
+		}
+	}
+	u, err := url.Parse(host)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return ConfigError{
+			Reason: "exchange host must be an http or https URL without credentials, query, or fragment",
+			Field:  "WorkloadIdentity.ExchangeHost",
+			Value:  host,
+		}
+	}
+	if u.Scheme == "http" && !c.AllowInsecureAppHost {
+		return ConfigError{
+			Reason: "exchange host must use https, or set AllowInsecureAppHost for local development",
+			Field:  "WorkloadIdentity.ExchangeHost",
+			Value:  host,
+		}
+	}
+	return nil
+}
+
+// workloadExchangeHost returns the app host that exchanges workload tokens.
+// It is also the audience of the OIDC token, because PostHog requires the
+// token's audience to be its site URL.
+func (c *Config) workloadExchangeHost() string {
+	configured := strings.TrimSpace(c.WorkloadIdentity.ExchangeHost)
+	if configured == "" {
+		configured = c.AppHost
+	}
+	endpoint := c.Endpoint
+	if endpoint == "" {
+		endpoint = DefaultEndpoint
+	}
+	return strings.TrimRight(resolveEmailAppHost(endpoint, configured), "/")
 }
 
 func (c *Config) validateEmailOptions() error {

@@ -400,6 +400,8 @@ type Config struct {
 
 	PersonalApiKey string
 
+	WorkloadIdentity *WorkloadIdentity
+
 	Disabled bool
 
 	DisableGeoIP *bool
@@ -1225,6 +1227,12 @@ type StackTraceExtractor interface {
 	GetStackTrace(skip int) *ExceptionStacktrace
 }
 
+type SubjectTokenFunc func(ctx context.Context, audience string) (string, error)
+
+func FileSubjectToken(path string) SubjectTokenFunc
+
+func GCPSubjectToken() SubjectTokenFunc
+
 type TemplateEmail struct {
 	To string
 	TemplateID string
@@ -1261,6 +1269,66 @@ type Variants struct {
 	Variants []FlagVariant `json:"variants"`
 }
 
+type WorkloadExchangeEvent struct {
+	ExpiresAt time.Time
+
+	Err *WorkloadIdentityError
+
+	NextRetry time.Time
+}
+
+type WorkloadIdentity struct {
+	ProjectID int
+
+	SubjectToken SubjectTokenFunc
+
+	ExchangeHost string
+
+	OnExchange func(WorkloadExchangeEvent)
+}
+
+type WorkloadIdentityError struct {
+	Code WorkloadIdentityErrorCode
+
+	Terminal bool
+
+	Message string
+
+	StatusCode int
+
+	ServerCode string
+
+	Details map[string]any
+
+	Err error
+
+}
+
+func (e *WorkloadIdentityError) Error() string
+
+func (e *WorkloadIdentityError) Unwrap() error
+
+type WorkloadIdentityErrorCode string
+
+const (
+	WorkloadSubjectTokenUnavailable WorkloadIdentityErrorCode = "subject_token_unavailable"
+
+	WorkloadSubjectTokenExpired WorkloadIdentityErrorCode = "subject_token_expired"
+
+	WorkloadNoMatchingPolicy WorkloadIdentityErrorCode = "no_matching_policy"
+
+	WorkloadIssuerNotTrusted WorkloadIdentityErrorCode = "issuer_not_trusted"
+
+	WorkloadAudienceMismatch WorkloadIdentityErrorCode = "audience_mismatch"
+
+	WorkloadExchangeRejected WorkloadIdentityErrorCode = "exchange_rejected"
+
+	WorkloadRateLimited WorkloadIdentityErrorCode = "rate_limited"
+
+	WorkloadServerError WorkloadIdentityErrorCode = "server_error"
+
+	WorkloadNetworkError WorkloadIdentityErrorCode = "network_error"
+)
 
 ## github.com/posthog/posthog-go/v2/ai/evaluations
 
