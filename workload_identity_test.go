@@ -347,17 +347,30 @@ func TestWorkloadIdentity_UnauthorizedDefinitionsRequest(t *testing.T) {
 		require.Len(t, poller.state.Load().featureFlags, 1)
 	})
 
-	t.Run("gives up after one retry", func(t *testing.T) {
+	t.Run("gives up after one retry and exchanges for a 401 at most every 5 minutes", func(t *testing.T) {
 		server := newWorkloadServer(t)
 		server.definitions = func(_ int, _ string, w http.ResponseWriter) {
 			w.WriteHeader(http.StatusUnauthorized)
 		}
-		poller := newWorkloadTestPoller(t, server, newTestWorkloadSource(t, server, newFakeClock(), workloadSourceOptions{}))
+		clock := newFakeClock()
+		poller := newWorkloadTestPoller(t, server, newTestWorkloadSource(t, server, clock, workloadSourceOptions{}))
 
 		require.Error(t, poller.fetchNewFeatureFlags())
 
 		require.Equal(t, 2, server.exchangeCount())
 		require.Equal(t, []string{"Bearer access-1", "Bearer access-2"}, server.definitionAuthorizations())
+
+		clock.advance(5*time.Minute - time.Second)
+		require.Error(t, poller.fetchNewFeatureFlags())
+
+		require.Equal(t, 2, server.exchangeCount())
+		require.Equal(t, []string{"Bearer access-1", "Bearer access-2", "Bearer access-2"}, server.definitionAuthorizations())
+
+		clock.advance(time.Second)
+		require.Error(t, poller.fetchNewFeatureFlags())
+
+		require.Equal(t, 3, server.exchangeCount())
+		require.Equal(t, []string{"Bearer access-1", "Bearer access-2", "Bearer access-2", "Bearer access-2", "Bearer access-3"}, server.definitionAuthorizations())
 	})
 }
 
@@ -378,14 +391,14 @@ func TestWorkloadIdentity_FailedExchangeKeepsDefinitionsAndValidToken(t *testing
 
 	require.Equal(t, 2, server.exchangeCount())
 	require.Equal(t, []string{"Bearer access-1", "Bearer access-1"}, server.definitionAuthorizations())
-	require.Equal(t, WorkloadServerError, events.last(t).Err.Code)
+	require.Equal(t, WorkloadIdentityErrorCode("workload_provider_unavailable"), events.last(t).Err.Code)
 
 	clock.advance(101 * time.Second)
 	err := poller.fetchNewFeatureFlags()
 
 	var werr *WorkloadIdentityError
 	require.ErrorAs(t, err, &werr)
-	require.Equal(t, WorkloadServerError, werr.Code)
+	require.Equal(t, WorkloadIdentityErrorCode("workload_provider_unavailable"), werr.Code)
 	require.Equal(t, 3, server.exchangeCount())
 	require.Len(t, server.definitionAuthorizations(), 2, "no definitions request without a valid token")
 	require.Len(t, poller.state.Load().featureFlags, 1, "the definitions from before the failure stay in use")
@@ -404,63 +417,46 @@ func TestWorkloadTokenSource_ClassifiesFailedExchanges(t *testing.T) {
 		details    map[string]any
 	}{
 		{
-			name:       "no matching policy",
+			name:       "PostHog error code",
 			status:     http.StatusBadRequest,
-			body:       `{"error": "invalid_grant", "error_code": "workload_no_matching_policy", "error_description": "No workload trust policy in project 42 matches this workload.", "project_id": 42}`,
-			code:       WorkloadNoMatchingPolicy,
-			terminal:   true,
-			retryAfter: 5 * time.Minute,
-			message:    "No workload trust policy in project 42 matches this workload.",
-			details:    map[string]any{"project_id": float64(42)},
-		},
-		{
-			name:       "policy request pending",
-			status:     http.StatusBadRequest,
-			body:       `{"error": "invalid_grant", "error_code": "workload_policy_request_pending", "error_description": "Waiting for approval.", "approval_url": "https://posthog.example.com/approve"}`,
-			code:       WorkloadNoMatchingPolicy,
+			body:       `{"error": "invalid_grant", "error_code": "workload_policy_request_pending", "error_description": "Waiting for approval.", "approval_url": "https://posthog.example.com/approve", "project_id": 42}`,
+			code:       "workload_policy_request_pending",
 			terminal:   true,
 			retryAfter: 5 * time.Minute,
 			message:    "Waiting for approval.",
-			details:    map[string]any{"approval_url": "https://posthog.example.com/approve"},
+			details:    map[string]any{"approval_url": "https://posthog.example.com/approve", "project_id": float64(42)},
 		},
 		{
-			name:       "issuer not trusted",
-			status:     http.StatusBadRequest,
-			body:       `{"error": "invalid_grant", "error_code": "workload_issuer_not_allowed", "error_description": "Tokens from this issuer aren't accepted."}`,
-			code:       WorkloadIssuerNotTrusted,
-			terminal:   true,
-			retryAfter: 5 * time.Minute,
-		},
-		{
-			name:       "audience mismatch",
-			status:     http.StatusBadRequest,
-			body:       `{"error": "invalid_grant", "error_code": "workload_audience_mismatch", "error_description": "The OIDC token's audience must be https://us.posthog.com."}`,
-			code:       WorkloadAudienceMismatch,
-			terminal:   true,
-			retryAfter: 5 * time.Minute,
-		},
-		{
-			name:       "invalid grant without a PostHog code",
+			name:       "OAuth error without a PostHog code",
 			status:     http.StatusBadRequest,
 			body:       `{"error": "invalid_grant", "error_description": "Bad token."}`,
+			code:       "invalid_grant",
+			terminal:   true,
+			retryAfter: 5 * time.Minute,
+		},
+		{
+			name:       "refusal without a code",
+			status:     http.StatusForbidden,
+			body:       `forbidden`,
 			code:       WorkloadExchangeRejected,
 			terminal:   true,
 			retryAfter: 5 * time.Minute,
+			message:    "the token exchange returned 403 Forbidden",
 		},
 		{
-			name:       "expired subject token",
-			status:     http.StatusBadRequest,
-			body:       `{"error": "invalid_grant", "error_code": "workload_token_invalid", "error_description": "The OIDC token has expired."}`,
-			code:       WorkloadSubjectTokenExpired,
-			retryAfter: time.Second,
-		},
-		{
-			name:       "rate limited",
+			name:       "rate limited with a PostHog code",
 			status:     http.StatusTooManyRequests,
 			header:     http.Header{"Retry-After": {"120"}},
 			body:       `{"error": "temporarily_unavailable", "error_code": "workload_rate_limited", "error_description": "Try again in 120 seconds.", "retry_after": 120}`,
-			code:       WorkloadRateLimited,
+			code:       "workload_rate_limited",
 			retryAfter: 120 * time.Second,
+			details:    map[string]any{"retry_after": float64(120)},
+		},
+		{
+			name:       "rate limited without a code",
+			status:     http.StatusTooManyRequests,
+			code:       WorkloadRateLimited,
+			retryAfter: time.Second,
 		},
 		{
 			name:       "server error",
@@ -494,10 +490,7 @@ func TestWorkloadTokenSource_ClassifiesFailedExchanges(t *testing.T) {
 			if tc.message != "" {
 				require.Equal(t, tc.message, werr.Message)
 			}
-			if tc.details != nil {
-				require.Equal(t, tc.details["project_id"], werr.Details["project_id"])
-				require.Equal(t, tc.details["approval_url"], werr.Details["approval_url"])
-			}
+			require.Equal(t, tc.details, werr.Details)
 			event := events.last(t)
 			require.Same(t, werr, event.Err)
 			require.Equal(t, clock.now().Add(tc.retryAfter), event.NextRetry)
@@ -701,6 +694,11 @@ func TestNewWithConfig_WorkloadIdentity(t *testing.T) {
 			{
 				name:   "with a self-hosted endpoint and no exchange host",
 				config: Config{Endpoint: "https://posthog.example.com", WorkloadIdentity: &WorkloadIdentity{ProjectID: 1, SubjectToken: subject}},
+				field:  "WorkloadIdentity.ExchangeHost",
+			},
+			{
+				name:   "with a path in the exchange host",
+				config: Config{WorkloadIdentity: &WorkloadIdentity{ProjectID: 1, SubjectToken: subject, ExchangeHost: "https://posthog.example.com/posthog"}},
 				field:  "WorkloadIdentity.ExchangeHost",
 			},
 			{

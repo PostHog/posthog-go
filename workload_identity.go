@@ -1,6 +1,7 @@
 package posthog
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -42,7 +43,8 @@ type WorkloadIdentity struct {
 	// with this audience. If empty, it is Config.AppHost, or the app host of a
 	// PostHog Cloud Endpoint: https://us.posthog.com for us.i.posthog.com and
 	// https://eu.posthog.com for eu.i.posthog.com. Set it for a self-hosted
-	// PostHog. It must use https unless Config.AllowInsecureAppHost is set.
+	// PostHog. It must be an origin without a path, and use https unless
+	// Config.AllowInsecureAppHost is set.
 	ExchangeHost string
 
 	// OnExchange, if set, is called after every exchange with its outcome,
@@ -64,7 +66,10 @@ type WorkloadExchangeEvent struct {
 	NextRetry time.Time
 }
 
-// WorkloadIdentityErrorCode classifies a failed workload token exchange.
+// WorkloadIdentityErrorCode identifies why a workload token exchange failed.
+// It is PostHog's error code when PostHog sent one, so it can hold codes that
+// are not listed here. The constants are the SDK's own codes, used when
+// PostHog sent none.
 type WorkloadIdentityErrorCode string
 
 const (
@@ -73,63 +78,47 @@ const (
 	// is not mounted.
 	WorkloadSubjectTokenUnavailable WorkloadIdentityErrorCode = "subject_token_unavailable"
 
-	// WorkloadSubjectTokenExpired means PostHog refused the OIDC token because
-	// it has expired.
-	WorkloadSubjectTokenExpired WorkloadIdentityErrorCode = "subject_token_expired"
+	// WorkloadNetworkError means the exchange request did not get a response,
+	// for example because it timed out.
+	WorkloadNetworkError WorkloadIdentityErrorCode = "network_error"
 
-	// WorkloadNoMatchingPolicy means no workload trust policy in the project
-	// matches the workload, or a policy request waits for an admin's approval.
-	WorkloadNoMatchingPolicy WorkloadIdentityErrorCode = "no_matching_policy"
-
-	// WorkloadIssuerNotTrusted means PostHog does not accept tokens from the
-	// OIDC token's issuer.
-	WorkloadIssuerNotTrusted WorkloadIdentityErrorCode = "issuer_not_trusted"
-
-	// WorkloadAudienceMismatch means the OIDC token was not issued for the
-	// exchange host. Ask the platform for a token whose audience is the
-	// exchange host.
-	WorkloadAudienceMismatch WorkloadIdentityErrorCode = "audience_mismatch"
-
-	// WorkloadExchangeRejected means PostHog refused the exchange for another
-	// reason. ServerCode holds PostHog's own code.
-	WorkloadExchangeRejected WorkloadIdentityErrorCode = "exchange_rejected"
-
-	// WorkloadRateLimited means PostHog asked the SDK to exchange less often.
+	// WorkloadRateLimited means PostHog answered 429 Too Many Requests.
 	WorkloadRateLimited WorkloadIdentityErrorCode = "rate_limited"
 
-	// WorkloadServerError means PostHog failed to answer, or answered with a
-	// response the SDK could not read.
+	// WorkloadServerError means PostHog answered with a 5xx status, or with a
+	// token the SDK could not read.
 	WorkloadServerError WorkloadIdentityErrorCode = "server_error"
 
-	// WorkloadNetworkError means the exchange request did not get a response.
-	WorkloadNetworkError WorkloadIdentityErrorCode = "network_error"
+	// WorkloadExchangeRejected means PostHog refused the exchange with
+	// another status.
+	WorkloadExchangeRejected WorkloadIdentityErrorCode = "exchange_rejected"
 )
 
 // WorkloadIdentityError describes a failed workload token exchange.
 type WorkloadIdentityError struct {
-	// Code classifies the failure.
+	// Code is the error_code of PostHog's error response, or its OAuth error
+	// when it has no error_code. When PostHog sent neither, Code is one of
+	// the SDK's codes, such as WorkloadNetworkError.
 	Code WorkloadIdentityErrorCode
 
-	// Terminal reports that retrying soon will not help until something
+	// Terminal reports that PostHog refused the exchange with a status other
+	// than 429 or 5xx, so retrying soon will not help until something
 	// changes, such as a trust policy or the platform's token configuration.
 	// The SDK retries a terminal failure every 5 minutes and any other
 	// failure with exponential backoff.
 	Terminal bool
 
-	// Message is PostHog's description of the failure, or the SDK's when
-	// PostHog did not answer.
+	// Message is PostHog's error_description, or the SDK's description when
+	// PostHog sent none.
 	Message string
 
 	// StatusCode is the HTTP status of the exchange response, or 0 when there
 	// was none.
 	StatusCode int
 
-	// ServerCode is PostHog's error code for the failure, or the OAuth error
-	// when PostHog sent no code of its own.
-	ServerCode string
-
-	// Details holds the other fields of PostHog's error response, such as
-	// the project ID or the link to approve a pending trust policy request.
+	// Details holds the other fields of PostHog's error response as sent,
+	// such as the project ID or the link to approve a pending trust policy
+	// request.
 	Details map[string]any
 
 	// Err is the underlying error, such as the error SubjectToken returned.
@@ -223,6 +212,11 @@ const (
 	workloadTerminalRetryInterval = 5 * time.Minute
 	workloadMaxRetryAfter         = time.Hour
 
+	// workloadUnauthorizedExchangeInterval limits how often a 401 on the
+	// definitions request makes the SDK exchange for a new token, so a token
+	// PostHog keeps refusing does not cost an exchange on every poll.
+	workloadUnauthorizedExchangeInterval = 5 * time.Minute
+
 	workloadExchangeTimeout = 10 * time.Second
 
 	maxWorkloadResponseBytes = 64 << 10
@@ -251,6 +245,7 @@ type workloadTokenSource struct {
 	// repeats every retry is logged once.
 	loggedTerminal string
 	inflight       *workloadExchange
+	unauthorizedAt time.Time
 }
 
 type workloadExchange struct {
@@ -365,13 +360,22 @@ func (s *workloadTokenSource) setToken(token string, lifetime time.Duration, iss
 	s.refreshAt = s.expiresAt.Add(-margin - jitter)
 }
 
-// invalidate drops token if it is still the cached one, after PostHog refused it.
-func (s *workloadTokenSource) invalidate(token string) {
+// dropUnauthorized reports whether the definitions request may get a new
+// token and retry after PostHog refused token, which it allows once every
+// workloadUnauthorizedExchangeInterval. When it does, it drops token if it is
+// still the cached one.
+func (s *workloadTokenSource) dropUnauthorized(token string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := s.now()
+	if now.Before(s.unauthorizedAt.Add(workloadUnauthorizedExchangeInterval)) {
+		return false
+	}
+	s.unauthorizedAt = now
 	if s.token == token {
 		s.token, s.expiresAt, s.refreshAt = "", time.Time{}, time.Time{}
 	}
+	return true
 }
 
 func (s *workloadTokenSource) retryDelay(err *WorkloadIdentityError) time.Duration {
@@ -386,16 +390,13 @@ func (s *workloadTokenSource) retryDelay(err *WorkloadIdentityError) time.Durati
 }
 
 // exchange trades a fresh OIDC token for a PostHog token and returns it with
-// its lifetime.
+// its lifetime. One timeout covers both the SubjectToken call and the request.
 func (s *workloadTokenSource) exchange(ctx context.Context) (string, time.Duration, *WorkloadIdentityError) {
-	subjectCtx, cancel := context.WithTimeout(ctx, workloadExchangeTimeout)
-	subjectToken, err := s.subjectToken(subjectCtx, s.host)
-	cancel()
+	ctx, cancel := context.WithTimeout(ctx, workloadExchangeTimeout)
+	defer cancel()
+
+	subjectToken, err := s.subjectToken(ctx, s.host)
 	if err != nil {
-		var werr *WorkloadIdentityError
-		if errors.As(err, &werr) {
-			return "", 0, werr
-		}
 		return "", 0, &WorkloadIdentityError{Code: WorkloadSubjectTokenUnavailable, Message: err.Error(), Err: err}
 	}
 	subjectToken = strings.TrimSpace(subjectToken)
@@ -409,9 +410,7 @@ func (s *workloadTokenSource) exchange(ctx context.Context) (string, time.Durati
 		"subject_token_type": {workloadSubjectTokenType},
 		"resource":           {s.host + "/api/projects/" + strconv.Itoa(s.projectID)},
 	}
-	exchangeCtx, cancel := context.WithTimeout(ctx, workloadExchangeTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(exchangeCtx, http.MethodPost, s.host+"/oauth/token", strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.host+"/oauth/token", strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", 0, &WorkloadIdentityError{Code: WorkloadNetworkError, Message: err.Error(), Err: err}
 	}
@@ -448,67 +447,41 @@ func (s *workloadTokenSource) exchange(ctx context.Context) (string, time.Durati
 	return issued.AccessToken, time.Duration(issued.ExpiresIn * float64(time.Second)), nil
 }
 
-// exchangeResponseError classifies a refused exchange from its status and the
+// exchangeResponseError describes a refused exchange from its status and the
 // OAuth error body, which PostHog extends with its own error_code and fields.
 func exchangeResponseError(res *http.Response, body []byte, now time.Time) *WorkloadIdentityError {
 	var fields map[string]any
 	_ = json.Unmarshal(body, &fields)
-	oauthError, _ := fields["error"].(string)
+	code, _ := fields["error_code"].(string)
+	if code == "" {
+		code, _ = fields["error"].(string)
+	}
 	description, _ := fields["error_description"].(string)
-	serverCode, _ := fields["error_code"].(string)
-
-	details := map[string]any{}
-	for key, value := range fields {
-		switch key {
-		case "error", "error_description", "error_code":
-		case "details":
-			if nested, ok := value.(map[string]any); ok {
-				for k, v := range nested {
-					details[k] = v
-				}
-			} else {
-				details[key] = value
-			}
-		default:
-			details[key] = value
-		}
-	}
-	if len(details) == 0 {
-		details = nil
-	}
-
-	if serverCode == "" {
-		serverCode = oauthError
-	}
 	if description == "" {
 		description = "the token exchange returned " + res.Status
 	}
-	werr := &WorkloadIdentityError{
-		Message:    description,
-		StatusCode: res.StatusCode,
-		ServerCode: serverCode,
-		Details:    details,
+	delete(fields, "error")
+	delete(fields, "error_code")
+	delete(fields, "error_description")
+	if len(fields) == 0 {
+		fields = nil
 	}
 
+	werr := &WorkloadIdentityError{
+		Code:       WorkloadIdentityErrorCode(code),
+		Message:    description,
+		StatusCode: res.StatusCode,
+		Details:    fields,
+	}
 	switch {
-	case res.StatusCode == http.StatusTooManyRequests || serverCode == "workload_rate_limited":
-		werr.Code = WorkloadRateLimited
+	case res.StatusCode == http.StatusTooManyRequests:
+		werr.Code = cmp.Or(werr.Code, WorkloadRateLimited)
 		werr.retryAfter, _ = parseRetryAfter(res.Header.Get("Retry-After"), now)
-	case res.StatusCode >= 500 || serverCode == "workload_provider_unavailable" || serverCode == "temporarily_unavailable":
-		werr.Code = WorkloadServerError
-	case serverCode == "workload_no_matching_policy" || serverCode == "workload_policy_request_pending":
-		werr.Code, werr.Terminal = WorkloadNoMatchingPolicy, true
-	case serverCode == "workload_issuer_not_allowed":
-		werr.Code, werr.Terminal = WorkloadIssuerNotTrusted, true
-	case serverCode == "workload_audience_mismatch":
-		werr.Code, werr.Terminal = WorkloadAudienceMismatch, true
-	// PostHog reports an expired OIDC token only through its message. A
-	// platform that rotates its tokens gives a fresh one on the next attempt,
-	// so it is retried like a transient failure.
-	case serverCode == "workload_token_invalid" && strings.Contains(strings.ToLower(description), "expired"):
-		werr.Code = WorkloadSubjectTokenExpired
+	case res.StatusCode >= 500:
+		werr.Code = cmp.Or(werr.Code, WorkloadServerError)
+		werr.retryAfter, _ = parseRetryAfter(res.Header.Get("Retry-After"), now)
 	default:
-		werr.Code, werr.Terminal = WorkloadExchangeRejected, true
+		werr.Code, werr.Terminal = cmp.Or(werr.Code, WorkloadExchangeRejected), true
 	}
 	return werr
 }

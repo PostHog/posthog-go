@@ -1296,8 +1296,6 @@ type WorkloadIdentityError struct {
 
 	StatusCode int
 
-	ServerCode string
-
 	Details map[string]any
 
 	Err error
@@ -1313,21 +1311,13 @@ type WorkloadIdentityErrorCode string
 const (
 	WorkloadSubjectTokenUnavailable WorkloadIdentityErrorCode = "subject_token_unavailable"
 
-	WorkloadSubjectTokenExpired WorkloadIdentityErrorCode = "subject_token_expired"
-
-	WorkloadNoMatchingPolicy WorkloadIdentityErrorCode = "no_matching_policy"
-
-	WorkloadIssuerNotTrusted WorkloadIdentityErrorCode = "issuer_not_trusted"
-
-	WorkloadAudienceMismatch WorkloadIdentityErrorCode = "audience_mismatch"
-
-	WorkloadExchangeRejected WorkloadIdentityErrorCode = "exchange_rejected"
+	WorkloadNetworkError WorkloadIdentityErrorCode = "network_error"
 
 	WorkloadRateLimited WorkloadIdentityErrorCode = "rate_limited"
 
 	WorkloadServerError WorkloadIdentityErrorCode = "server_error"
 
-	WorkloadNetworkError WorkloadIdentityErrorCode = "network_error"
+	WorkloadExchangeRejected WorkloadIdentityErrorCode = "exchange_rejected"
 )
 
 ## github.com/posthog/posthog-go/v2/ai/evaluations

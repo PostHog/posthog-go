@@ -1459,11 +1459,10 @@ func (poller *FeatureFlagsPoller) fetchFlagDefinitions(publish bool) error {
 	}
 
 	res, cancel, err := poller.localEvaluationFlags(bearerHeader(credential), currentEtag)
-	if err == nil && res.StatusCode == http.StatusUnauthorized && poller.workloadTokens != nil {
+	if err == nil && res.StatusCode == http.StatusUnauthorized && poller.workloadTokens != nil && poller.workloadTokens.dropUnauthorized(credential) {
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, maxWorkloadResponseBytes))
 		res.Body.Close()
 		cancel()
-		poller.workloadTokens.invalidate(credential)
 		if credential, err = poller.flagDefinitionsCredential(); err != nil {
 			return err
 		}

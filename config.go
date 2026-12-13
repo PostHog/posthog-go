@@ -636,9 +636,9 @@ func (c *Config) validateWorkloadIdentity() error {
 		}
 	}
 	u, err := url.Parse(host)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return ConfigError{
-			Reason: "exchange host must be an http or https URL without credentials, query, or fragment",
+			Reason: "exchange host must be an http or https origin, without a path, credentials, query, or fragment",
 			Field:  "WorkloadIdentity.ExchangeHost",
 			Value:  host,
 		}
