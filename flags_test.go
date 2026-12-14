@@ -41,6 +41,30 @@ func TestMakeFlagsRequestRetriesTransientErrorsThenSucceeds(t *testing.T) {
 			},
 		},
 		{
+			name: "temporary DNS error",
+			transport: func(_ *testing.T, calls *atomic.Int32) http.RoundTripper {
+				return roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+					if calls.Add(1) == 1 {
+						return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{
+							Err: "server misbehaving", Name: "posthog.test", IsTemporary: true,
+						}}
+					}
+					return successfulFlagsResponse(r), nil
+				})
+			},
+		},
+		{
+			name: "DNS name not found",
+			transport: func(_ *testing.T, calls *atomic.Int32) http.RoundTripper {
+				return roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+					if calls.Add(1) == 1 {
+						return nil, &net.DNSError{Err: "no such host", Name: "posthog.test", IsNotFound: true}
+					}
+					return successfulFlagsResponse(r), nil
+				})
+			},
+		},
+		{
 			name: "body read error",
 			transport: func(t *testing.T, calls *atomic.Int32) http.RoundTripper {
 				return roundTripperFunc(func(r *http.Request) (*http.Response, error) {
