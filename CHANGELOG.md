@@ -1,5 +1,11 @@
 ## Unreleased
 
+## 2.18.0
+
+### Minor Changes
+
+- d8f916f: Record `$mcp_client_capabilities` on MCP events: the capabilities a request declares in `_meta` under `io.modelcontextprotocol/clientCapabilities`, as a sorted array of names. `posthogmcp.ToolCall` and `posthogmcp.EventContext` gain `RequestMeta` for manual capture, and `posthogmcpsdk` and `posthogmcpgo` fill it from each request.
+
 ## 2.17.1
 
 ### Patch Changes
