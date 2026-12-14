@@ -627,52 +627,101 @@ func (c *Config) validateWorkloadIdentity() error {
 		}
 	}
 
-	host := c.workloadExchangeHost()
-	if host == "" {
-		return ConfigError{
-			Reason: "set the exchange host: it can only be derived from a PostHog Cloud Endpoint or from AppHost",
-			Field:  "WorkloadIdentity.ExchangeHost",
-			Value:  w.ExchangeHost,
+	configured, field := c.configuredWorkloadExchangeHost()
+	if configured == "" {
+		if c.workloadExchangeHost() == "" {
+			return ConfigError{
+				Reason: "set the exchange host: it can only be derived from an exact PostHog Cloud Endpoint or from AppHost",
+				Field:  "WorkloadIdentity.ExchangeHost",
+				Value:  w.ExchangeHost,
+			}
 		}
+		return nil
 	}
-	// An error names the setting the exchange host came from: AppHost when
-	// ExchangeHost is empty, because AppHost also accepts values that the
-	// exchange host does not, such as a path.
-	field := "WorkloadIdentity.ExchangeHost"
-	if strings.TrimSpace(w.ExchangeHost) == "" && c.AppHost != "" {
-		field = "AppHost"
-	}
-	u, err := url.Parse(host)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+
+	// The configured value is validated before PostHog Cloud mapping, because
+	// mapping would silently drop credentials, a query or a fragment and
+	// change the audience.
+	u, err := url.Parse(configured)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(configured, "#") {
 		return ConfigError{
 			Reason: "exchange host must be an http or https origin, without a path, credentials, query, or fragment",
 			Field:  field,
-			Value:  host,
+			Value:  redactURLCredentials(configured),
 		}
 	}
 	if u.Scheme == "http" && !c.AllowInsecureAppHost {
 		return ConfigError{
 			Reason: "exchange host must use https, or set AllowInsecureAppHost for local development",
 			Field:  field,
-			Value:  host,
+			Value:  configured,
 		}
 	}
 	return nil
 }
 
+// configuredWorkloadExchangeHost returns the caller-set value the exchange
+// host comes from, without trailing slashes, and the name of its setting:
+// ExchangeHost, or AppHost when ExchangeHost is empty. Both are empty when
+// neither is set.
+func (c *Config) configuredWorkloadExchangeHost() (value, field string) {
+	if value = strings.TrimSpace(c.WorkloadIdentity.ExchangeHost); value != "" {
+		return strings.TrimRight(value, "/"), "WorkloadIdentity.ExchangeHost"
+	}
+	if value = strings.TrimSpace(c.AppHost); value != "" {
+		return strings.TrimRight(value, "/"), "AppHost"
+	}
+	return "", ""
+}
+
 // workloadExchangeHost returns the app host that exchanges workload tokens.
 // It is also the audience of the OIDC token, because PostHog requires the
-// token's audience to be its site URL.
+// token's audience to be its site URL. Without ExchangeHost or AppHost, it
+// comes from the Endpoint only when that is exactly a PostHog Cloud origin, so
+// an Endpoint with credentials, a query or a fragment is never mapped.
 func (c *Config) workloadExchangeHost() string {
-	configured := strings.TrimSpace(c.WorkloadIdentity.ExchangeHost)
-	if configured == "" {
-		configured = c.AppHost
+	if configured, _ := c.configuredWorkloadExchangeHost(); configured != "" {
+		if cloud, ok := cloudAppHosts[canonicalHTTPSOrigin(configured)]; ok {
+			return cloud
+		}
+		return configured
 	}
+
 	endpoint := c.Endpoint
 	if endpoint == "" {
 		endpoint = DefaultEndpoint
 	}
-	return strings.TrimRight(resolveEmailAppHost(endpoint, configured), "/")
+	if !isExactCloudOrigin(endpoint) {
+		return ""
+	}
+	return cloudAppHosts[canonicalHTTPSOrigin(endpoint)]
+}
+
+// isExactCloudOrigin reports whether raw is a PostHog Cloud origin with no
+// credentials, query or fragment. A trailing slash and port 443 are allowed.
+func isExactCloudOrigin(raw string) bool {
+	if strings.Contains(raw, "#") {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery {
+		return false
+	}
+	_, ok := cloudAppHosts[canonicalHTTPSOrigin(raw)]
+	return ok
+}
+
+// redactURLCredentials returns raw with any credentials replaced, so a
+// configuration error never carries a password or token.
+func redactURLCredentials(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "(an exchange host that is not a valid URL)"
+	}
+	if u.User != nil {
+		u.User = url.User("REDACTED")
+	}
+	return u.String()
 }
 
 func (c *Config) validateEmailOptions() error {

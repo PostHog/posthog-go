@@ -931,6 +931,28 @@ func TestGCPSubjectToken(t *testing.T) {
 	require.Equal(t, "gcp-identity-token", token)
 }
 
+func TestGCPSubjectToken_DoesNotFollowRedirects(t *testing.T) {
+	var redirectedRequests atomic.Int32
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		redirectedRequests.Add(1)
+		_, _ = io.WriteString(w, "gcp-identity-token")
+	}))
+	defer elsewhere.Close()
+	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere.URL, http.StatusFound)
+	}))
+	defer metadata.Close()
+	previous := gcpMetadataBaseURL
+	gcpMetadataBaseURL = metadata.URL
+	defer func() { gcpMetadataBaseURL = previous }()
+
+	_, err := GCPSubjectToken()(context.Background(), "https://us.posthog.com")
+
+	require.ErrorContains(t, err, "302")
+	require.ErrorContains(t, err, "could not issue an identity token")
+	require.Zero(t, redirectedRequests.Load())
+}
+
 func TestNewWithConfig_WorkloadIdentity(t *testing.T) {
 	subject := staticSubjectToken("oidc-token")
 
@@ -985,6 +1007,26 @@ func TestNewWithConfig_WorkloadIdentity(t *testing.T) {
 				config: Config{AppHost: "https://posthog.example.com/posthog", WorkloadIdentity: &WorkloadIdentity{ProjectID: 1, SubjectToken: subject}},
 				field:  "AppHost",
 			},
+			{
+				name:   "with credentials, a query and a fragment on a PostHog Cloud exchange host",
+				config: Config{WorkloadIdentity: &WorkloadIdentity{ProjectID: 1, SubjectToken: subject, ExchangeHost: "https://user:secret-password@us.i.posthog.com?x=1#y"}},
+				field:  "WorkloadIdentity.ExchangeHost",
+			},
+			{
+				name:   "with credentials on a PostHog Cloud app host",
+				config: Config{AppHost: "https://user:secret-password@us.posthog.com", WorkloadIdentity: &WorkloadIdentity{ProjectID: 1, SubjectToken: subject}},
+				field:  "AppHost",
+			},
+			{
+				name:   "with an empty fragment in the exchange host",
+				config: Config{WorkloadIdentity: &WorkloadIdentity{ProjectID: 1, SubjectToken: subject, ExchangeHost: "https://posthog.example.com#"}},
+				field:  "WorkloadIdentity.ExchangeHost",
+			},
+			{
+				name:   "with credentials on a PostHog Cloud endpoint and no exchange host",
+				config: Config{Endpoint: "https://user:secret-password@us.i.posthog.com", WorkloadIdentity: &WorkloadIdentity{ProjectID: 1, SubjectToken: subject}},
+				field:  "WorkloadIdentity.ExchangeHost",
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -994,6 +1036,7 @@ func TestNewWithConfig_WorkloadIdentity(t *testing.T) {
 				var configErr ConfigError
 				require.True(t, errors.As(err, &configErr), "expected a ConfigError, got %v", err)
 				require.Equal(t, tc.field, configErr.Field)
+				require.NotContains(t, err.Error(), "secret-password")
 			})
 		}
 	})

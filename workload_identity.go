@@ -169,7 +169,14 @@ func GCPSubjectToken() SubjectTokenFunc {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	// The metadata server is only reachable directly, never through an HTTP proxy.
 	transport.Proxy = nil
-	client := &http.Client{Transport: transport}
+	client := &http.Client{
+		Transport: transport,
+		// The metadata server never redirects this request. Following a
+		// redirect would send the Metadata-Flavor header to another host.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 
 	return func(ctx context.Context, audience string) (string, error) {
 		u := base + "/computeMetadata/v1/instance/service-accounts/default/identity?audience=" + url.QueryEscape(audience)
