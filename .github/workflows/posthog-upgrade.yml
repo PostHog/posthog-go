@@ -55,6 +55,19 @@ jobs:
           token: ${{ steps.upgrader.outputs.token }}
           persist-credentials: false
 
+      # Revoke the upgrader token before Go downloads and builds the monorepo's dependencies.
+      - name: Revoke GitHub App token
+        id: revoke-token
+        if: always() && steps.upgrader.outputs.token != ''
+        env:
+          GH_APP_TOKEN: ${{ steps.upgrader.outputs.token }}
+        run: |
+          curl -fsS --connect-timeout 10 --max-time 30 -X DELETE \
+            -H "Authorization: Bearer $GH_APP_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            https://api.github.com/installation/token
+
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -117,12 +130,26 @@ jobs:
           done
           go mod tidy
 
+      # A fresh token, minted after `go get` ran, so the dependencies never run while a token exists.
+      - name: Get upgrader token for pull request
+        id: upgrader-pr
+        if: steps.install.outputs.skipped != 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.GH_APP_POSTHOG_JS_UPGRADER_APP_ID }}
+          private-key: ${{ secrets.GH_APP_POSTHOG_JS_UPGRADER_PRIVATE_KEY }}
+          owner: PostHog
+          repositories: ${{ steps.monorepo.outputs.name }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-members: read
+
       - name: Generate pull request details
         id: generate-pr-details
         if: steps.install.outputs.skipped != 'true'
         shell: bash
         env:
-          GH_TOKEN: ${{ steps.upgrader.outputs.token }}
+          GH_TOKEN: ${{ steps.upgrader-pr.outputs.token }}
           PACKAGE_NAME: ${{ github.event.inputs.package_name }}
           PACKAGE_VERSION: ${{ github.event.inputs.package_version }}
           MODULE_PATH: ${{ steps.install.outputs.module_path }}
@@ -161,7 +188,7 @@ jobs:
         env:
           HUSKY: "0"
         with:
-          token: ${{ steps.upgrader.outputs.token }}
+          token: ${{ steps.upgrader-pr.outputs.token }}
           # PostHog/posthog requires signed commits, so the bump has to be
           # committed through the GitHub API rather than pushed with git.
           # This works only because the token above comes from a GitHub App.
@@ -185,7 +212,7 @@ jobs:
       - name: Update pull request metadata
         if: steps.main-repo-pr.outputs.pull-request-number != ''
         env:
-          GH_TOKEN: ${{ steps.upgrader.outputs.token }}
+          GH_TOKEN: ${{ steps.upgrader-pr.outputs.token }}
           PR_BODY: ${{ steps.generate-pr-details.outputs.body }}
           PR_NUMBER: ${{ steps.main-repo-pr.outputs.pull-request-number }}
           PR_TITLE: ${{ steps.generate-pr-details.outputs.title }}
@@ -198,7 +225,7 @@ jobs:
       - name: Assign reviewers
         if: steps.main-repo-pr.outputs.pull-request-number != ''
         env:
-          GH_TOKEN: ${{ steps.upgrader.outputs.token }}
+          GH_TOKEN: ${{ steps.upgrader-pr.outputs.token }}
           PR_NUMBER: ${{ steps.main-repo-pr.outputs.pull-request-number }}
         run: |
           gh pr edit "$PR_NUMBER" --repo "$POSTHOG_MONOREPO" --add-reviewer PostHog/client-libraries-approvers --add-reviewer PostHog/team-client-libraries
