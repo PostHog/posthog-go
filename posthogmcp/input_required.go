@@ -436,12 +436,19 @@ type optionalStage struct {
 	shrink     func(posthog.Properties)
 	dropCustom bool
 	dropSet    bool
+	// dropCapabilities drops $mcp_client_capabilities whole: it is never
+	// shortened.
+	dropCapabilities bool
 }
+
+// withoutCapabilities is the last stage of every optional event.
+var withoutCapabilities = optionalStage{dropCustom: true, dropSet: true, dropCapabilities: true}
 
 var optionalStages = []optionalStage{
 	{},
 	{dropCustom: true},
 	{dropCustom: true, dropSet: true},
+	withoutCapabilities,
 }
 
 // inputRequiredStages shrinks the requests with the parameters, before anything
@@ -472,6 +479,7 @@ var inputRequiredStages = []optionalStage{
 		}
 		properties[propertyInputRequestMethods] = cut
 	}},
+	withoutCapabilities,
 }
 
 func cutRound(limit int) func(posthog.Properties) {

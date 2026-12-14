@@ -45,6 +45,15 @@ posthogmcpsdk.Instrument(server, posthogmcp.New(client), posthogmcpsdk.WithServe
   `User-Agent` and `X-Anthropic-Client` headers, which tell apart the
   products of one vendor that share a client name.
 - The tool's description and `_meta.category`, read from `tools/list`.
+- The capabilities the request declares in `_meta` under
+  `io.modelcontextprotocol/clientCapabilities`, which a 2026-07-28 client
+  sends on every request, as `$mcp_client_capabilities`: a sorted array of
+  the declared capability names, such as `["elicitation", "elicitation.form",
+  "sampling"]`, and `[]` when it declares none. Only names are kept, never
+  values. A request without the key gets no property; it is read from each
+  request alone, never the session's `initialize`, and never sent on the
+  `$exception`. go-sdk serves 2026-07-28 from v1.8, over stateless
+  streamable HTTP, stdio, and in-memory transports.
 - The agent's intent, from the `context` argument described below.
 - The model that made the call, from the client's request `_meta`
   (`io.modelcontextprotocol/aiInvocation` or `x-codex-turn-metadata`) when it

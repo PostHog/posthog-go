@@ -630,7 +630,9 @@ func (m *middleware) eventContext(ctx context.Context, prepared preparedCall, st
 		ClientName:     client.Name,
 		ClientVersion:  client.Version,
 		ConversationID: prepared.conversation.id,
-		Timestamp:      started,
+		// The request's own _meta: go-sdk keeps the reserved keys there.
+		RequestMeta: toolRequest.Params.Meta,
+		Timestamp:   started,
 	}
 	if toolRequest.Session != nil {
 		if initialize := toolRequest.Session.InitializeParams(); initialize != nil {
@@ -682,6 +684,7 @@ func (m *middleware) captureToolCall(
 		ConversationID:  event.ConversationID,
 		ClientUserAgent: event.ClientUserAgent,
 		VendorClient:    event.VendorClient,
+		RequestMeta:     event.RequestMeta,
 		Duration:        duration,
 		Timestamp:       event.Timestamp,
 	}

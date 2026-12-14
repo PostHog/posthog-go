@@ -100,6 +100,7 @@ func (in *instrumentation) captureInputRequired(
 			ProtocolVersion: call.ProtocolVersion,
 			ClientUserAgent: call.ClientUserAgent,
 			VendorClient:    call.VendorClient,
+			RequestMeta:     call.RequestMeta,
 			Properties:      call.Properties,
 			EventOptions:    call.EventOptions,
 			Timestamp:       call.Timestamp,

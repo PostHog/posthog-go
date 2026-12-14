@@ -29,6 +29,7 @@ const (
 	propertyClientName          = "$mcp_client_name"
 	propertyClientVersion       = "$mcp_client_version"
 	propertyProtocolVersion     = "$mcp_protocol_version"
+	propertyClientCapabilities  = "$mcp_client_capabilities"
 	propertyInputRequestMethods = "$mcp_input_request_methods"
 	propertyInputRequests       = "$mcp_input_requests"
 	propertyInputResponses      = "$mcp_input_responses"

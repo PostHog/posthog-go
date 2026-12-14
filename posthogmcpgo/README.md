@@ -84,6 +84,14 @@ arguments. Middleware given after it sees them removed.
   other transports the version the session negotiated in `initialize`.
 - On HTTP, the `User-Agent` and `X-Anthropic-Client` headers.
 - The tool's description and `_meta.category`, read from the registered tool.
+- The capabilities the request declares in `_meta` under
+  `io.modelcontextprotocol/clientCapabilities`, which a 2026-07-28 client
+  sends on every request, as `$mcp_client_capabilities`: a sorted array of
+  the declared capability names, such as `["elicitation", "elicitation.form",
+  "sampling"]`, and `[]` when it declares none. Only names are kept, never
+  values. A request without the key gets no property; it is read from each
+  request alone, never the session's `initialize`, and never sent on the
+  `$exception`. mcp-go serves 2026-07-28 from v1.7.
 - The agent's intent, from the injected `context` argument described below.
 - The model that made the call, from the client's request `_meta`
   (`io.modelcontextprotocol/aiInvocation` or `x-codex-turn-metadata`) when it

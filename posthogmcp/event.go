@@ -31,6 +31,7 @@ type preparedToolCall struct {
 	parameters            any
 	response              any
 	inputResponses        map[string]any
+	clientCapabilities    []string
 	round                 bool
 	groups                posthog.Groups
 	setProperties         posthog.Properties
@@ -100,6 +101,7 @@ func prepareToolCall(call ToolCall, captureErrorMessages bool) (preparedToolCall
 		}
 	}
 
+	prepared.clientCapabilities = clientCapabilityTokens(call.RequestMeta)
 	prepared.clientUserAgent = boundedClientHeader(call.ClientUserAgent)
 	prepared.vendorClient = boundedClientHeader(call.VendorClient)
 	prepared.model = normalizeModel(call.LLMModel)
@@ -370,6 +372,11 @@ func (p preparedToolCall) setIdentityProperties(properties posthog.Properties) {
 	setStringProperty(properties, propertyClientName, truncateUTF8(p.call.ClientName, maxMetadataBytes))
 	setStringProperty(properties, propertyClientVersion, truncateUTF8(p.call.ClientVersion, maxMetadataBytes))
 	setStringProperty(properties, propertyProtocolVersion, truncateUTF8(p.call.ProtocolVersion, maxMetadataBytes))
+	// Nil is a request that declared no capabilities this way, so no property;
+	// empty is one that declared none, sent as [].
+	if p.clientCapabilities != nil {
+		properties[propertyClientCapabilities] = p.clientCapabilities
+	}
 }
 
 func (p preparedToolCall) setSessionProperties(properties posthog.Properties) {
