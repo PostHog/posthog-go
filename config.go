@@ -635,18 +635,25 @@ func (c *Config) validateWorkloadIdentity() error {
 			Value:  w.ExchangeHost,
 		}
 	}
+	// An error names the setting the exchange host came from: AppHost when
+	// ExchangeHost is empty, because AppHost also accepts values that the
+	// exchange host does not, such as a path.
+	field := "WorkloadIdentity.ExchangeHost"
+	if strings.TrimSpace(w.ExchangeHost) == "" && c.AppHost != "" {
+		field = "AppHost"
+	}
 	u, err := url.Parse(host)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return ConfigError{
 			Reason: "exchange host must be an http or https origin, without a path, credentials, query, or fragment",
-			Field:  "WorkloadIdentity.ExchangeHost",
+			Field:  field,
 			Value:  host,
 		}
 	}
 	if u.Scheme == "http" && !c.AllowInsecureAppHost {
 		return ConfigError{
 			Reason: "exchange host must use https, or set AllowInsecureAppHost for local development",
-			Field:  "WorkloadIdentity.ExchangeHost",
+			Field:  field,
 			Value:  host,
 		}
 	}

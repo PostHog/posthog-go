@@ -374,6 +374,58 @@ func TestWorkloadIdentity_UnauthorizedDefinitionsRequest(t *testing.T) {
 	})
 }
 
+func TestWorkloadTokenSource_DropUnauthorized(t *testing.T) {
+	t.Run("a retry with a newer cached token does not start the 5-minute window", func(t *testing.T) {
+		server := newWorkloadServer(t)
+		clock := newFakeClock()
+		source := newTestWorkloadSource(t, server, clock, workloadSourceOptions{})
+		_, err := source.accessToken(context.Background())
+		require.NoError(t, err)
+
+		require.True(t, source.dropUnauthorized("stale-token"), "retry with the cached access-1")
+		require.Equal(t, 1, server.exchangeCount())
+
+		clock.advance(time.Minute)
+		require.True(t, source.dropUnauthorized("access-1"))
+		token, err := source.accessToken(context.Background())
+
+		require.NoError(t, err)
+		require.Equal(t, "access-2", token)
+		require.Equal(t, 2, server.exchangeCount())
+	})
+
+	t.Run("a 401 before a failed exchange's retry time drops the token without starting the window", func(t *testing.T) {
+		server := newWorkloadServer(t)
+		server.exchange = func(n int, w http.ResponseWriter) {
+			if n == 2 {
+				writeWorkloadError(w, http.StatusServiceUnavailable, "")
+				return
+			}
+			writeWorkloadToken(w, fmt.Sprintf("access-%d", n), 600)
+		}
+		clock := newFakeClock()
+		events := &workloadEvents{}
+		source := newTestWorkloadSource(t, server, clock, workloadSourceOptions{events: events})
+		_, err := source.accessToken(context.Background())
+		require.NoError(t, err)
+		clock.advance(9 * time.Minute)
+		token, err := source.accessToken(context.Background())
+		require.NoError(t, err)
+		require.Equal(t, "access-1", token, "the failed refresh keeps the valid token")
+
+		require.False(t, source.dropUnauthorized("access-1"))
+		_, err = source.accessToken(context.Background())
+		require.Error(t, err, "the rejected token is dropped")
+		require.Equal(t, 2, server.exchangeCount())
+
+		clock.advance(events.last(t).NextRetry.Sub(clock.now()))
+		require.True(t, source.dropUnauthorized("access-1"))
+		token, err = source.accessToken(context.Background())
+		require.NoError(t, err)
+		require.Equal(t, "access-3", token)
+	})
+}
+
 func TestWorkloadIdentity_FailedExchangeKeepsDefinitionsAndValidToken(t *testing.T) {
 	server := newWorkloadServer(t)
 	clock := newFakeClock()
@@ -466,6 +518,13 @@ func TestWorkloadTokenSource_ClassifiesFailedExchanges(t *testing.T) {
 			retryAfter: time.Second,
 			message:    "the token exchange returned 502 Bad Gateway",
 		},
+		{
+			name:       "server error with Retry-After follows the backoff",
+			status:     http.StatusServiceUnavailable,
+			header:     http.Header{"Retry-After": {"3600"}},
+			code:       WorkloadServerError,
+			retryAfter: time.Second,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -543,6 +602,32 @@ func TestWorkloadTokenSource_BacksOff(t *testing.T) {
 		}, delays)
 	})
 
+	t.Run("a terminal failure does not advance the transient backoff", func(t *testing.T) {
+		server := newWorkloadServer(t)
+		server.exchange = func(n int, w http.ResponseWriter) {
+			if n <= 3 {
+				writeWorkloadError(w, http.StatusBadRequest, `{"error": "invalid_grant"}`)
+				return
+			}
+			writeWorkloadError(w, http.StatusInternalServerError, "")
+		}
+		clock := newFakeClock()
+		events := &workloadEvents{}
+		source := newTestWorkloadSource(t, server, clock, workloadSourceOptions{random: 0.5, events: events})
+
+		for range 4 {
+			_, err := source.accessToken(context.Background())
+			require.Error(t, err)
+			clock.advance(events.last(t).NextRetry.Sub(clock.now()))
+		}
+		_, err := source.accessToken(context.Background())
+		require.Error(t, err)
+
+		require.Equal(t, 5, server.exchangeCount())
+		require.Equal(t, WorkloadServerError, events.last(t).Err.Code)
+		require.Equal(t, 2*time.Second, events.last(t).NextRetry.Sub(clock.now()), "the second transient failure in a row")
+	})
+
 	t.Run("terminal failures retry every 5 minutes and log once", func(t *testing.T) {
 		server := newWorkloadServer(t)
 		server.exchange = func(n int, w http.ResponseWriter) {
@@ -577,6 +662,189 @@ func TestWorkloadTokenSource_BacksOff(t *testing.T) {
 	})
 }
 
+type panickingTransport struct{}
+
+func (panickingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	panic("transport boom")
+}
+
+func TestWorkloadTokenSource_ContainsPanics(t *testing.T) {
+	t.Run("a panic in OnExchange is logged and the token is still returned", func(t *testing.T) {
+		server := newWorkloadServer(t)
+		var errorLogs []string
+		var logMu sync.Mutex
+		logger := testLogger{errorf: func(format string, args ...interface{}) {
+			logMu.Lock()
+			defer logMu.Unlock()
+			errorLogs = append(errorLogs, fmt.Sprintf(format, args...))
+		}}
+		source := newTestWorkloadSource(t, server, newFakeClock(), workloadSourceOptions{logger: logger})
+		source.onExchange = func(WorkloadExchangeEvent) { panic("callback secret") }
+
+		var token string
+		var err error
+		require.NotPanics(t, func() { token, err = source.accessToken(context.Background()) })
+
+		require.NoError(t, err)
+		require.Equal(t, "access-1", token)
+		require.Len(t, errorLogs, 1)
+		require.Contains(t, errorLogs[0], "OnExchange panicked (string)")
+		require.NotContains(t, errorLogs[0], "callback secret")
+	})
+
+	t.Run("a panic in SubjectToken fails the exchange", func(t *testing.T) {
+		server := newWorkloadServer(t)
+		source := newTestWorkloadSource(t, server, newFakeClock(), workloadSourceOptions{
+			subjectToken: func(context.Context, string) (string, error) { panic("oidc-secret") },
+		})
+
+		var err error
+		require.NotPanics(t, func() { _, err = source.accessToken(context.Background()) })
+
+		var werr *WorkloadIdentityError
+		require.ErrorAs(t, err, &werr)
+		require.Equal(t, WorkloadSubjectTokenUnavailable, werr.Code)
+		require.False(t, werr.Terminal)
+		require.Equal(t, "SubjectToken panicked (string)", werr.Message)
+		require.Zero(t, server.exchangeCount())
+	})
+
+	t.Run("a panic in the HTTP transport fails the exchange and releases waiters", func(t *testing.T) {
+		server := newWorkloadServer(t)
+		source := newTestWorkloadSource(t, server, newFakeClock(), workloadSourceOptions{})
+		source.http.Transport = panickingTransport{}
+
+		var err error
+		require.NotPanics(t, func() { _, err = source.accessToken(context.Background()) })
+
+		var werr *WorkloadIdentityError
+		require.ErrorAs(t, err, &werr)
+		require.Equal(t, WorkloadNetworkError, werr.Code)
+		require.NotContains(t, werr.Message, "transport boom")
+		require.Nil(t, source.inflight, "the next caller can start an exchange")
+	})
+}
+
+func TestWorkloadTokenSource_BoundsSubjectTokenThatIgnoresContext(t *testing.T) {
+	server := newWorkloadServer(t)
+	release := make(chan struct{})
+	var calls atomic.Int32
+	clock := newFakeClock()
+	source := newTestWorkloadSource(t, server, clock, workloadSourceOptions{
+		subjectToken: func(context.Context, string) (string, error) {
+			if calls.Add(1) == 1 {
+				<-release
+			}
+			return "oidc-token", nil
+		},
+	})
+	source.exchangeTimeout = 50 * time.Millisecond
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := source.accessToken(context.Background())
+		done <- err
+	}()
+
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("accessToken is still blocked after the exchange timeout")
+	}
+	var werr *WorkloadIdentityError
+	require.ErrorAs(t, err, &werr)
+	require.Equal(t, WorkloadSubjectTokenUnavailable, werr.Code)
+	require.Equal(t, "SubjectToken did not return within 50ms", werr.Message)
+
+	clock.advance(time.Hour)
+	_, err = source.accessToken(context.Background())
+	require.ErrorAs(t, err, &werr)
+	require.Equal(t, "SubjectToken has not returned from its previous call", werr.Message)
+	require.EqualValues(t, 1, calls.Load(), "no second call while the first is still running")
+
+	close(release)
+	require.Eventually(t, func() bool {
+		source.mu.Lock()
+		defer source.mu.Unlock()
+		return !source.subjectTokenRunning
+	}, 5*time.Second, time.Millisecond)
+	clock.advance(time.Hour)
+	token, err := source.accessToken(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "access-1", token)
+}
+
+func TestWorkloadTokenSource_ExpiryCountsFromWhenTheRequestWasSent(t *testing.T) {
+	server := newWorkloadServer(t)
+	clock := newFakeClock()
+	sent := clock.now()
+	server.exchange = func(_ int, w http.ResponseWriter) {
+		clock.advance(5 * time.Second)
+		writeWorkloadToken(w, "access-1", 900)
+	}
+	events := &workloadEvents{}
+	source := newTestWorkloadSource(t, server, clock, workloadSourceOptions{events: events})
+
+	_, err := source.accessToken(context.Background())
+
+	require.NoError(t, err)
+	require.Equal(t, sent.Add(900*time.Second), events.last(t).ExpiresAt)
+}
+
+func TestWorkloadTokenSource_ErrorLogs(t *testing.T) {
+	recordErrors := func() (Logger, func() []string) {
+		var errorLogs []string
+		var logMu sync.Mutex
+		logger := testLogger{errorf: func(format string, args ...interface{}) {
+			logMu.Lock()
+			defer logMu.Unlock()
+			errorLogs = append(errorLogs, fmt.Sprintf(format, args...))
+		}}
+		return logger, func() []string {
+			logMu.Lock()
+			defer logMu.Unlock()
+			return append([]string(nil), errorLogs...)
+		}
+	}
+
+	t.Run("a terminal error log carries the server's details", func(t *testing.T) {
+		server := newWorkloadServer(t)
+		server.exchange = func(_ int, w http.ResponseWriter) {
+			writeWorkloadError(w, http.StatusForbidden, `{"error": "access_denied", "error_code": "workload_policy_request_pending", "error_description": "Waiting for approval.", "approval_url": "https://posthog.example.com/approve"}`)
+		}
+		logger, errorLogs := recordErrors()
+		source := newTestWorkloadSource(t, server, newFakeClock(), workloadSourceOptions{logger: logger})
+
+		_, err := source.accessToken(context.Background())
+
+		require.Error(t, err)
+		require.Len(t, errorLogs(), 1)
+		require.Contains(t, errorLogs()[0], "Waiting for approval.")
+		require.Contains(t, errorLogs()[0], `"approval_url":"https://posthog.example.com/approve"`)
+	})
+
+	t.Run("a missing token file is logged once as an error", func(t *testing.T) {
+		server := newWorkloadServer(t)
+		path := filepath.Join(t.TempDir(), "token")
+		logger, errorLogs := recordErrors()
+		clock := newFakeClock()
+		source := newTestWorkloadSource(t, server, clock, workloadSourceOptions{subjectToken: FileSubjectToken(path), logger: logger})
+
+		for range 3 {
+			_, err := source.accessToken(context.Background())
+			require.Error(t, err)
+			clock.advance(workloadMaxBackoff)
+		}
+
+		require.Len(t, errorLogs(), 1)
+		require.Contains(t, errorLogs()[0], path)
+		require.Contains(t, errorLogs()[0], "volume is mounted")
+		require.Zero(t, server.exchangeCount())
+	})
+}
+
 func TestFileSubjectToken(t *testing.T) {
 	t.Run("reads the file on every exchange", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "token")
@@ -601,8 +869,8 @@ func TestFileSubjectToken(t *testing.T) {
 		content *string
 		message string
 	}{
-		{name: "missing file", message: "check that the token volume is mounted at this path"},
-		{name: "empty file", content: Ptr(" \n"), message: "for audience"},
+		{name: "missing file", message: "check that the token volume is mounted and that the path is right"},
+		{name: "empty file", content: Ptr(" \n"), message: "the platform has not written a token there"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "token")
@@ -630,7 +898,7 @@ func TestGCPSubjectToken(t *testing.T) {
 	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests = append(requests, r)
 		w.WriteHeader(status)
-		if status == http.StatusOK {
+		if status >= 200 && status <= 299 {
 			_, _ = io.WriteString(w, "gcp-identity-token")
 		} else {
 			_, _ = io.WriteString(w, "service account not found")
@@ -654,7 +922,13 @@ func TestGCPSubjectToken(t *testing.T) {
 	status = http.StatusNotFound
 	_, err = source(context.Background(), "https://eu.posthog.com")
 	require.ErrorContains(t, err, "404")
-	require.ErrorContains(t, err, "service account")
+	require.ErrorContains(t, err, "could not issue an identity token")
+	require.ErrorContains(t, err, "not running on Google Cloud")
+
+	status = http.StatusNonAuthoritativeInfo
+	token, err = source(context.Background(), "https://eu.posthog.com")
+	require.NoError(t, err, "any 2xx carries the token")
+	require.Equal(t, "gcp-identity-token", token)
 }
 
 func TestNewWithConfig_WorkloadIdentity(t *testing.T) {
@@ -705,6 +979,11 @@ func TestNewWithConfig_WorkloadIdentity(t *testing.T) {
 				name:   "with an http exchange host",
 				config: Config{WorkloadIdentity: &WorkloadIdentity{ProjectID: 1, SubjectToken: subject, ExchangeHost: "http://posthog.example.com"}},
 				field:  "WorkloadIdentity.ExchangeHost",
+			},
+			{
+				name:   "with a path in the app host it falls back to",
+				config: Config{AppHost: "https://posthog.example.com/posthog", WorkloadIdentity: &WorkloadIdentity{ProjectID: 1, SubjectToken: subject}},
+				field:  "AppHost",
 			},
 		}
 		for _, tc := range cases {

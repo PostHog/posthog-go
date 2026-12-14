@@ -20,7 +20,9 @@ import (
 
 // SubjectTokenFunc returns a fresh OIDC token from the platform the app runs
 // on, issued for audience. The SDK calls it on every exchange and never caches
-// the result.
+// the result. A call that outlives the exchange timeout, ignoring ctx or not,
+// fails the exchange, and the SDK starts no other call until it returns. A
+// panic in it fails the exchange and never reaches the app.
 type SubjectTokenFunc func(ctx context.Context, audience string) (string, error)
 
 // WorkloadIdentity configures local evaluation to fetch flag definitions with
@@ -49,7 +51,8 @@ type WorkloadIdentity struct {
 
 	// OnExchange, if set, is called after every exchange with its outcome,
 	// for logs and metrics. It runs on the goroutine that fetches flag
-	// definitions, so it must not block.
+	// definitions, so it must not block. A panic in it is logged and does
+	// not change the outcome.
 	OnExchange func(WorkloadExchangeEvent)
 }
 
@@ -102,10 +105,10 @@ type WorkloadIdentityError struct {
 	Code WorkloadIdentityErrorCode
 
 	// Terminal reports that PostHog refused the exchange with a status other
-	// than 429 or 5xx, so retrying soon will not help until something
+	// than 200, 429 or 5xx, so retrying soon will not help until something
 	// changes, such as a trust policy or the platform's token configuration.
-	// The SDK retries a terminal failure every 5 minutes and any other
-	// failure with exponential backoff.
+	// The SDK retries a terminal failure every 5 minutes, a 429 after its
+	// Retry-After, and any other failure with exponential backoff.
 	Terminal bool
 
 	// Message is PostHog's error_description, or the SDK's description when
@@ -141,17 +144,17 @@ func (e *WorkloadIdentityError) Unwrap() error {
 // file at path on every call and trims surrounding whitespace, so a token the
 // platform rotates in place is always current.
 func FileSubjectToken(path string) SubjectTokenFunc {
-	return func(_ context.Context, audience string) (string, error) {
+	return func(context.Context, string) (string, error) {
 		data, err := os.ReadFile(path)
 		if errors.Is(err, fs.ErrNotExist) {
-			return "", fmt.Errorf("subject token file %s does not exist; check that the token volume is mounted at this path: %w", path, err)
+			return "", fmt.Errorf("subject token file %s does not exist; check that the token volume is mounted and that the path is right: %w", path, err)
 		}
 		if err != nil {
 			return "", fmt.Errorf("read subject token file %s: %w", path, err)
 		}
 		token := strings.TrimSpace(string(data))
 		if token == "" {
-			return "", fmt.Errorf("subject token file %s is empty; check that the token volume is mounted and that the platform issues a token for audience %s", path, audience)
+			return "", fmt.Errorf("subject token file %s is empty; the platform has not written a token there", path)
 		}
 		return token, nil
 	}
@@ -178,7 +181,7 @@ func GCPSubjectToken() SubjectTokenFunc {
 
 		res, err := client.Do(req)
 		if err != nil {
-			return "", fmt.Errorf("request an identity token from the GCP metadata server; check that the app runs on Google Cloud: %w", err)
+			return "", fmt.Errorf("the GCP metadata server could not issue an identity token, which usually means the code is not running on Google Cloud: %w", err)
 		}
 		defer res.Body.Close()
 
@@ -186,12 +189,12 @@ func GCPSubjectToken() SubjectTokenFunc {
 		if err != nil {
 			return "", fmt.Errorf("read the GCP metadata server's identity token: %w", err)
 		}
-		if res.StatusCode != http.StatusOK {
-			return "", fmt.Errorf("the GCP metadata server returned %s for an identity token; check that a service account is attached to the workload: %s", res.Status, strings.TrimSpace(string(body)))
+		if res.StatusCode < 200 || res.StatusCode > 299 {
+			return "", fmt.Errorf("the GCP metadata server could not issue an identity token (%s), which usually means the code is not running on Google Cloud or has no service account attached: %s", res.Status, strings.TrimSpace(string(body)))
 		}
 		token := strings.TrimSpace(string(body))
 		if token == "" {
-			return "", errors.New("the GCP metadata server returned an empty identity token")
+			return "", errors.New("the GCP metadata server could not issue an identity token: it returned an empty body, which usually means the code is not running on Google Cloud")
 		}
 		return token, nil
 	}
@@ -233,19 +236,27 @@ type workloadTokenSource struct {
 	onExchange   func(WorkloadExchangeEvent)
 	now          func() time.Time
 	random       func() float64
+	// exchangeTimeout bounds one exchange attempt, the SubjectToken call
+	// included.
+	exchangeTimeout time.Duration
 
 	mu        sync.Mutex
 	token     string
 	expiresAt time.Time
 	refreshAt time.Time
 	retryAt   time.Time
-	failures  int
-	lastErr   *WorkloadIdentityError
-	// loggedTerminal is the last terminal failure logged, so a failure that
-	// repeats every retry is logged once.
-	loggedTerminal string
+	// failures counts consecutive transient failures, which set the backoff.
+	failures int
+	lastErr  *WorkloadIdentityError
+	// loggedError is the code of the last failure logged at error level, so
+	// a failure that repeats every retry is logged once.
+	loggedError    string
 	inflight       *workloadExchange
 	unauthorizedAt time.Time
+	// subjectTokenRunning is set while a SubjectToken call that outlived its
+	// exchange's timeout has not returned, so a hung source holds at most one
+	// goroutine.
+	subjectTokenRunning bool
 }
 
 type workloadExchange struct {
@@ -259,14 +270,15 @@ func newWorkloadTokenSource(c Config, httpClient http.Client) *workloadTokenSour
 		return http.ErrUseLastResponse
 	}
 	return &workloadTokenSource{
-		projectID:    c.WorkloadIdentity.ProjectID,
-		subjectToken: c.WorkloadIdentity.SubjectToken,
-		host:         c.workloadExchangeHost(),
-		http:         httpClient,
-		logger:       c.Logger,
-		onExchange:   c.WorkloadIdentity.OnExchange,
-		now:          c.now,
-		random:       rand.Float64,
+		projectID:       c.WorkloadIdentity.ProjectID,
+		subjectToken:    c.WorkloadIdentity.SubjectToken,
+		host:            c.workloadExchangeHost(),
+		http:            httpClient,
+		logger:          c.Logger,
+		onExchange:      c.WorkloadIdentity.OnExchange,
+		now:             c.now,
+		random:          rand.Float64,
+		exchangeTimeout: workloadExchangeTimeout,
 	}
 }
 
@@ -296,20 +308,22 @@ func (s *workloadTokenSource) accessToken(ctx context.Context) (string, error) {
 	s.inflight = call
 	s.mu.Unlock()
 
-	token, expiresIn, werr := s.exchange(ctx)
+	issued, werr := s.safeExchange(ctx)
 
 	s.mu.Lock()
 	s.inflight = nil
 	now = s.now()
 	var event WorkloadExchangeEvent
-	var logTerminal bool
+	var logError bool
 	if werr == nil {
-		s.setToken(token, expiresIn, now)
-		s.failures, s.retryAt, s.lastErr, s.loggedTerminal = 0, time.Time{}, nil, ""
-		call.token = token
+		s.setToken(issued.token, issued.lifetime, issued.sentAt)
+		s.failures, s.retryAt, s.lastErr, s.loggedError = 0, time.Time{}, nil, ""
+		call.token = issued.token
 		event.ExpiresAt = s.expiresAt
 	} else {
-		s.failures++
+		if !werr.Terminal {
+			s.failures++
+		}
 		s.retryAt = now.Add(s.retryDelay(werr))
 		s.lastErr = werr
 		if s.token != "" && now.Before(s.expiresAt) {
@@ -318,26 +332,64 @@ func (s *workloadTokenSource) accessToken(ctx context.Context) (string, error) {
 			call.err = werr
 		}
 		event.Err, event.NextRetry = werr, s.retryAt
-		if werr.Terminal {
-			key := string(werr.Code) + "\x00" + werr.Message
-			logTerminal = key != s.loggedTerminal
-			s.loggedTerminal = key
+		if logsAsError(werr) {
+			logError = string(werr.Code) != s.loggedError
+			s.loggedError = string(werr.Code)
 		}
 	}
 	close(call.done)
 	s.mu.Unlock()
 
 	if werr != nil {
-		if !werr.Terminal {
-			s.logger.Warnf("[FEATURE FLAGS] Workload identity token exchange failed, retrying after %s: %s", event.NextRetry.Format(time.RFC3339), werr)
-		} else if logTerminal {
-			s.logger.Errorf("[FEATURE FLAGS] Workload identity token exchange failed, retrying every %s: %s", workloadTerminalRetryInterval, werr)
+		switch {
+		case !logsAsError(werr):
+			s.logger.Warnf("[FEATURE FLAGS] Workload identity token exchange failed, retrying after %s: %s", event.NextRetry.Format(time.RFC3339), describeWorkloadError(werr))
+		case logError && werr.Terminal:
+			s.logger.Errorf("[FEATURE FLAGS] Workload identity token exchange failed, retrying every %s: %s", workloadTerminalRetryInterval, describeWorkloadError(werr))
+		case logError:
+			s.logger.Errorf("[FEATURE FLAGS] Workload identity token exchange failed, retrying after %s: %s", event.NextRetry.Format(time.RFC3339), describeWorkloadError(werr))
 		}
 	}
-	if s.onExchange != nil {
-		s.onExchange(event)
-	}
+	s.notifyExchange(event)
 	return call.token, call.err
+}
+
+// logsAsError reports whether a failure is logged at error level, once until
+// its code changes or an exchange succeeds, rather than as a warning on every
+// failure. Terminal failures and a failing token source need an operator to
+// change something, such as a trust policy or a token volume mount.
+func logsAsError(err *WorkloadIdentityError) bool {
+	return err.Terminal || err.Code == WorkloadSubjectTokenUnavailable
+}
+
+// describeWorkloadError formats a failure for the logs with the server's
+// details, such as the link that approves a pending trust policy request.
+func describeWorkloadError(err *WorkloadIdentityError) string {
+	if len(err.Details) == 0 {
+		return err.Error()
+	}
+	details, marshalErr := json.Marshal(err.Details)
+	if marshalErr != nil {
+		return fmt.Sprintf("%s (details: %v)", err.Error(), err.Details)
+	}
+	return fmt.Sprintf("%s (details: %s)", err.Error(), details)
+}
+
+// notifyExchange calls OnExchange. A panic in it is logged and goes no
+// further, so a faulty callback cannot stop the definitions poller or crash
+// the app.
+func (s *workloadTokenSource) notifyExchange(event WorkloadExchangeEvent) {
+	if s.onExchange == nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			// Log the panic's type, never its value: the value can hold data
+			// the callback was handling.
+			s.logger.Errorf("[FEATURE FLAGS] WorkloadIdentity.OnExchange panicked (%T); the exchange result is unchanged", r)
+		}
+	}()
+	s.onExchange(event)
 }
 
 func (call *workloadExchange) wait(ctx context.Context) (string, error) {
@@ -360,22 +412,51 @@ func (s *workloadTokenSource) setToken(token string, lifetime time.Duration, iss
 	s.refreshAt = s.expiresAt.Add(-margin - jitter)
 }
 
-// dropUnauthorized reports whether the definitions request may get a new
-// token and retry after PostHog refused token, which it allows once every
-// workloadUnauthorizedExchangeInterval. When it does, it drops token if it is
-// still the cached one.
+// dropUnauthorized decides what the definitions request does after PostHog
+// refused token with a 401, and reports whether it may send the request once
+// more with the token accessToken returns next. It follows the spec's steps in
+// order:
+//
+//  1. The cached token is valid and is not token: retry with it, no exchange.
+//  2. An exchange is in flight: drop token if cached, retry after it.
+//  3. A 401 started an exchange less than workloadUnauthorizedExchangeInterval
+//     ago: no retry, and the cached token stays.
+//  4. A failed exchange's retry time has not passed: drop token if cached, no
+//     retry.
+//  5. Otherwise: drop token if cached, start the window, retry after a new
+//     exchange.
+//
+// Only step 5 starts the window, so a retry that costs no exchange never
+// delays the exchange a later 401 needs.
 func (s *workloadTokenSource) dropUnauthorized(token string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
+
+	if s.token != "" && s.token != token && now.Before(s.expiresAt) {
+		return true
+	}
+	if s.inflight != nil {
+		s.dropToken(token)
+		return true
+	}
 	if now.Before(s.unauthorizedAt.Add(workloadUnauthorizedExchangeInterval)) {
 		return false
 	}
+
+	s.dropToken(token)
+	if now.Before(s.retryAt) {
+		return false
+	}
 	s.unauthorizedAt = now
+	return true
+}
+
+// dropToken forgets token if it is still the cached one. The caller holds mu.
+func (s *workloadTokenSource) dropToken(token string) {
 	if s.token == token {
 		s.token, s.expiresAt, s.refreshAt = "", time.Time{}, time.Time{}
 	}
-	return true
 }
 
 func (s *workloadTokenSource) retryDelay(err *WorkloadIdentityError) time.Duration {
@@ -389,19 +470,37 @@ func (s *workloadTokenSource) retryDelay(err *WorkloadIdentityError) time.Durati
 	return backoff.Duration(s.failures - 1)
 }
 
-// exchange trades a fresh OIDC token for a PostHog token and returns it with
-// its lifetime. One timeout covers both the SubjectToken call and the request.
-func (s *workloadTokenSource) exchange(ctx context.Context) (string, time.Duration, *WorkloadIdentityError) {
-	ctx, cancel := context.WithTimeout(ctx, workloadExchangeTimeout)
+// issuedWorkloadToken is a token a successful exchange returned.
+type issuedWorkloadToken struct {
+	token    string
+	lifetime time.Duration
+	// sentAt is when the exchange request was sent. The token expires its
+	// lifetime after this, never after the response arrived.
+	sentAt time.Time
+}
+
+// safeExchange runs exchange and turns a panic in it, such as one from a
+// custom http.RoundTripper, into a failed exchange, so the callers waiting on
+// this exchange are always released and the panic never reaches the app.
+func (s *workloadTokenSource) safeExchange(ctx context.Context) (issued issuedWorkloadToken, werr *WorkloadIdentityError) {
+	defer func() {
+		if r := recover(); r != nil {
+			issued = issuedWorkloadToken{}
+			werr = &WorkloadIdentityError{Code: WorkloadNetworkError, Message: fmt.Sprintf("the token exchange request panicked (%T)", r)}
+		}
+	}()
+	return s.exchange(ctx)
+}
+
+// exchange trades a fresh OIDC token for a PostHog token. One timeout covers
+// both the SubjectToken call and the request.
+func (s *workloadTokenSource) exchange(ctx context.Context) (issuedWorkloadToken, *WorkloadIdentityError) {
+	ctx, cancel := context.WithTimeout(ctx, s.exchangeTimeout)
 	defer cancel()
 
-	subjectToken, err := s.subjectToken(ctx, s.host)
-	if err != nil {
-		return "", 0, &WorkloadIdentityError{Code: WorkloadSubjectTokenUnavailable, Message: err.Error(), Err: err}
-	}
-	subjectToken = strings.TrimSpace(subjectToken)
-	if subjectToken == "" {
-		return "", 0, &WorkloadIdentityError{Code: WorkloadSubjectTokenUnavailable, Message: "SubjectToken returned an empty token"}
+	subjectToken, werr := s.callSubjectToken(ctx)
+	if werr != nil {
+		return issuedWorkloadToken{}, werr
 	}
 
 	form := url.Values{
@@ -412,24 +511,25 @@ func (s *workloadTokenSource) exchange(ctx context.Context) (string, time.Durati
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.host+"/oauth/token", strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", 0, &WorkloadIdentityError{Code: WorkloadNetworkError, Message: err.Error(), Err: err}
+		return issuedWorkloadToken{}, &WorkloadIdentityError{Code: WorkloadNetworkError, Message: err.Error(), Err: err}
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", SDKName+"/"+getVersion())
 
+	sentAt := s.now()
 	res, err := s.http.Do(req)
 	if err != nil {
-		return "", 0, &WorkloadIdentityError{Code: WorkloadNetworkError, Message: err.Error(), Err: err}
+		return issuedWorkloadToken{}, &WorkloadIdentityError{Code: WorkloadNetworkError, Message: err.Error(), Err: err}
 	}
 	defer res.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(res.Body, maxWorkloadResponseBytes))
 	if err != nil {
-		return "", 0, &WorkloadIdentityError{Code: WorkloadNetworkError, Message: err.Error(), StatusCode: res.StatusCode, Err: err}
+		return issuedWorkloadToken{}, &WorkloadIdentityError{Code: WorkloadNetworkError, Message: err.Error(), StatusCode: res.StatusCode, Err: err}
 	}
 
 	if res.StatusCode != http.StatusOK {
-		return "", 0, exchangeResponseError(res, body, s.now())
+		return issuedWorkloadToken{}, exchangeResponseError(res, body, s.now())
 	}
 
 	var issued struct {
@@ -437,14 +537,90 @@ func (s *workloadTokenSource) exchange(ctx context.Context) (string, time.Durati
 		ExpiresIn   float64 `json:"expires_in"`
 	}
 	if err := json.Unmarshal(body, &issued); err != nil || issued.AccessToken == "" || issued.ExpiresIn <= 0 {
-		return "", 0, &WorkloadIdentityError{
+		return issuedWorkloadToken{}, &WorkloadIdentityError{
 			Code:       WorkloadServerError,
 			Message:    "the token exchange response has no access_token or positive expires_in",
 			StatusCode: res.StatusCode,
 			Err:        err,
 		}
 	}
-	return issued.AccessToken, time.Duration(issued.ExpiresIn * float64(time.Second)), nil
+	return issuedWorkloadToken{
+		token:    issued.AccessToken,
+		lifetime: time.Duration(issued.ExpiresIn * float64(time.Second)),
+		sentAt:   sentAt,
+	}, nil
+}
+
+// subjectTokenResult is what one SubjectToken call returned.
+type subjectTokenResult struct {
+	token string
+	err   error
+	// panicType is the type of the value SubjectToken panicked with, or empty
+	// when it returned.
+	panicType string
+}
+
+// callSubjectToken calls SubjectToken on its own goroutine so that ctx bounds
+// the call even when the source ignores ctx, and a panic in the source fails
+// the exchange instead of crashing the app. A source that outlives ctx keeps
+// running, and no other call starts until it returns.
+func (s *workloadTokenSource) callSubjectToken(ctx context.Context) (string, *WorkloadIdentityError) {
+	s.mu.Lock()
+	if s.subjectTokenRunning {
+		s.mu.Unlock()
+		return "", &WorkloadIdentityError{Code: WorkloadSubjectTokenUnavailable, Message: "SubjectToken has not returned from its previous call"}
+	}
+	s.subjectTokenRunning = true
+	s.mu.Unlock()
+
+	results := make(chan subjectTokenResult, 1)
+	go func() {
+		var result subjectTokenResult
+		defer func() {
+			if r := recover(); r != nil {
+				// Keep the panic's type, never its value: the value can hold the
+				// subject token.
+				result = subjectTokenResult{panicType: fmt.Sprintf("%T", r)}
+			}
+
+			s.mu.Lock()
+			s.subjectTokenRunning = false
+			s.mu.Unlock()
+
+			results <- result
+		}()
+
+		result.token, result.err = s.subjectToken(ctx, s.host)
+	}()
+
+	select {
+	case result := <-results:
+		return subjectTokenFromResult(result)
+	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "", &WorkloadIdentityError{
+				Code:    WorkloadSubjectTokenUnavailable,
+				Message: fmt.Sprintf("SubjectToken did not return within %s", s.exchangeTimeout),
+				Err:     ctx.Err(),
+			}
+		}
+		return "", &WorkloadIdentityError{Code: WorkloadSubjectTokenUnavailable, Message: "SubjectToken was canceled", Err: ctx.Err()}
+	}
+}
+
+func subjectTokenFromResult(result subjectTokenResult) (string, *WorkloadIdentityError) {
+	if result.panicType != "" {
+		return "", &WorkloadIdentityError{Code: WorkloadSubjectTokenUnavailable, Message: fmt.Sprintf("SubjectToken panicked (%s)", result.panicType)}
+	}
+	if result.err != nil {
+		return "", &WorkloadIdentityError{Code: WorkloadSubjectTokenUnavailable, Message: result.err.Error(), Err: result.err}
+	}
+
+	token := strings.TrimSpace(result.token)
+	if token == "" {
+		return "", &WorkloadIdentityError{Code: WorkloadSubjectTokenUnavailable, Message: "SubjectToken returned an empty token"}
+	}
+	return token, nil
 }
 
 // exchangeResponseError describes a refused exchange from its status and the
@@ -478,8 +654,10 @@ func exchangeResponseError(res *http.Response, body []byte, now time.Time) *Work
 		werr.Code = cmp.Or(werr.Code, WorkloadRateLimited)
 		werr.retryAfter, _ = parseRetryAfter(res.Header.Get("Retry-After"), now)
 	case res.StatusCode >= 500:
+		// A 5xx follows the transient backoff even when it sends Retry-After,
+		// so a struggling server cannot pause exchanges for longer than
+		// workloadMaxBackoff.
 		werr.Code = cmp.Or(werr.Code, WorkloadServerError)
-		werr.retryAfter, _ = parseRetryAfter(res.Header.Get("Retry-After"), now)
 	default:
 		werr.Code, werr.Terminal = cmp.Or(werr.Code, WorkloadExchangeRejected), true
 	}
