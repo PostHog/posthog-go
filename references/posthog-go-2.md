@@ -62,6 +62,9 @@ tableOfContents:
   - value: "Before send hook"
     url: before-send-hook
     depth: 0
+  - value: "Workload identity"
+    url: workload-identity
+    depth: 0
   - value: "SDK utils"
     url: sdk-utils
     depth: 0
@@ -182,6 +185,21 @@ func (c myCallback) Failure(msg posthog.APIMessage, err error) {
 	}
 }
 ```
+
+### Evaluate flags locally without a secret key
+
+Local evaluation needs a key that can read flag definitions. On a platform that gives your service an OIDC identity, such as Kubernetes or Google Cloud, set `Config.WorkloadIdentity` instead of `SecretKey`. The SDK exchanges the platform's token for a short-lived PostHog token and refreshes it before it expires. A project admin first adds a [trust policy](https://posthog.com/docs/workload-identity/trusted-workloads) for the service.
+
+```go
+client, err := posthog.NewWithConfig("<ph_project_token>", posthog.Config{
+	WorkloadIdentity: &posthog.WorkloadIdentity{
+		ProjectID:    12345,
+		SubjectToken: posthog.FileSubjectToken("/var/run/secrets/posthog/token"),
+	},
+})
+```
+
+`SubjectToken` can also be `posthog.GCPSubjectToken()` on Google Cloud, or your own `SubjectTokenFunc`. Event capture and remote flag evaluation keep using the project token. See [workload identity in server SDKs](https://posthog.com/docs/workload-identity/server-sdks).
 
 ### Companion modules
 
@@ -1728,6 +1746,165 @@ type BeforeSendFunc func(Message) Message
 BeforeSendFunc is called before a message is converted to the PostHog API format. It can return a modified message, or nil to drop the message. If the hook panics, returns an invalid message, or returns a different message type, the message is dropped.
 
 The SDK passes an isolated copy of SDK-owned mutable fields where practical: Properties, Groups and Options clone common JSON-like maps and slices, and Exception clones its exception list, stack traces, mechanisms, fingerprint, and debug images. Arbitrary reference values stored inside Properties, Groups or Options (for example, pointers or custom mutable structs held as interface{} values) are not deep-cloned and can still share state with the caller. Options is never nil inside the hook, so the hook can call Set directly.
+
+## Workload identity
+
+### `SubjectTokenFunc`
+
+```go
+type SubjectTokenFunc func(ctx context.Context, audience string) (string, error)
+```
+
+SubjectTokenFunc returns a fresh OIDC token from the platform the app runs on, issued for audience. The SDK calls it on every exchange and never caches the result. A call that outlives the exchange timeout, ignoring ctx or not, fails the exchange, and the SDK starts no other call until it returns. A panic in it fails the exchange and never reaches the app.
+
+#### `posthog.FileSubjectToken`
+
+```go
+func FileSubjectToken(path string) SubjectTokenFunc
+```
+
+FileSubjectToken returns a SubjectTokenFunc that reads the token from the file at path on every call and trims surrounding whitespace, so a token the platform rotates in place is always current.
+
+#### `posthog.GCPSubjectToken`
+
+```go
+func GCPSubjectToken() SubjectTokenFunc
+```
+
+GCPSubjectToken returns a SubjectTokenFunc that requests an identity token for the workload's service account from the Google Cloud metadata server.
+
+### `WorkloadExchangeEvent`
+
+```go
+type WorkloadExchangeEvent struct {
+	// ExpiresAt is when the new PostHog token expires. Zero when the exchange failed.
+	ExpiresAt time.Time
+
+	// Err is why the exchange failed, or nil when it succeeded.
+	Err *WorkloadIdentityError
+
+	// NextRetry is the earliest time the SDK exchanges again after a
+	// failure. Zero when the exchange succeeded.
+	NextRetry time.Time
+}
+```
+
+WorkloadExchangeEvent is the outcome of one workload token exchange.
+
+### `WorkloadIdentity`
+
+```go
+type WorkloadIdentity struct {
+	// ProjectID is the ID of the PostHog project the token is for.
+	ProjectID int
+
+	// SubjectToken returns the platform's OIDC token. Use FileSubjectToken for
+	// a token the platform writes to a file, such as a Kubernetes projected
+	// service account token, or GCPSubjectToken on Google Cloud.
+	SubjectToken SubjectTokenFunc
+
+	// ExchangeHost is the PostHog app host that exchanges tokens, such as
+	// https://posthog.example.com. The SDK also asks SubjectToken for a token
+	// with this audience. If empty, it is Config.AppHost, or the app host of a
+	// PostHog Cloud Endpoint: https://us.posthog.com for us.i.posthog.com and
+	// https://eu.posthog.com for eu.i.posthog.com. Set it for a self-hosted
+	// PostHog. It must be an origin without a path, and use https unless
+	// Config.AllowInsecureAppHost is set.
+	ExchangeHost string
+
+	// OnExchange, if set, is called after every exchange with its outcome,
+	// for logs and metrics. It runs on the goroutine that fetches flag
+	// definitions, so it must not block. A panic in it is logged and does
+	// not change the outcome.
+	OnExchange func(WorkloadExchangeEvent)
+}
+```
+
+WorkloadIdentity configures local evaluation to fetch flag definitions with a short-lived PostHog token instead of a long-lived SecretKey. The SDK exchanges the platform's OIDC token for a PostHog token at the exchange host and refreshes it before it expires. A project admin must add a workload trust policy that matches the workload. Event capture and remote flag evaluation keep using the project API key.
+
+### `WorkloadIdentityError`
+
+```go
+type WorkloadIdentityError struct {
+	// Code is the error_code of PostHog's error response, or its OAuth error
+	// when it has no error_code. When PostHog sent neither, Code is one of
+	// the SDK's codes, such as WorkloadNetworkError.
+	Code WorkloadIdentityErrorCode
+
+	// Terminal reports that PostHog refused the exchange with a status other
+	// than 200, 429 or 5xx, so retrying soon will not help until something
+	// changes, such as a trust policy or the platform's token configuration.
+	// The SDK retries a terminal failure every 5 minutes, a 429 after its
+	// Retry-After, and any other failure with exponential backoff.
+	Terminal bool
+
+	// Message is PostHog's error_description, or the SDK's description when
+	// PostHog sent none.
+	Message string
+
+	// StatusCode is the HTTP status of the exchange response, or 0 when there
+	// was none.
+	StatusCode int
+
+	// Details holds the other fields of PostHog's error response as sent,
+	// such as the project ID or the link to approve a pending trust policy
+	// request.
+	Details map[string]any
+
+	// Err is the underlying error, such as the error SubjectToken returned.
+	Err error
+}
+```
+
+WorkloadIdentityError describes a failed workload token exchange.
+
+#### `WorkloadIdentityError.Error`
+
+```go
+func (e *WorkloadIdentityError) Error() string
+```
+
+Error returns the code and message of the failure.
+
+#### `WorkloadIdentityError.Unwrap`
+
+```go
+func (e *WorkloadIdentityError) Unwrap() error
+```
+
+Unwrap returns the underlying error.
+
+### `WorkloadIdentityErrorCode`
+
+```go
+type WorkloadIdentityErrorCode string
+```
+
+WorkloadIdentityErrorCode identifies why a workload token exchange failed. It is PostHog's error code when PostHog sent one, so it can hold codes that are not listed here. The constants are the SDK's own codes, used when PostHog sent none.
+
+```go
+const (
+	// WorkloadSubjectTokenUnavailable means SubjectToken returned an error or
+	// an empty token, such as a token file that is missing because its volume
+	// is not mounted.
+	WorkloadSubjectTokenUnavailable WorkloadIdentityErrorCode = "subject_token_unavailable"
+
+	// WorkloadNetworkError means the exchange request did not get a response,
+	// for example because it timed out.
+	WorkloadNetworkError WorkloadIdentityErrorCode = "network_error"
+
+	// WorkloadRateLimited means PostHog answered 429 Too Many Requests.
+	WorkloadRateLimited WorkloadIdentityErrorCode = "rate_limited"
+
+	// WorkloadServerError means PostHog answered with a 5xx status, or with a
+	// token the SDK could not read.
+	WorkloadServerError WorkloadIdentityErrorCode = "server_error"
+
+	// WorkloadExchangeRejected means PostHog refused the exchange with
+	// another status.
+	WorkloadExchangeRejected WorkloadIdentityErrorCode = "exchange_rejected"
+)
+```
 
 ## SDK utils
 
@@ -4123,30 +4300,6 @@ type StackTraceExtractor interface {
 
 StackTraceExtractor produces a stack trace for the current goroutine to enrich captured exceptions with call-site context.
 
-### `SubjectTokenFunc`
-
-```go
-type SubjectTokenFunc func(ctx context.Context, audience string) (string, error)
-```
-
-SubjectTokenFunc returns a fresh OIDC token from the platform the app runs on, issued for audience. The SDK calls it on every exchange and never caches the result. A call that outlives the exchange timeout, ignoring ctx or not, fails the exchange, and the SDK starts no other call until it returns. A panic in it fails the exchange and never reaches the app.
-
-#### `posthog.FileSubjectToken`
-
-```go
-func FileSubjectToken(path string) SubjectTokenFunc
-```
-
-FileSubjectToken returns a SubjectTokenFunc that reads the token from the file at path on every call and trims surrounding whitespace, so a token the platform rotates in place is always current.
-
-#### `posthog.GCPSubjectToken`
-
-```go
-func GCPSubjectToken() SubjectTokenFunc
-```
-
-GCPSubjectToken returns a SubjectTokenFunc that requests an identity token for the workload's service account from the Google Cloud metadata server.
-
 ### `TemplateEmailBatch`
 
 ```go
@@ -4222,136 +4375,3 @@ type Variants struct {
 ```
 
 Variants contains all variants configured for a multivariate feature flag.
-
-### `WorkloadExchangeEvent`
-
-```go
-type WorkloadExchangeEvent struct {
-	// ExpiresAt is when the new PostHog token expires. Zero when the exchange failed.
-	ExpiresAt time.Time
-
-	// Err is why the exchange failed, or nil when it succeeded.
-	Err *WorkloadIdentityError
-
-	// NextRetry is the earliest time the SDK exchanges again after a
-	// failure. Zero when the exchange succeeded.
-	NextRetry time.Time
-}
-```
-
-WorkloadExchangeEvent is the outcome of one workload token exchange.
-
-### `WorkloadIdentity`
-
-```go
-type WorkloadIdentity struct {
-	// ProjectID is the ID of the PostHog project the token is for.
-	ProjectID int
-
-	// SubjectToken returns the platform's OIDC token. Use FileSubjectToken for
-	// a token the platform writes to a file, such as a Kubernetes projected
-	// service account token, or GCPSubjectToken on Google Cloud.
-	SubjectToken SubjectTokenFunc
-
-	// ExchangeHost is the PostHog app host that exchanges tokens, such as
-	// https://posthog.example.com. The SDK also asks SubjectToken for a token
-	// with this audience. If empty, it is Config.AppHost, or the app host of a
-	// PostHog Cloud Endpoint: https://us.posthog.com for us.i.posthog.com and
-	// https://eu.posthog.com for eu.i.posthog.com. Set it for a self-hosted
-	// PostHog. It must be an origin without a path, and use https unless
-	// Config.AllowInsecureAppHost is set.
-	ExchangeHost string
-
-	// OnExchange, if set, is called after every exchange with its outcome,
-	// for logs and metrics. It runs on the goroutine that fetches flag
-	// definitions, so it must not block. A panic in it is logged and does
-	// not change the outcome.
-	OnExchange func(WorkloadExchangeEvent)
-}
-```
-
-WorkloadIdentity configures local evaluation to fetch flag definitions with a short-lived PostHog token instead of a long-lived SecretKey. The SDK exchanges the platform's OIDC token for a PostHog token at the exchange host and refreshes it before it expires. A project admin must add a workload trust policy that matches the workload. Event capture and remote flag evaluation keep using the project API key.
-
-### `WorkloadIdentityError`
-
-```go
-type WorkloadIdentityError struct {
-	// Code is the error_code of PostHog's error response, or its OAuth error
-	// when it has no error_code. When PostHog sent neither, Code is one of
-	// the SDK's codes, such as WorkloadNetworkError.
-	Code WorkloadIdentityErrorCode
-
-	// Terminal reports that PostHog refused the exchange with a status other
-	// than 200, 429 or 5xx, so retrying soon will not help until something
-	// changes, such as a trust policy or the platform's token configuration.
-	// The SDK retries a terminal failure every 5 minutes, a 429 after its
-	// Retry-After, and any other failure with exponential backoff.
-	Terminal bool
-
-	// Message is PostHog's error_description, or the SDK's description when
-	// PostHog sent none.
-	Message string
-
-	// StatusCode is the HTTP status of the exchange response, or 0 when there
-	// was none.
-	StatusCode int
-
-	// Details holds the other fields of PostHog's error response as sent,
-	// such as the project ID or the link to approve a pending trust policy
-	// request.
-	Details map[string]any
-
-	// Err is the underlying error, such as the error SubjectToken returned.
-	Err error
-}
-```
-
-WorkloadIdentityError describes a failed workload token exchange.
-
-#### `WorkloadIdentityError.Error`
-
-```go
-func (e *WorkloadIdentityError) Error() string
-```
-
-Error returns the code and message of the failure.
-
-#### `WorkloadIdentityError.Unwrap`
-
-```go
-func (e *WorkloadIdentityError) Unwrap() error
-```
-
-Unwrap returns the underlying error.
-
-### `WorkloadIdentityErrorCode`
-
-```go
-type WorkloadIdentityErrorCode string
-```
-
-WorkloadIdentityErrorCode identifies why a workload token exchange failed. It is PostHog's error code when PostHog sent one, so it can hold codes that are not listed here. The constants are the SDK's own codes, used when PostHog sent none.
-
-```go
-const (
-	// WorkloadSubjectTokenUnavailable means SubjectToken returned an error or
-	// an empty token, such as a token file that is missing because its volume
-	// is not mounted.
-	WorkloadSubjectTokenUnavailable WorkloadIdentityErrorCode = "subject_token_unavailable"
-
-	// WorkloadNetworkError means the exchange request did not get a response,
-	// for example because it timed out.
-	WorkloadNetworkError WorkloadIdentityErrorCode = "network_error"
-
-	// WorkloadRateLimited means PostHog answered 429 Too Many Requests.
-	WorkloadRateLimited WorkloadIdentityErrorCode = "rate_limited"
-
-	// WorkloadServerError means PostHog answered with a 5xx status, or with a
-	// token the SDK could not read.
-	WorkloadServerError WorkloadIdentityErrorCode = "server_error"
-
-	// WorkloadExchangeRejected means PostHog refused the exchange with
-	// another status.
-	WorkloadExchangeRejected WorkloadIdentityErrorCode = "exchange_rejected"
-)
-```

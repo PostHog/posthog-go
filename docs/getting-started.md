@@ -108,6 +108,21 @@ func (c myCallback) Failure(msg posthog.APIMessage, err error) {
 }
 ```
 
+## Evaluate flags locally without a secret key
+
+Local evaluation needs a key that can read flag definitions. On a platform that gives your service an OIDC identity, such as Kubernetes or Google Cloud, set `Config.WorkloadIdentity` instead of `SecretKey`. The SDK exchanges the platform's token for a short-lived PostHog token and refreshes it before it expires. A project admin first adds a [trust policy](https://posthog.com/docs/workload-identity/trusted-workloads) for the service.
+
+```go
+client, err := posthog.NewWithConfig("<ph_project_token>", posthog.Config{
+	WorkloadIdentity: &posthog.WorkloadIdentity{
+		ProjectID:    12345,
+		SubjectToken: posthog.FileSubjectToken("/var/run/secrets/posthog/token"),
+	},
+})
+```
+
+`SubjectToken` can also be `posthog.GCPSubjectToken()` on Google Cloud, or your own `SubjectTokenFunc`. Event capture and remote flag evaluation keep using the project token. See [workload identity in server SDKs](https://posthog.com/docs/workload-identity/server-sdks).
+
 ## Companion modules
 
 Optional integrations live in separate Go modules in this repository, so they don't add dependencies to the core module:
