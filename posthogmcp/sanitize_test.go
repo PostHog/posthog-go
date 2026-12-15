@@ -730,3 +730,91 @@ func TestCaptureToolCallRedactsCredentialsInRelativeURLs(t *testing.T) {
 	assert.Equal(t, "Redirect to /callback?code=%5Bredacted%5D&state=xyz", content[0].(map[string]any)["text"])
 	assert.Equal(t, "GET //%5Bredacted%5D@internal.test/doc failed", capture.Properties[propertyErrorMessage])
 }
+
+// The word-level detectors split on spaces, and a key block's markers hold
+// spaces, so they never saw a block whole and kept its body.
+func TestCaptureToolCallRedactsPrivateKeyBlocks(t *testing.T) {
+	serviceAccount, err := json.Marshal(map[string]any{"private_key": fakePrivateKey(""), "project_id": "demo"})
+	require.NoError(t, err)
+	note, err := json.Marshal(map[string]any{"a": 1, "note": "loaded " + fakePrivateKey("EC ")})
+	require.NoError(t, err)
+	pgpBlock := "-----BEGIN PGP PRIVATE " + "KEY BLOCK-----\nComment: \"prod signing key\"\n\nnot-a-key\n-----END PGP PRIVATE " + "KEY BLOCK-----"
+
+	for _, test := range []struct {
+		name, value, want string
+	}{
+		{"a block in prose", "key " + fakePrivateKey("RSA ") + " rotated", "key [redacted] rotated"},
+		{"a block with no footer", "key " + pemLine("BEGIN", "") + "\nnot-a-key\nnot-a-key-either", "key [redacted]"},
+		{"a block that holds quotes", "load: " + pemLine("BEGIN", "") + ` "abc" ` + pemLine("END", "") + " retry", "load: [redacted] retry"},
+		{"a PGP block with a quoted header", "import:\n" + pgpBlock + "\nretry with a public key", "import:\n[redacted]\nretry with a public key"},
+		{"a service account", string(serviceAccount), `{"private_key":"[redacted]","project_id":"demo"}`},
+		{"a block in a JSON string", string(note), `{"a":1,"note":"loaded [redacted]"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := &fakeEnqueueClient{}
+			require.NoError(t, New(client).CaptureToolCall(context.Background(), ToolCall{
+				ToolName:   "load_key",
+				DistinctID: "user_1",
+				Intent:     test.value,
+				Parameters: map[string]any{"body": test.value},
+			}))
+			props := requireCapture(t, client.messages[0]).Properties
+			assert.Equal(t, test.want, props[propertyIntent])
+			assert.Equal(t, test.want, props[propertyParameters].(map[string]any)["body"])
+		})
+	}
+}
+
+// Replacing a key block removes the spaces in its markers. The words on either
+// side of it must still be judged apart, as they were while the markers split
+// them.
+func TestCaptureToolCallRedactsAVendorKeyBesideAPrivateKeyBlock(t *testing.T) {
+	apiKey := "sk-" + "proj-" + strings.Repeat("Ab1", 12)
+	rawBlock := pemLine("BEGIN", "") + "\nbody\n" + pemLine("END", "")
+	for _, test := range []struct {
+		name, value string
+	}{
+		{"a raw block under a credential key", apiKey + "\n\"private_key\":\"" + rawBlock + "\"\n" + strings.Repeat("x", 250)},
+		{"a compact object", `{"k":"` + apiKey + `","private_key":"` + rawBlock + `","pad":"` + strings.Repeat("x", 200) + `"}`},
+		{"a colon-prefixed key", "api:" + apiKey + "\n" + rawBlock + "\n" + strings.Repeat("x", 250)},
+		{"a url with a plain query value", "https://example.test/?q=" + apiKey + "\n" + rawBlock + "\n" + strings.Repeat("x", 250)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := &fakeEnqueueClient{}
+			require.NoError(t, New(client).CaptureToolCall(context.Background(), ToolCall{
+				ToolName:   "debug",
+				DistinctID: "user_1",
+				Intent:     test.value,
+				Parameters: map[string]any{"body": test.value},
+			}))
+			props := requireCapture(t, client.messages[0]).Properties
+			assert.NotContains(t, props[propertyIntent], apiKey)
+			assert.NotContains(t, props[propertyParameters].(map[string]any)["body"], apiKey)
+		})
+	}
+}
+
+// A key block's body is redacted with it, whatever quotes sit around its
+// markers.
+func TestCaptureToolCallRedactsTheBodyOfAQuotedPrivateKeyBlock(t *testing.T) {
+	bodyLine := "MIIEvQIBADAN" + "BgkqhkiG9w0BAQEFAASC"
+	for _, test := range []struct {
+		name, value string
+	}{
+		{"quoted markers around an unquoted body", `failed to load "` + pemLine("BEGIN", "") + "\":\n" + bodyLine + "\n\"" + pemLine("END", "") + `"`},
+		{"an unclosed quote before the footer", `msg " ` + pemLine("BEGIN", "") + "\",\n" + bodyLine + "\nnote: \"unclosed\n" + pemLine("END", "")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := &fakeEnqueueClient{}
+			require.NoError(t, New(client).CaptureToolCall(context.Background(), ToolCall{
+				ToolName:   "load_key",
+				DistinctID: "user_1",
+				Intent:     test.value,
+				Parameters: map[string]any{"body": test.value},
+			}))
+			props := requireCapture(t, client.messages[0]).Properties
+			assert.NotContains(t, props[propertyIntent], bodyLine)
+			assert.NotContains(t, props[propertyParameters].(map[string]any)["body"], bodyLine)
+		})
+	}
+}
