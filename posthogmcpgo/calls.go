@@ -67,8 +67,12 @@ type callStart struct {
 	asked *atomic.Bool
 	// end finishes the call's session, once: from the handler middleware when
 	// the handler returns or panics, else from the hooks for a call the
-	// handler never ran, such as one that failed validation.
+	// handler never ran, such as one that failed validation, or when the
+	// request's context ends for a call that neither of them saw end.
 	end func()
+	// handled stops the request's context from ending the call, once the
+	// handler middleware ends it instead.
+	handled func() bool
 }
 
 func newCallStart(end func()) callStart {
