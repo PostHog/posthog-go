@@ -62,10 +62,7 @@ func redactKnownSecrets(value string) string {
 }
 
 // boundedRunes is sanitize over no more of value than limit and a margin, cut to
-// limit. A match split by the cut at limit is whole in the longer scan, and one
-// split by the cut at the margin lies past the shorter scan, so what the two have
-// in common holds neither. A credential that only its own end would show, and
-// whose end no scan reaches, is dropped with the rest of its word.
+// limit, as keptByBothScans says.
 func boundedRunes(value string, limit int, sanitize func(string) string) string {
 	if isBinaryBlob(value) {
 		return binaryRedactedValue
@@ -74,11 +71,23 @@ func boundedRunes(value string, limit int, sanitize func(string) string) string 
 	if len(head) == len(value) {
 		return truncateRunes(sanitize(value), limit)
 	}
-	if start, open := unfinishedCredential(value, len(head)); open && start < len(prefixRunes(value, limit)) {
-		return truncateRunes(sanitize(head[:start])+redactedValue+truncationSuffix, limit)
+	return truncateRunes(keptByBothScans(value, head, prefixRunes(value, limit), sanitize)+truncationSuffix, limit)
+}
+
+// keptByBothScans is what sanitize keeps of value when head and atLimit, two
+// prefixes of it, are scanned instead of the whole. A match split by the cut at
+// atLimit is whole in the longer scan, and one split by the cut at head lies past
+// the shorter scan, so what the two have in common holds neither. That holds only
+// for a match no longer than the margin between the cuts. A credential that only
+// its own end shows, and whose word starts inside atLimit and runs past head, is
+// dropped with the rest of its word, and the text before that word is still
+// compared with the longer scan, so a match crossing into the word drops too.
+func keptByBothScans(value, head, atLimit string, sanitize func(string) string) string {
+	withMargin := sanitize(head)
+	if start, open := unfinishedCredential(value, len(head)); open && start < len(atLimit) {
+		return commonPrefix(withMargin, sanitize(head[:start])) + redactedValue
 	}
-	kept := commonPrefix(sanitize(head), sanitize(prefixRunes(value, limit)))
-	return truncateRunes(kept+truncationSuffix, limit)
+	return commonPrefix(withMargin, sanitize(atLimit))
 }
 
 // unfinishedCredential reports where the word running past end starts, and

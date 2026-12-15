@@ -529,12 +529,9 @@ func isSecretWord(word string) bool {
 
 // boundedFreeText is sanitizeFreeText cut to limit, at a cost that follows the
 // limit rather than the input. Text past limit plus a margin is cut before the
-// passes run, so it is redacted twice, cut there and cut at limit, and only
-// their common prefix is kept: a match split by the cut at limit is redacted in
-// the first result and raw in the second, and one split by the margin cut lies
-// past the end of the second, so neither reaches the event. Cutting once and
-// keeping the first limit bytes would let redactions that shrink the start pull
-// a split match into what is kept.
+// passes run, as keptByBothScans says. Cutting once and keeping the first limit
+// bytes would let redactions that shrink the start pull a split match into what
+// is kept.
 func boundedFreeText(value string, limit int) string {
 	if len(value) <= limit+scanMarginBytes {
 		return truncateUTF8(sanitizeFreeText(value), limit)
@@ -542,42 +539,9 @@ func boundedFreeText(value string, limit int) string {
 	if isBinaryBlob(value) {
 		return binaryRedactedValue
 	}
-	withMargin := sanitizeFreeText(prefixUTF8(value, limit+scanMarginBytes))
-	atLimit := sanitizeFreeText(prefixUTF8(value, limit))
-	kept := withoutOpenURLAuthority(commonPrefix(withMargin, atLimit))
+	head := prefixUTF8(value, limit+scanMarginBytes)
+	kept := keptByBothScans(value, head, prefixUTF8(value, limit), sanitizeFreeText)
 	return truncateUTF8(kept+truncationSuffix, limit)
-}
-
-// withoutOpenURLAuthority drops a trailing URL whose authority runs to the end
-// of value. Both scans cut before such a URL's `@` can show, so neither redacted
-// its user info, and agreeing on a prefix that stops inside an authority proves
-// nothing about the part past the cut. The URL sanitizer reads a query or
-// fragment value once decoded, so the last word is also checked once decoded,
-// and an encoded URL opened there drops the whole word.
-func withoutOpenURLAuthority(value string) string {
-	if start, open := openURLAuthority(value); open {
-		return value[:start]
-	}
-	wordStart := 0
-	if space := strings.LastIndexFunc(value, isPythonSpace); space >= 0 {
-		_, size := utf8.DecodeRuneInString(value[space:])
-		wordStart = space + size
-	}
-	if _, open := openURLAuthority(string(percentDecode(value[wordStart:]))); open {
-		return value[:wordStart]
-	}
-	return value
-}
-
-// openURLAuthority reports where the last URL in value starts and whether its
-// authority runs to the end of value.
-func openURLAuthority(value string) (start int, open bool) {
-	starts := urlAuthorityOpening.FindAllStringIndex(value, -1)
-	if len(starts) == 0 {
-		return 0, false
-	}
-	last := starts[len(starts)-1]
-	return last[0], !urlAuthorityEnd.MatchString(value[last[1]:])
 }
 
 func commonPrefix(a, b string) string {
