@@ -819,3 +819,20 @@ func TestCaptureToolCallRedactsTheBodyOfAQuotedPrivateKeyBlock(t *testing.T) {
 		})
 	}
 }
+
+// A key block whose header and footer sit in different JSON strings takes the
+// brackets between them, so the JSON pass reads members before blocks go.
+func TestCaptureToolCallRedactsACredentialArrayBeforeAKeyBlock(t *testing.T) {
+	value := `{"token":["hunter2","` + pemLine("BEGIN", "") + `"],"note":"` + pemLine("END", "") + `"}`
+	client := &fakeEnqueueClient{}
+	require.NoError(t, New(client).CaptureToolCall(context.Background(), ToolCall{
+		ToolName:   "load_key",
+		DistinctID: "user_1",
+		Intent:     value,
+		Parameters: map[string]any{"body": value},
+	}))
+	props := requireCapture(t, client.messages[0]).Properties
+	want := `{"token":"[redacted]","note":"` + pemLine("END", "") + `"}`
+	assert.Equal(t, want, props[propertyIntent])
+	assert.Equal(t, want, props[propertyParameters].(map[string]any)["body"])
+}
