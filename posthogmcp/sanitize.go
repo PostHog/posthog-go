@@ -474,7 +474,7 @@ func isBinaryBlob(value string) bool {
 // spaces, so the words on either side of it are still judged apart, and a key
 // glued to a block cannot hide in a word too long to scan.
 func redactCredentials(value string) string {
-	value = pemBlockPattern.ReplaceAllString(value, keyBlockSentinel)
+	value = pemBlockPattern.ReplaceAllString(redactJSONMembersBeforeKeyBlocks(value), keyBlockSentinel)
 	value = postHogTokenPattern.ReplaceAllString(redactSensitiveJSONMembers(value), redactedValue)
 	pieces := strings.Split(value, keyBlockSentinel)
 	for i, piece := range pieces {
@@ -486,11 +486,27 @@ func redactCredentials(value string) string {
 // redactSensitiveJSONMembers replaces the value of each JSON member whose
 // decoded key is sensitive with "[redacted]", keeping the JSON valid.
 func redactSensitiveJSONMembers(value string) string {
+	return redactJSONMembers(value, func(string) bool { return true })
+}
+
+// redactJSONMembersBeforeKeyBlocks is the JSON pass on text that still holds
+// its key blocks. A block whose header and footer sit in different strings
+// takes the brackets between them, so a credential array before it is
+// redacted here first. A string that opens a block is left to the block pass,
+// which takes the block whole even when the string stops at a raw newline.
+func redactJSONMembersBeforeKeyBlocks(value string) string {
+	return redactJSONMembers(value, func(member string) bool {
+		return !strings.HasPrefix(member, `"`) || !pemBlockPattern.MatchString(member)
+	})
+}
+
+// redactJSONMembers redacts each sensitive member whose value redacts accepts.
+func redactJSONMembers(value string, redacts func(member string) bool) string {
 	var result strings.Builder
 	last := 0
 	for _, match := range jsonMemberPattern.FindAllStringSubmatchIndex(value, -1) {
 		prefixEnd, keyStart, keyEnd := match[3], match[4], match[5]
-		if !sensitiveKeyPattern.MatchString(decodeJSONKey(value[keyStart:keyEnd])) {
+		if !sensitiveKeyPattern.MatchString(decodeJSONKey(value[keyStart:keyEnd])) || !redacts(value[prefixEnd:match[1]]) {
 			continue
 		}
 		result.WriteString(value[last:prefixEnd])
