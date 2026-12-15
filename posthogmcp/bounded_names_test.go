@@ -44,6 +44,7 @@ func TestBoundedName(t *testing.T) {
 		{"a URL password", "https://svc:hunter2@host/a", "https://%5Bredacted%5D@host/a"},
 		{"a JSON member", `{"password": "hunter2"}`, `{"password": "[redacted]"}`},
 		{"a private key", fakePrivateKey(""), "[redacted]"},
+		{"a PGP private key", "-----BEGIN PGP PRIVATE " + "KEY BLOCK-----\nnot-a-key\n-----END PGP PRIVATE " + "KEY BLOCK-----", "[redacted]"},
 		{"256 characters", strings.Repeat("字", 256), strings.Repeat("字", 256)},
 		{"257 characters", strings.Repeat("字", 257), strings.Repeat("字", 253) + "..."},
 		{"a long name", strings.Repeat("k", 5_000), strings.Repeat("k", 253) + "..."},
