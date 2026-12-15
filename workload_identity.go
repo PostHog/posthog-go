@@ -285,8 +285,18 @@ func newWorkloadTokenSource(c Config, httpClient http.Client) *workloadTokenSour
 		onExchange:      c.WorkloadIdentity.OnExchange,
 		now:             c.now,
 		random:          rand.Float64,
-		exchangeTimeout: workloadExchangeTimeout,
+		exchangeTimeout: workloadExchangeTimeoutFor(c),
 	}
+}
+
+// workloadExchangeTimeoutFor caps the exchange at FeatureFlagRequestTimeout.
+// Flag evaluation waits for the first definitions load, so a slow token source
+// or exchange must not hold it longer than a definitions request could.
+func workloadExchangeTimeoutFor(c Config) time.Duration {
+	if c.FeatureFlagRequestTimeout <= 0 {
+		return workloadExchangeTimeout
+	}
+	return min(workloadExchangeTimeout, c.FeatureFlagRequestTimeout)
 }
 
 // accessToken returns the cached token, or exchanges for a new one when the
@@ -319,6 +329,15 @@ func (s *workloadTokenSource) accessToken(ctx context.Context) (string, error) {
 
 	s.mu.Lock()
 	s.inflight = nil
+	if werr != nil && ctx.Err() != nil {
+		// The caller gave up on the exchange, such as a client shutting down,
+		// so nothing failed: it is not logged, reported to OnExchange, or
+		// backed off.
+		call.err = ctx.Err()
+		close(call.done)
+		s.mu.Unlock()
+		return "", call.err
+	}
 	now = s.now()
 	var event WorkloadExchangeEvent
 	var logError bool
@@ -419,10 +438,10 @@ func (s *workloadTokenSource) setToken(token string, lifetime time.Duration, iss
 	s.refreshAt = s.expiresAt.Add(-margin - jitter)
 }
 
-// dropUnauthorized decides what the definitions request does after PostHog
-// refused token with a 401, and reports whether it may send the request once
-// more with the token accessToken returns next. It follows the spec's steps in
-// order:
+// retryAfterUnauthorized decides what the definitions request does after
+// PostHog refused token with a 401, and reports whether it may send the
+// request once more with the token accessToken returns next. It follows the
+// spec's steps in order:
 //
 //  1. The cached token is valid and is not token: retry with it, no exchange.
 //  2. An exchange is in flight: drop token if cached, retry after it.
@@ -435,7 +454,7 @@ func (s *workloadTokenSource) setToken(token string, lifetime time.Duration, iss
 //
 // Only step 5 starts the window, so a retry that costs no exchange never
 // delays the exchange a later 401 needs.
-func (s *workloadTokenSource) dropUnauthorized(token string) bool {
+func (s *workloadTokenSource) retryAfterUnauthorized(token string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
