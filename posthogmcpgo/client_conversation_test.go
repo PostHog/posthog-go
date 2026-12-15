@@ -324,8 +324,7 @@ func TestAReplayedTokenKeepsItsClientOnAStatelessServer(t *testing.T) {
 	const token = "eyJzaWQiOiJzZXNfeCIsImNuIjoiQ29kZXgiLCJjdiI6IjAuNTAuMCIsInB2IjoiMjAyNS0wNi0xOCJ9"
 	queue := &fakeQueue{}
 	s := newInstrumentedServer(queue, weatherTool(), &weatherHandler{})
-	httpServer := server.NewTestStreamableHTTPServer(s, server.WithStateLess(true))
-	t.Cleanup(httpServer.Close)
+	httpServer := newStreamableHTTPServer(t, s, server.WithStateLess(true))
 
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, httpServer.URL+"/mcp", strings.NewReader(
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"weather","arguments":{"city":"Melbourne"}}}`))
