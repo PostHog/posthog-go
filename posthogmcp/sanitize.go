@@ -25,6 +25,9 @@ const (
 	// What a cut can leave of a bare array item: a sign, or the start of a
 	// literal. An array cut there still runs to the end of the text.
 	jsonCutArrayItem = `(?:t(?:ru?)?|f(?:a(?:ls?)?)?|n(?:ul?)?|-)`
+	// A private-use character no detector matches. One already in the text is
+	// redacted like a key block, which only over-redacts.
+	keyBlockSentinel = "\uE000"
 )
 
 var (
@@ -464,9 +467,20 @@ func isBinaryBlob(value string) bool {
 // redactCredentials runs before the URL pass, because rewriting a URL changes
 // the text these detectors match: it percent-encodes the `/` in front of a
 // `?ref=/phx_...` token, and can grow a word past the known-format scan window.
+//
+// Key blocks go first, so a block under a credential key is gone whole before
+// the JSON pass stops at its first raw newline. A block stands in as
+// keyBlockSentinel until the word-level detectors have run: its markers held
+// spaces, so the words on either side of it are still judged apart, and a key
+// glued to a block cannot hide in a word too long to scan.
 func redactCredentials(value string) string {
-	value = redactSensitiveJSONMembers(value)
-	return redactSecretTokens(postHogTokenPattern.ReplaceAllString(value, redactedValue))
+	value = pemBlockPattern.ReplaceAllString(value, keyBlockSentinel)
+	value = postHogTokenPattern.ReplaceAllString(redactSensitiveJSONMembers(value), redactedValue)
+	pieces := strings.Split(value, keyBlockSentinel)
+	for i, piece := range pieces {
+		pieces[i] = redactSecretTokens(piece)
+	}
+	return strings.Join(pieces, redactedValue)
 }
 
 // redactSensitiveJSONMembers replaces the value of each JSON member whose
@@ -480,7 +494,7 @@ func redactSensitiveJSONMembers(value string) string {
 			continue
 		}
 		result.WriteString(value[last:prefixEnd])
-		result.WriteString(`"` + redactedValue + `"`)
+		result.WriteString(`"` + memberMarker(value[prefixEnd:match[1]]) + `"`)
 		last = match[1]
 	}
 	if last == 0 {
@@ -488,6 +502,16 @@ func redactSensitiveJSONMembers(value string) string {
 	}
 	result.WriteString(value[last:])
 	return result.String()
+}
+
+// memberMarker replaces a sensitive member's value. A value that held a key
+// block keeps its sentinel, which redactCredentials turns into the same marker
+// after judging the words on either side of it apart.
+func memberMarker(member string) string {
+	if strings.Contains(member, keyBlockSentinel) {
+		return keyBlockSentinel
+	}
+	return redactedValue
 }
 
 func decodeJSONKey(key string) string {

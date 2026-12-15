@@ -10,7 +10,6 @@ import (
 // Limits count characters.
 
 var (
-	pemBlockPattern = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|\z)`)
 	// The escape in front of a key that follows encoded text, as in `%3Dsk-...` or `\nsk-...`.
 	escapeBeforeKey = regexp.MustCompile(`(?:%[0-9A-Fa-f]{2}|\\[a-z])\z`)
 	// No URL contains these, so they end the word a credential is in.
