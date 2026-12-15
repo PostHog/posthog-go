@@ -1902,7 +1902,7 @@ const (
 ```
 
 ```go
-const Version = "2.18.2"
+const Version = "2.18.3"
 ```
 
 Version of the client.
@@ -3674,7 +3674,7 @@ NewProperties creates an empty Properties map for fluent construction.
 func SlogAttrsAsProperties(_ context.Context, r slog.Record) Properties
 ```
 
-SlogAttrsAsProperties is a convenience implementation of the fn passed to WithPropertiesFn. It copies every slog.Record attribute into a Properties map, resolving LogValuer values and converting groups to nested maps.
+SlogAttrsAsProperties is a convenience implementation of the fn passed to WithPropertiesFn. It copies every slog.Record attribute into a Properties map, resolving LogValuer values and converting groups to nested maps. SlogCaptureHandler passes a record that also holds the attributes added with logger.With, nested under the groups opened with logger.WithGroup, after the log call's own attributes.
 
 Usage: posthog.WithPropertiesFn(posthog.SlogAttrsAsProperties)
 
@@ -3952,7 +3952,7 @@ Handle forwards the record to the wrapped handler and captures qualifying record
 func (h *SlogCaptureHandler) WithAttrs(attrs []slog.Attr) slog.Handler
 ```
 
-WithAttrs returns a handler with attrs applied to the wrapped handler.
+WithAttrs returns a handler with attrs applied to the wrapped handler. Captured exceptions also see attrs, nested under the handler's open groups.
 
 #### `SlogCaptureHandler.WithGroup`
 
