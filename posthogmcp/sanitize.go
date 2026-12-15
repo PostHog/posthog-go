@@ -22,6 +22,9 @@ const (
 	// swallowing prose up to the next quote.
 	jsonStringValue = `"(?:[^"\\\n]|\\.)*(?:"|\\?(?m:$))`
 	jsonScalarValue = jsonStringValue + `|-?\d[\d.eE+-]*|true|false`
+	// What a cut can leave of a bare array item: a sign, or the start of a
+	// literal. An array cut there still runs to the end of the text.
+	jsonCutArrayItem = `(?:t(?:ru?)?|f(?:a(?:ls?)?)?|n(?:ul?)?|-)`
 )
 
 var (
@@ -33,7 +36,7 @@ var (
 	// a sensitive key is a member inside a string instead of a map key. The key
 	// is decoded before matching, so `"pass\u0077ord"` counts. Values that nest
 	// objects, and JSON inside a JSON string, are out of scope.
-	jsonMemberPattern = regexp.MustCompile(`("((?:[^"\\\n]|\\.)*)"\s*:\s*)(?:` + jsonScalarValue + `|\[(?:\s*(?:` + jsonScalarValue + `|null)\s*,?)*\s*(?:\]|$))`)
+	jsonMemberPattern = regexp.MustCompile(`("((?:[^"\\\n]|\\.)*)"\s*:\s*)(?:` + jsonScalarValue + `|\[(?:\s*(?:` + jsonScalarValue + `|null)\s*,?)*\s*(?:\]|` + jsonCutArrayItem + `?\n?$))`)
 	base64DataPrefix  = regexp.MustCompile(`(?i)^data:[^,\s]*;base64,`)
 	// A data URL header that runs past the whole sample: its encoding is
 	// unknown, so it is treated as binary rather than read from unbounded text.
