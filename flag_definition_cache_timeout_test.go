@@ -184,6 +184,14 @@ func TestFlagDefinitionCacheShouldFetchGetsADeadline(t *testing.T) {
 	require.True(t, hasDeadline)
 }
 
+func TestCacheProviderCallsAcquireRespectsAnExpiredDeadline(t *testing.T) {
+	var calls cacheProviderCalls
+	require.False(t, calls.acquire(time.Now().Add(-time.Millisecond)),
+		"an idle provider is not claimed once the deadline has passed")
+	require.True(t, calls.acquire(time.Time{}))
+	calls.release()
+}
+
 func TestFlagDefinitionCacheResultAfterDeadlineIsIgnored(t *testing.T) {
 	poller := &FeatureFlagsPoller{cacheProviderTimeout: time.Millisecond}
 

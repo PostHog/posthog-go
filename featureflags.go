@@ -1479,6 +1479,10 @@ func (calls *cacheProviderCalls) acquire(waitUntil time.Time) bool {
 		calls.mu.Lock()
 		active := calls.active
 		if active == nil {
+			if !waitUntil.IsZero() && !time.Now().Before(waitUntil) {
+				calls.mu.Unlock()
+				return false
+			}
 			calls.active = make(chan struct{})
 			calls.mu.Unlock()
 			return true
