@@ -233,7 +233,9 @@ A handle the agent sends is used only if it is a UUIDv7. It becomes
 `$mcp_conversation_id`, and `$session_id` is derived from it the way every
 PostHog MCP SDK derives it. A new handle the result cannot carry, as on a
 handler error, is not recorded, and `$mcp_response` is the result the tool
-returned, without the handle.
+returned, without the handle. A round that asks for input carries no new
+handle: the retry that ends the call does. A round names a handle the agent
+echoed, so it stays in its call's conversation.
 
 A client conversation id outranks a handle, and an echoed handle outranks a
 transport session. ChatGPT sends one on every call,
