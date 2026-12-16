@@ -325,8 +325,9 @@ type FeatureFlagsPoller struct {
 	// Logger receives poller warnings and errors.
 	Logger Logger
 	// Endpoint is the PostHog API host used by the poller.
-	Endpoint      string
-	http          http.Client
+	Endpoint string
+	http     http.Client
+	// nextPollTick is nil when automatic polling is disabled.
 	nextPollTick  func() time.Duration
 	flagTimeout   time.Duration
 	decider       decider
@@ -940,7 +941,8 @@ func newStoppedFeatureFlagsPoller(
 		return nil, fmt.Errorf("creating local evaluation URL - %w", err)
 	}
 
-	if nextPollTick == nil {
+	// A nil nextPollTick with a negative pollingInterval disables automatic polling.
+	if nextPollTick == nil && pollingInterval >= 0 {
 		nextPollTick = func() time.Duration { return pollingInterval }
 	}
 
@@ -982,28 +984,36 @@ func (poller *FeatureFlagsPoller) run() {
 	close(poller.firstFeatureFlagRequestFinished)
 
 	var timer *time.Timer
+	stopTimer := func() {
+		if timer != nil {
+			timer.Stop()
+			timer = nil
+		}
+	}
 	for {
-		if timer == nil {
-			timer = time.NewTimer(poller.nextPollTick())
+		var tick <-chan time.Time
+		if poller.nextPollTick != nil {
+			if timer == nil {
+				timer = time.NewTimer(poller.nextPollTick())
+			}
+			tick = timer.C
 		}
 		select {
 		case <-poller.shutdown:
-			timer.Stop()
+			stopTimer()
 			poller.shutdownCacheProvider(poller.shutdownCtx)
 			return
 		case req := <-poller.forceReload:
-			timer.Stop()
-			timer = nil
+			stopTimer()
 			req.finish(poller.fetchNewFeatureFlags())
 		case <-poller.resume:
 			// Keep the running timer unless a poll was skipped, so frequent
 			// Disable/Enable calls cannot keep postponing the next poll.
 			if !poller.paused.Load() && poller.skippedPoll.Swap(false) {
-				timer.Stop()
-				timer = nil
+				stopTimer()
 				_ = poller.fetchNewFeatureFlags()
 			}
-		case <-timer.C:
+		case <-tick:
 			timer = nil
 			if poller.paused.Load() {
 				poller.skippedPoll.Store(true)

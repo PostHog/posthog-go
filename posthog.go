@@ -414,7 +414,7 @@ func NewWithConfig(apiKey string, config Config) (cli Client, err error) {
 			c.Config.secretKeyHost(),
 			c.secretKeyHTTP,
 			c.DefaultFeatureFlagsPollingInterval,
-			c.NextFeatureFlagsPollingTick,
+			c.Config.featureFlagsPollTick(),
 			c.FeatureFlagRequestTimeout,
 			c.decider,
 			c.Config.GetDisableGeoIP(),

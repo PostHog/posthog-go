@@ -20,7 +20,9 @@ const (
 
 	DefaultInterval = 5 * time.Second
 
-	DefaultFeatureFlagsPollingInterval = 5 * time.Minute
+	DefaultFeatureFlagsPollingInterval = 30 * time.Second
+
+	FeatureFlagsPollingDisabled time.Duration = -1
 
 	DefaultFeatureFlagRequestTimeout = 3 * time.Second
 
