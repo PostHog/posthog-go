@@ -1538,18 +1538,17 @@ func callCacheProvider[T any](poller *FeatureFlagsPoller, parent context.Context
 			results <- result
 		}()
 		result.value, result.err = call(ctx)
+		if deadline, _ := ctx.Deadline(); result.err == nil && !time.Now().Before(deadline) {
+			// A result produced after the deadline must not override the timeout fallback.
+			result = cacheProviderResult[T]{err: context.DeadlineExceeded}
+		}
 	}()
 
 	select {
 	case result := <-results:
 		return result.value, result.err
 	case <-ctx.Done():
-		select {
-		case result := <-results:
-			return result.value, result.err
-		default:
-			return zero, ctx.Err()
-		}
+		return zero, ctx.Err()
 	}
 }
 

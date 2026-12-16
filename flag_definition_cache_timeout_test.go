@@ -184,6 +184,26 @@ func TestFlagDefinitionCacheShouldFetchGetsADeadline(t *testing.T) {
 	require.True(t, hasDeadline)
 }
 
+func TestFlagDefinitionCacheResultAfterDeadlineIsIgnored(t *testing.T) {
+	poller := &FeatureFlagsPoller{cacheProviderTimeout: time.Millisecond}
+
+	// Which select branch wins is random, so repeat to cover the result arriving
+	// just as the deadline passes.
+	for i := 0; i < 200; i++ {
+		fetch, err := callCacheProvider(poller, context.Background(), time.Time{}, func(ctx context.Context) (bool, error) {
+			// Finish just after the deadline, before the waiting select notices it.
+			deadline, _ := ctx.Deadline()
+			for time.Now().Before(deadline) {
+			}
+			return false, nil
+		})
+		require.ErrorIs(t, err, context.DeadlineExceeded, "attempt %d", i)
+		require.False(t, fetch)
+		require.True(t, poller.cacheProviderCalls.acquire(time.Now().Add(5*time.Second)))
+		poller.cacheProviderCalls.release()
+	}
+}
+
 func TestFlagDefinitionCacheGetTimeoutKeepsLoadedDefinitions(t *testing.T) {
 	provider := newStuckFlagDefinitionCache(t)
 	provider.shouldFetch = true
@@ -234,10 +254,9 @@ func TestFlagDefinitionCacheAbandonedCallBlocksOverlappingCalls(t *testing.T) {
 	require.True(t, logger.contains("ShouldFetchFlagDefinitions", "earlier call"))
 
 	provider.unblock()
-	require.Eventually(t, func() bool {
-		shouldFetchCalls, _, _, _ := provider.calls()
-		return shouldFetchCalls == 1
-	}, 5*time.Second, time.Millisecond)
+	require.True(t, poller.cacheProviderCalls.acquire(time.Now().Add(5*time.Second)),
+		"the stuck call releases the provider once it returns")
+	poller.cacheProviderCalls.release()
 
 	fetchWithin(t, poller)
 	_, _, _, published = provider.calls()
