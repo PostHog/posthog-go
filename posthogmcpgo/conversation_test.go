@@ -325,8 +325,7 @@ func TestAHandleFreeListingKeepsLargeIntegers(t *testing.T) {
 		func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return mcp.NewToolResultText("ok"), nil
 		})
-	httpServer := server.NewTestStreamableHTTPServer(s, server.WithStateLess(true))
-	t.Cleanup(httpServer.Close)
+	httpServer := newStreamableHTTPServer(t, s, server.WithStateLess(true))
 	req, err := http.NewRequest(http.MethodPost, httpServer.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 	require.NoError(t, err)
 	req.Header.Set("User-Agent", chatGPTUserAgent)
