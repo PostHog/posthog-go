@@ -254,6 +254,24 @@ func TestInputRequiredRoundCarriesNoConversationHandle(t *testing.T) {
 	}
 }
 
+func TestInputRequiredWithAnEchoedHandleSharesTheCallsSession(t *testing.T) {
+	for name, hooksReplaced := range map[string]bool{"from the call hooks": false, "from middleware": true} {
+		t.Run(name, func(t *testing.T) {
+			queue := &fakeQueue{}
+			c := newRPCClient(t, newRoundServer(queue, askingHandler(t, "confirm"), hooksReplaced))
+
+			require.Contains(t, c.callEchoing(echoedHandle, nil), opaqueState, "the client received the round")
+			c.callEchoing(echoedHandle, accept("confirm"))
+
+			round := queue.captures("$mcp_input_required")[0].Properties
+			call := queue.onlyToolCall(t)
+			assert.Equal(t, echoedHandle, round["$mcp_conversation_id"])
+			assert.Equal(t, "conversation", round["$mcp_session_source"])
+			assert.Equal(t, call["$session_id"], round["$session_id"])
+		})
+	}
+}
+
 func TestInputRequiredRecordsTheFirstChoiceOnASecondRound(t *testing.T) {
 	queue := &fakeQueue{}
 	c := newRPCClient(t, newRoundServer(queue, askingHandler(t, "confirm", "type_name"), false))
