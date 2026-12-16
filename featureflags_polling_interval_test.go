@@ -180,3 +180,179 @@ func TestFeatureFlagsPollingDisabledFailedLoadDoesNotStartPolling(t *testing.T) 
 	require.Equal(t, int64(2), polls.Load(), "only the initial load and the manual reload fetch")
 	require.NoError(t, client.Close())
 }
+
+func TestDisableFeatureFlagsPollingLogsOneWarning(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(cachedFlagDefinitions))
+	}))
+	defer server.Close()
+
+	for _, disabled := range []bool{true, false} {
+		logger := &recordingLogger{}
+		client, err := NewWithConfig("test-api-key", Config{
+			Endpoint:                   server.URL,
+			SecretKey:                  "phs_test",
+			Logger:                     logger,
+			DisableFeatureFlagsPolling: disabled,
+		})
+		require.NoError(t, err)
+		require.NoError(t, client.Close())
+
+		var polling []string
+		for _, w := range logger.warnings() {
+			if strings.Contains(w, "polling is disabled") {
+				polling = append(polling, w)
+			}
+		}
+		if !disabled {
+			require.Empty(t, polling)
+			continue
+		}
+		require.Len(t, polling, 1)
+		require.Contains(t, polling[0], "ReloadFeatureFlags")
+	}
+}
+
+func newPollingDisabledRetryClient(t *testing.T, clock *fakeClock, ok *atomic.Bool) (Client, *atomic.Int64) {
+	t.Helper()
+	var polls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/flags/definitions") {
+			polls.Add(1)
+			if !ok.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write([]byte(cachedFlagDefinitions))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+
+	client, err := NewWithConfig("test-api-key", Config{
+		Endpoint:                   server.URL,
+		SecretKey:                  "phs_test",
+		Logger:                     testLogger{},
+		DisableFeatureFlagsPolling: true,
+		now:                        clock.now,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	return client, &polls
+}
+
+func readLocalFlag(client Client) (interface{}, error) {
+	return client.GetFeatureFlag(FeatureFlagPayload{
+		Key: "cached-flag", DistinctId: "user-1", OnlyEvaluateLocally: true, SendFeatureFlagEvents: Ptr(false),
+	})
+}
+
+func requirePolls(t *testing.T, polls *atomic.Int64, want int64, msg string) {
+	t.Helper()
+	require.Eventually(t, func() bool { return polls.Load() == want }, time.Second, time.Millisecond, msg)
+	time.Sleep(20 * time.Millisecond)
+	require.Equal(t, want, polls.Load(), msg)
+}
+
+func TestFeatureFlagsPollingDisabledRetriesFailedLoadOnReadWithBackoff(t *testing.T) {
+	clock := newFakeClock()
+	var ok atomic.Bool
+	client, polls := newPollingDisabledRetryClient(t, clock, &ok)
+
+	for i := 0; i < 20; i++ {
+		_, err := readLocalFlag(client)
+		require.Error(t, err, "a read during the backoff behaves as not loaded")
+	}
+	requirePolls(t, polls, 1, "reads within the first 5s do not retry")
+
+	clock.advance(5 * time.Second)
+	_, _ = readLocalFlag(client)
+	requirePolls(t, polls, 2, "a read after 5s retries once")
+
+	clock.advance(5 * time.Second)
+	_, _ = readLocalFlag(client)
+	requirePolls(t, polls, 2, "the backoff doubled to 10s")
+
+	clock.advance(5 * time.Second)
+	_, _ = readLocalFlag(client)
+	requirePolls(t, polls, 3, "a read 10s after the second failure retries")
+
+	// Backoff doubles to 20s, 40s, then stays at 60s.
+	for _, wait := range []time.Duration{20 * time.Second, 40 * time.Second, 60 * time.Second, 60 * time.Second} {
+		clock.advance(wait - time.Second)
+		_, _ = readLocalFlag(client)
+		want := polls.Load()
+		requirePolls(t, polls, want, "no retry before the backoff ends")
+		clock.advance(time.Second)
+		_, _ = readLocalFlag(client)
+		requirePolls(t, polls, want+1, "a retry once the backoff ends")
+	}
+}
+
+func TestFeatureFlagsPollingDisabledSuccessfulRetryStopsReadLoads(t *testing.T) {
+	clock := newFakeClock()
+	var ok atomic.Bool
+	client, polls := newPollingDisabledRetryClient(t, clock, &ok)
+	_, err := readLocalFlag(client)
+	require.Error(t, err)
+	requirePolls(t, polls, 1, "only the initial load")
+
+	ok.Store(true)
+	clock.advance(5 * time.Second)
+	_, _ = readLocalFlag(client)
+	requirePolls(t, polls, 2, "a read after 5s retries")
+	value, err := readLocalFlag(client)
+	require.NoError(t, err)
+	require.Equal(t, true, value, "the retried definitions evaluate locally")
+
+	ok.Store(false)
+	clock.advance(30 * time.Minute)
+	_, _ = readLocalFlag(client)
+	requirePolls(t, polls, 2, "reads never load again after a success")
+}
+
+func TestFeatureFlagsPollingDisabledManualReloadIgnoresBackoffAndEndsRetries(t *testing.T) {
+	clock := newFakeClock()
+	var ok atomic.Bool
+	client, polls := newPollingDisabledRetryClient(t, clock, &ok)
+	_, _ = readLocalFlag(client)
+
+	require.Error(t, client.(FlagReloader).ReloadFeatureFlagsWithContext(context.Background()))
+	require.Equal(t, int64(2), polls.Load(), "a manual reload is not limited by the backoff")
+
+	ok.Store(true)
+	require.NoError(t, client.(FlagReloader).ReloadFeatureFlagsWithContext(context.Background()))
+	ok.Store(false)
+	clock.advance(time.Hour)
+	value, err := readLocalFlag(client)
+	require.NoError(t, err)
+	require.Equal(t, true, value)
+	requirePolls(t, polls, 3, "a successful manual reload ends read retries")
+}
+
+func TestFeatureFlagsPollingEnabledReadsDoNotRetryFailedLoad(t *testing.T) {
+	clock := newFakeClock()
+	var polls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/flags/definitions") {
+			polls.Add(1)
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+
+	client, err := NewWithConfig("test-api-key", Config{
+		Endpoint:  server.URL,
+		SecretKey: "phs_test",
+		Logger:    testLogger{},
+		now:       clock.now,
+	})
+	require.NoError(t, err)
+	defer func() { _ = client.Close() }()
+
+	_, _ = readLocalFlag(client)
+	clock.advance(time.Minute)
+	_, _ = readLocalFlag(client)
+	requirePolls(t, &polls, 1, "reads do not load while polling is enabled")
+}
