@@ -37,6 +37,13 @@ func serialized(t *testing.T, capture posthog.Capture) string {
 	return string(encoded)
 }
 
+// Built from pieces so no key literal lives in source.
+var vendorKey = "sk-" + "proj-" + strings.Repeat("Ab1", 12)
+
+func pgpLine(edge string) string {
+	return "-----" + edge + " PGP PRIVATE " + "KEY BLOCK-----"
+}
+
 func elicitation(params map[string]any) map[string]any {
 	return map[string]any{"method": "elicitation/create", "params": params}
 }
@@ -200,6 +207,21 @@ func TestCaptureInputRequiredRedactsRequests(t *testing.T) {
 		{
 			name:    "a quoted encoded url cut inside its host",
 			request: elicitation(map[string]any{"message": `see "https%3A%2F%2Fada%3Ahunter2%40` + strings.Repeat("h", 2_100) + `%2F" then ` + strings.Repeat("prose ", 300)}),
+			absent:  []string{"hunter2"},
+		},
+		{
+			name:    "a PGP private key in the method",
+			request: map[string]any{"method": pgpLine("BEGIN") + "\nnot-a-key\n" + pgpLine("END")},
+			want:    map[string]any{"method": "[redacted]"},
+		},
+		{
+			name:    "a vendor key glued to a PGP block in the message",
+			request: elicitation(map[string]any{"message": "prefix" + vendorKey + "\n" + pgpLine("BEGIN") + "\nnot-a-key\n" + pgpLine("END") + "\n" + strings.Repeat("x", 250)}),
+			absent:  []string{vendorKey},
+		},
+		{
+			name:    "a credential array before a PGP block that crosses strings in the message",
+			request: elicitation(map[string]any{"message": `{"token":["hunter2","` + pgpLine("BEGIN") + `"],"note":"` + pgpLine("END") + `"}`}),
 			absent:  []string{"hunter2"},
 		},
 		{
