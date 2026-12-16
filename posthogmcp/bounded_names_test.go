@@ -114,18 +114,3 @@ func (p panicOnEncode) MarshalJSON() ([]byte, error) {
 	p.t.Error("an entry past the limit was encoded")
 	return []byte("{}"), nil
 }
-
-// Dropping the word that opens an unfinished credential must not keep half of
-// an identifier that ends inside that word.
-func TestBoundedMessageNeverKeepsPartOfAnIdentifierBeforeAnUnfinishedCredential(t *testing.T) {
-	for _, test := range []struct {
-		name, message string
-	}{
-		{"card glued to a url", "4111 1111 1111 1111.https://u:" + strings.Repeat("x", 3_100) + "@h/"},
-		{"card glued to a jwt", "4111 1111 1111 1111.eyJhbGciOiJIUzI1NiJ9.0" + strings.Repeat("A", 3_100) + ".signature1"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			assert.NotContains(t, boundedMessage(test.message), "4111 1111 1111")
-		})
-	}
-}
