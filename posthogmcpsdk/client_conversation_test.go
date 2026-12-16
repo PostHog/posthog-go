@@ -3,6 +3,7 @@ package posthogmcpsdk
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -327,17 +328,165 @@ func TestAnonymousCustomEventsUseTheCallsDistinctID(t *testing.T) {
 	}
 }
 
-// go-sdk v1.8 and later read a 2026-07-28 request's own clientInfo, which can
-// name a different client than the session's initialize did.
-func TestClientConversationPrefersTheRequestsClientInfo(t *testing.T) {
-	req := &mcpsdk.CallToolRequest{Params: &mcpsdk.CallToolParamsRaw{Meta: mcpsdk.Meta{
-		"io.modelcontextprotocol/protocolVersion": "2026-07-28",
-		"io.modelcontextprotocol/clientInfo":      map[string]any{"name": "Visual Studio Code", "version": "1.105.0"},
-		"vscode.conversationId":                   "3f1c2b7e-8d4a-4c6b-9a1e-5f2d7c8b9a0e",
-	}}}
-	if _, ok := any(req).(interface{ ClientInfo() *mcpsdk.Implementation }); !ok {
-		t.Skip("this go-sdk version reads client info only from initialize")
+func TestRequestClient(t *testing.T) {
+	codexToken := "eyJzaWQiOiJzZXNfeCIsImNuIjoiQ29kZXgiLCJjdiI6IjAuNTAuMCIsInB2IjoiMjAyNS0xMS0yNSJ9"
+	for _, test := range []struct {
+		name   string
+		meta   mcpsdk.Meta
+		header http.Header
+		want   posthogmcp.Client
+	}{
+		{
+			name: "the request's _meta names its client",
+			meta: mcpsdk.Meta{"io.modelcontextprotocol/clientInfo": map[string]any{"name": "Visual Studio Code", "version": "1.105.0"}},
+			want: posthogmcp.Client{Name: "Visual Studio Code", Version: "1.105.0"},
+		},
+		{
+			name:   "a replayed session token names it, with the protocol header",
+			header: http.Header{"Mcp-Session-Id": {codexToken}, "Mcp-Protocol-Version": {"2025-06-18"}},
+			want:   posthogmcp.Client{Name: "Codex", Version: "0.50.0", ProtocolVersion: "2025-06-18"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			req := &mcpsdk.CallToolRequest{Params: &mcpsdk.CallToolParamsRaw{Meta: test.meta}}
+			if test.header != nil {
+				req.Extra = &mcpsdk.RequestExtra{Header: test.header}
+			}
+			assert.Equal(t, test.want, requestClient(req, test.meta))
+		})
 	}
-	assert.Equal(t, "Visual Studio Code", clientInfo(req).Name)
-	assert.Equal(t, vsCodeSession, clientConversation(req, req.Params.Meta).SessionID)
+}
+
+func TestAVSCodeIDIsReadWithTheRequestsOwnClientInfo(t *testing.T) {
+	meta := mcpsdk.Meta{
+		"io.modelcontextprotocol/clientInfo": map[string]any{"name": "Visual Studio Code"},
+		"vscode.conversationId":              "3f1c2b7e-8d4a-4c6b-9a1e-5f2d7c8b9a0e",
+	}
+	req := &mcpsdk.CallToolRequest{Params: &mcpsdk.CallToolParamsRaw{Meta: meta}}
+	assert.Equal(t, vsCodeSession, clientConversation(req, meta).SessionID)
+}
+
+func TestATransportSessionTokenGivesItsSessionUnchanged(t *testing.T) {
+	queue := &fakeQueue{}
+	server := mcpsdk.NewServer(
+		&mcpsdk.Implementation{Name: "test-server", Version: "1.0.0"},
+		&mcpsdk.ServerOptions{GetSessionID: func() string { return "eyJzaWQiOiJzZXNfZmlyc3QifQ" }},
+	)
+	Instrument(server, posthogmcp.New(queue), WithConversationID(false))
+	addWeatherTool(server, nil)
+	session := connectAs(t, server, "example-client/1.0", "http-client", true)
+	_, err := session.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "weather", Arguments: map[string]any{"city": "Melbourne"}})
+	require.NoError(t, err)
+
+	properties := queue.onlyToolCall(t)
+	assert.Equal(t, "ses_first", properties["$session_id"])
+	assert.Equal(t, "transport", properties["$mcp_session_source"])
+}
+
+// postStatelessToolCall sends one raw stateless tools/call so the test controls
+// exactly which headers and _meta reach the server, whatever the go-sdk client
+// would add for the protocol version it negotiated.
+func postStatelessToolCall(t *testing.T, server *mcpsdk.Server, header http.Header, params string) string {
+	t.Helper()
+	httpServer := httptest.NewServer(mcpsdk.NewStreamableHTTPHandler(
+		func(*http.Request) *mcpsdk.Server { return server },
+		&mcpsdk.StreamableHTTPOptions{Stateless: true},
+	))
+	t.Cleanup(httpServer.Close)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, httpServer.URL, strings.NewReader(
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":`+params+`}`))
+	require.NoError(t, err)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	for name, values := range header {
+		request.Header[name] = values
+	}
+	response, err := http.DefaultClient.Do(request)
+	require.NoError(t, err)
+	body, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, response.StatusCode, string(body))
+	return string(body)
+}
+
+const weatherParams = `{"name":"weather","arguments":{"city":"Melbourne"}}`
+
+func TestAReplayedSessionIdKeepsItsSessionOnAStatelessServer(t *testing.T) {
+	const fullToken = "eyJzaWQiOiAic2VzX2Z1bGwiLCAiY24iOiAidG9rZW4tY2xpZW50IiwgImN2IjogIjIuMC4wIiwgInB2IjogIjIwMjUtMDYtMTgifQ"
+	for name, test := range map[string]struct {
+		header     string
+		session    string
+		clientName any
+	}{
+		"a token":               {"eyJzaWQiOiJzZXNfZmlyc3QifQ", "ses_first", nil},
+		"a token with a client": {fullToken, "ses_full", "token-client"},
+		"a transport id":        {"session-123", "ses_346bdc9a6b5cb06913bb476a65021eb5", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			queue := &fakeQueue{}
+			server := newSessionlessServer()
+			Instrument(server, posthogmcp.New(queue), WithConversationID(false))
+			addWeatherTool(server, nil)
+			postStatelessToolCall(t, server, http.Header{"Mcp-Session-Id": {test.header}}, weatherParams)
+
+			properties := queue.onlyToolCall(t)
+			assert.Equal(t, test.session, properties["$session_id"])
+			assert.Equal(t, "transport", properties["$mcp_session_source"])
+			assert.Equal(t, test.clientName, properties["$mcp_client_name"])
+		})
+	}
+}
+
+func TestATokenCarriesItsClientOnAStatelessServerWithConversationsOn(t *testing.T) {
+	const fullToken = "eyJzaWQiOiAic2VzX2Z1bGwiLCAiY24iOiAidG9rZW4tY2xpZW50IiwgImN2IjogIjIuMC4wIiwgInB2IjogIjIwMjUtMDYtMTgifQ"
+	queue := &fakeQueue{}
+	server := newSessionlessServer()
+	Instrument(server, posthogmcp.New(queue))
+	addWeatherTool(server, nil)
+	body := postStatelessToolCall(t, server, http.Header{
+		"Mcp-Session-Id":       {fullToken},
+		"Mcp-Protocol-Version": {"2025-11-25"},
+	}, weatherParams)
+
+	assert.NotContains(t, body, "conversation_id", "no conversation handle is appended")
+	properties := queue.onlyToolCall(t)
+	assert.Equal(t, "ses_full", properties["$session_id"])
+	assert.Equal(t, "transport", properties["$mcp_session_source"])
+	assert.NotContains(t, properties, "$mcp_conversation_id")
+	assert.Equal(t, "token-client", properties["$mcp_client_name"])
+	assert.Equal(t, "2.0.0", properties["$mcp_client_version"])
+	assert.Equal(t, "2025-11-25", properties["$mcp_protocol_version"], "the Mcp-Protocol-Version header outranks the token's pv")
+}
+
+func TestARequestsMetaClientIsCapturedEndToEnd(t *testing.T) {
+	queue := &fakeQueue{}
+	server := newSessionlessServer()
+	Instrument(server, posthogmcp.New(queue), WithConversationID(false))
+	addWeatherTool(server, nil)
+	// go-sdk >= v1.8.0 requires the _meta protocolVersion to equal the
+	// Mcp-Protocol-Version header (SEP-2575), and every version rejects a header
+	// version it does not support, so both carry the same supported version.
+	postStatelessToolCall(t, server, http.Header{
+		"Mcp-Session-Id":       {"session-123"},
+		"Mcp-Protocol-Version": {"2025-11-25"},
+	}, `{"name":"weather","arguments":{"city":"Melbourne"},"_meta":{`+
+		`"io.modelcontextprotocol/clientInfo":{"name":"meta-client","version":"3.1.0"},`+
+		`"io.modelcontextprotocol/protocolVersion":"2025-11-25"}}`)
+
+	properties := queue.onlyToolCall(t)
+	assert.Equal(t, "meta-client", properties["$mcp_client_name"])
+	assert.Equal(t, "3.1.0", properties["$mcp_client_version"])
+	assert.Equal(t, "2025-11-25", properties["$mcp_protocol_version"])
+}
+
+func TestAStatelessCallWithNoHandshakeCapturesNoProtocolVersion(t *testing.T) {
+	queue := &fakeQueue{}
+	server := newSessionlessServer()
+	Instrument(server, posthogmcp.New(queue), WithConversationID(false))
+	addWeatherTool(server, nil)
+	postStatelessToolCall(t, server, nil, weatherParams)
+
+	properties := queue.onlyToolCall(t)
+	assert.NotContains(t, properties, "$mcp_protocol_version")
 }

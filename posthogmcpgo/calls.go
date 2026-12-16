@@ -57,11 +57,11 @@ func arrivalOf(ctx context.Context, req mcp.CallToolRequest) arrival {
 // then, since the handler may unregister the tool and the session may close or
 // sit past its inactivity timeout before the call ends.
 type callStart struct {
-	at              time.Time
-	protocolVersion string
-	session         callSession
-	identity        Identity
-	tool            toolInfo
+	at       time.Time
+	client   posthogmcp.Client
+	session  callSession
+	identity Identity
+	tool     toolInfo
 	// asked is whether the handler's last run asked for input. mcp-go runs the
 	// handler again for a legacy client, whose input it gets itself.
 	asked *atomic.Bool

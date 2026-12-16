@@ -71,17 +71,25 @@ arguments. Middleware given after it sees them removed.
   `com.anthropic/session`, and Cursor's `gen_ai.conversation.id`, each read
   only from the client that defines it, as
   recognized by its `User-Agent` or client name. The id itself is never sent.
-  Otherwise, on stateful streamable HTTP, the
+  Otherwise, on streamable HTTP, the
   `Mcp-Session-Id` becomes `ses_` plus a hash every PostHog MCP SDK computes
-  the same way, so replicas and SDKs in other languages agree. On stateless
-  streamable HTTP, each call gets its own `ses_<UUIDv7>`. On SSE, the
+  the same way, so replicas and SDKs in other languages agree, and a PostHog
+  session token another SDK issued gives its session unchanged. mcp-go keeps
+  the `Mcp-Session-Id` a stateless request replays, so a stateless server
+  honors it as well; only a stateless call with none gets its own `ses_<UUIDv7>`. On SSE, the
   transport's session id is hashed the same way. On a one-client connection
   (stdio, in-process), the adapter generates `ses_<UUIDv7>` per mcp-go session
-  and starts a new one after 30 minutes without a tool call.
-- The client name and version from the `initialize` handshake, when the call
-  arrives on the session that made it.
-- The protocol version: on HTTP from the `MCP-Protocol-Version` header, and on
-  other transports the version the session negotiated in `initialize`.
+  and starts a new one when a call arrives 30 minutes or more after the last
+  call ended.
+- The client name and version, from the request's own `_meta` first, then a
+  replayed PostHog session token, then the `initialize` handshake of the
+  session that made it.
+- The protocol version, from the request's own `_meta` first, then the
+  `MCP-Protocol-Version` header, then a replayed PostHog session token. On
+  stdio, in-process, and SSE, the version the session negotiated in
+  `initialize` is the fallback. Streamable HTTP has no such fallback, so a
+  call that carries no version of its own, such as one from a 2025-03-26
+  client, has no protocol version.
 - On HTTP, the `User-Agent` and `X-Anthropic-Client` headers.
 - The tool's description and `_meta.category`, read from the registered tool.
 - The capabilities the request declares in `_meta` under
