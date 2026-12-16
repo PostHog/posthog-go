@@ -12,7 +12,12 @@ import (
 // fetch decision or publish definitions. Instances with a SecretKey consult the
 // fetch decision and publish definitions after an elected fetch.
 // Implementations should honor context cancellation so polling and resource
-// cleanup can finish promptly.
+// cleanup can finish promptly. The SDK calls one method at a time and waits up
+// to 10 seconds for each call. After that it stops waiting and treats the call as
+// failed: a fetch decision falls back to fetching from PostHog, a read counts as
+// a cache miss, and a failed store or Shutdown is logged. A panic in any method
+// is recovered, logged, and treated the same way. While a call the SDK stopped
+// waiting for is still running, later calls are skipped and fail the same way.
 //
 // EXPERIMENTAL: this interface may change in a minor version bump.
 type FlagDefinitionCacheProvider interface {
@@ -29,7 +34,8 @@ type FlagDefinitionCacheProvider interface {
 
 	// Shutdown releases any resources held by the provider, such as a lock
 	// acquired by ShouldFetchFlagDefinitions. It runs after active provider calls
-	// finish. If client shutdown times out, cleanup may complete after Close or
-	// CloseWithContext returns.
+	// finish. If a call the SDK stopped waiting for is still running 10 seconds
+	// after shutdown starts, Shutdown is skipped. If client shutdown times out,
+	// cleanup may complete after Close or CloseWithContext returns.
 	Shutdown(ctx context.Context) error
 }

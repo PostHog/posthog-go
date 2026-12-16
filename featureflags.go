@@ -332,6 +332,10 @@ type FeatureFlagsPoller struct {
 	decider       decider
 	disableGeoIP  bool
 	cacheProvider FlagDefinitionCacheProvider
+	// cacheProviderTimeout bounds how long the poller waits for each cache
+	// provider call, including Shutdown.
+	cacheProviderTimeout time.Duration
+	cacheProviderCalls   cacheProviderCalls
 
 	// warnedUnresolvableFlags maps each flag key already warned about as never locally
 	// resolvable to the definition it was warned about at.
@@ -964,6 +968,7 @@ func newStoppedFeatureFlagsPoller(
 		decider:                         decider,
 		disableGeoIP:                    disableGeoIP,
 		cacheProvider:                   cacheProvider,
+		cacheProviderTimeout:            defaultCacheProviderTimeout,
 	}
 
 	return &poller, nil
@@ -1033,7 +1038,7 @@ func (poller *FeatureFlagsPoller) fetchNewFeatureFlags() error {
 		return errNoCachedFlagDefinitions
 	}
 
-	shouldFetch, err := poller.cacheProvider.ShouldFetchFlagDefinitions(poller.ctx)
+	shouldFetch, err := callCacheProvider(poller, poller.ctx, time.Time{}, poller.cacheProvider.ShouldFetchFlagDefinitions)
 	if poller.shuttingDown() {
 		return ErrClosed
 	}
@@ -1070,7 +1075,7 @@ func (poller *FeatureFlagsPoller) shuttingDown() bool {
 // loadFlagDefinitionsFromCache applies cached definitions and reports whether any
 // were loaded.
 func (poller *FeatureFlagsPoller) loadFlagDefinitionsFromCache() bool {
-	data, err := poller.cacheProvider.GetFlagDefinitions(poller.ctx)
+	data, err := callCacheProvider(poller, poller.ctx, time.Time{}, poller.cacheProvider.GetFlagDefinitions)
 	if err != nil {
 		poller.Logger.Errorf("[FEATURE FLAGS] Cache provider GetFlagDefinitions failed: %s", err)
 		return false
@@ -1423,19 +1428,128 @@ func (poller *FeatureFlagsPoller) publishFlagDefinitions(data json.RawMessage) {
 	if poller.shuttingDown() {
 		return
 	}
-	if err := poller.cacheProvider.OnFlagDefinitionsReceived(poller.ctx, data); err != nil {
+	_, err := callCacheProvider(poller, poller.ctx, time.Time{}, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, poller.cacheProvider.OnFlagDefinitionsReceived(ctx, data)
+	})
+	if err != nil {
 		poller.Logger.Errorf("[FEATURE FLAGS] Cache provider OnFlagDefinitionsReceived failed: %s", err)
 	}
 }
 
-// shutdownCacheProvider releases the cache provider.
+// shutdownCacheProvider releases the cache provider. Within one
+// cacheProviderTimeout it waits for an abandoned provider call to return and then
+// runs Shutdown; if that call is still running, Shutdown is skipped so the two
+// never overlap.
 func (poller *FeatureFlagsPoller) shutdownCacheProvider(ctx context.Context) {
 	if poller.cacheProvider == nil {
 		return
 	}
 
-	if err := poller.cacheProvider.Shutdown(ctx); err != nil {
+	// The wait for an abandoned call uses its own deadline, not ctx, so after the
+	// caller's deadline the polling goroutine still runs Shutdown once that call
+	// returns.
+	deadline := time.Now().Add(poller.cacheProviderTimeout)
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	_, err := callCacheProvider(poller, ctx, deadline, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, poller.cacheProvider.Shutdown(ctx)
+	})
+	if err != nil {
 		poller.Logger.Errorf("[FEATURE FLAGS] Cache provider Shutdown failed: %s", err)
+	}
+}
+
+const defaultCacheProviderTimeout = 10 * time.Second
+
+var errCacheProviderBusy = errors.New("an earlier call to the cache provider has not returned")
+
+// cacheProviderCalls admits one cache provider call at a time, including calls the
+// poller stopped waiting for. The zero value is idle.
+type cacheProviderCalls struct {
+	mu sync.Mutex
+	// active is closed when the running call returns; nil while idle.
+	active chan struct{}
+}
+
+// acquire claims the provider. When a call is running it fails, or waits until
+// waitUntil for that call to return. A zero waitUntil means no wait.
+func (calls *cacheProviderCalls) acquire(waitUntil time.Time) bool {
+	var timeout <-chan time.Time
+	for {
+		calls.mu.Lock()
+		active := calls.active
+		if active == nil {
+			calls.active = make(chan struct{})
+			calls.mu.Unlock()
+			return true
+		}
+		calls.mu.Unlock()
+
+		if waitUntil.IsZero() {
+			return false
+		}
+		if timeout == nil {
+			timer := time.NewTimer(time.Until(waitUntil))
+			defer timer.Stop()
+			timeout = timer.C
+		}
+		select {
+		case <-active:
+		case <-timeout:
+			return false
+		}
+	}
+}
+
+func (calls *cacheProviderCalls) release() {
+	calls.mu.Lock()
+	defer calls.mu.Unlock()
+	close(calls.active)
+	calls.active = nil
+}
+
+type cacheProviderResult[T any] struct {
+	value T
+	err   error
+}
+
+// callCacheProvider runs call in its own goroutine with a context bounded by
+// cacheProviderTimeout, and stops waiting once that context is done, so a provider
+// that ignores ctx cannot stall the poller. A panic in call becomes an error.
+// Until an abandoned call returns, later calls fail with errCacheProviderBusy,
+// immediately or, with a non-zero waitUntil, once waitUntil passes.
+func callCacheProvider[T any](poller *FeatureFlagsPoller, parent context.Context, waitUntil time.Time, call func(context.Context) (T, error)) (T, error) {
+	var zero T
+	if !poller.cacheProviderCalls.acquire(waitUntil) {
+		return zero, errCacheProviderBusy
+	}
+
+	ctx, cancel := context.WithTimeout(parent, poller.cacheProviderTimeout)
+	defer cancel()
+
+	results := make(chan cacheProviderResult[T], 1)
+	go func() {
+		var result cacheProviderResult[T]
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				result = cacheProviderResult[T]{err: fmt.Errorf("panic: %v", recovered)}
+			}
+			poller.cacheProviderCalls.release()
+			results <- result
+		}()
+		result.value, result.err = call(ctx)
+	}()
+
+	select {
+	case result := <-results:
+		return result.value, result.err
+	case <-ctx.Done():
+		select {
+		case result := <-results:
+			return result.value, result.err
+		default:
+			return zero, ctx.Err()
+		}
 	}
 }
 
