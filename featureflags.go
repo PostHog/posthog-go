@@ -941,8 +941,7 @@ func newStoppedFeatureFlagsPoller(
 		return nil, fmt.Errorf("creating local evaluation URL - %w", err)
 	}
 
-	// A nil nextPollTick with a negative pollingInterval disables automatic polling.
-	if nextPollTick == nil && pollingInterval >= 0 {
+	if nextPollTick == nil && pollingInterval > 0 {
 		nextPollTick = func() time.Duration { return pollingInterval }
 	}
 

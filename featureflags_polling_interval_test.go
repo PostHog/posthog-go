@@ -39,19 +39,28 @@ func TestFeatureFlagsPollingIntervalBelowMinimumIsRaisedWithWarning(t *testing.T
 	require.Empty(t, logger.warnings())
 }
 
-func TestFeatureFlagsPollingIntervalNegativeDisablesPolling(t *testing.T) {
-	require.Negative(t, FeatureFlagsPollingDisabled)
-	for _, interval := range []time.Duration{FeatureFlagsPollingDisabled, -time.Hour} {
+func TestFeatureFlagsPollingIntervalNegativeIsRaisedWithWarning(t *testing.T) {
+	for _, interval := range []time.Duration{-time.Nanosecond, -time.Hour} {
 		logger := &recordingLogger{}
-		c := makeConfig(Config{
-			Logger:                             logger,
-			DefaultFeatureFlagsPollingInterval: interval,
-			NextFeatureFlagsPollingTick:        func() time.Duration { return time.Minute },
-		})
-		require.Equal(t, interval, c.DefaultFeatureFlagsPollingInterval)
-		require.Nil(t, c.featureFlagsPollTick(), "disabled polling overrides NextFeatureFlagsPollingTick")
-		require.Empty(t, logger.warnings())
+		c := makeConfig(Config{Logger: logger, DefaultFeatureFlagsPollingInterval: interval})
+		require.Equal(t, 5*time.Second, c.DefaultFeatureFlagsPollingInterval)
+		require.Equal(t, 5*time.Second, c.featureFlagsPollTick()())
+		warnings := logger.warnings()
+		require.Len(t, warnings, 1)
+		require.Contains(t, warnings[0], "raised to 5s")
 	}
+}
+
+func TestDisableFeatureFlagsPollingDisablesPolling(t *testing.T) {
+	logger := &recordingLogger{}
+	c := makeConfig(Config{
+		Logger:                             logger,
+		DisableFeatureFlagsPolling:         true,
+		DefaultFeatureFlagsPollingInterval: time.Second,
+		NextFeatureFlagsPollingTick:        func() time.Duration { return time.Minute },
+	})
+	require.Nil(t, c.featureFlagsPollTick(), "disabled polling overrides the interval and NextFeatureFlagsPollingTick")
+	require.Empty(t, logger.warnings(), "no minimum warning when polling is disabled")
 }
 
 func TestNextFeatureFlagsPollingTickBelowMinimumIsRaisedWithOneWarning(t *testing.T) {
@@ -81,10 +90,10 @@ func TestFeatureFlagsPollingDisabledLoadsOnceAndReloadsManually(t *testing.T) {
 
 	var ticks atomic.Int64
 	client, err := NewWithConfig("test-api-key", Config{
-		Endpoint:                           server.URL,
-		SecretKey:                          "phs_test",
-		Logger:                             testLogger{},
-		DefaultFeatureFlagsPollingInterval: FeatureFlagsPollingDisabled,
+		Endpoint:                   server.URL,
+		SecretKey:                  "phs_test",
+		Logger:                     testLogger{},
+		DisableFeatureFlagsPolling: true,
 		NextFeatureFlagsPollingTick: func() time.Duration {
 			ticks.Add(1)
 			return time.Millisecond
@@ -130,11 +139,11 @@ func TestFeatureFlagsPollingDisabledFailedLoadDoesNotStartPolling(t *testing.T) 
 	defer server.Close()
 
 	client, err := NewWithConfig("test-api-key", Config{
-		Endpoint:                           server.URL,
-		SecretKey:                          "phs_test",
-		Logger:                             testLogger{},
-		DefaultFeatureFlagsPollingInterval: FeatureFlagsPollingDisabled,
-		minFeatureFlagsPollingInterval:     time.Millisecond,
+		Endpoint:                       server.URL,
+		SecretKey:                      "phs_test",
+		Logger:                         testLogger{},
+		DisableFeatureFlagsPolling:     true,
+		minFeatureFlagsPollingInterval: time.Millisecond,
 	})
 	require.NoError(t, err)
 	require.Error(t, client.(FlagReloader).ReloadFeatureFlagsWithContext(context.Background()))

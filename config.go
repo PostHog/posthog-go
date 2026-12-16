@@ -128,11 +128,16 @@ type Config struct {
 
 	// DefaultFeatureFlagsPollingInterval is the interval for reloading local feature
 	// flag definitions when SecretKey or FlagDefinitionCacheProvider is configured.
-	// If zero, it defaults to DefaultFeatureFlagsPollingInterval (30s). A positive
-	// value below 5s is raised to 5s with a warning. Any negative value, such as
-	// FeatureFlagsPollingDisabled, disables automatic polling: definitions are
-	// still loaded once at startup and by ReloadFeatureFlags.
+	// If zero, it defaults to DefaultFeatureFlagsPollingInterval (30s). Any other
+	// value below 5s, including a negative one, is raised to 5s with a warning.
+	// Use DisableFeatureFlagsPolling to turn automatic polling off.
 	DefaultFeatureFlagsPollingInterval time.Duration
+
+	// DisableFeatureFlagsPolling turns off automatic reloading of local feature
+	// flag definitions. Definitions are still loaded once at startup and by
+	// ReloadFeatureFlags, and local evaluation keeps working. It overrides
+	// DefaultFeatureFlagsPollingInterval and NextFeatureFlagsPollingTick.
+	DisableFeatureFlagsPolling bool
 
 	// FeatureFlagRequestTimeout is the timeout for /flags evaluation and local
 	// flag definition polling HTTP requests. If zero, it defaults to
@@ -373,7 +378,7 @@ type Config struct {
 // featureFlagsPollTick returns the local flag polling delay function with the
 // minimum applied, or nil when automatic polling is disabled.
 func (c Config) featureFlagsPollTick() func() time.Duration {
-	if c.DefaultFeatureFlagsPollingInterval < 0 {
+	if c.DisableFeatureFlagsPolling {
 		return nil
 	}
 	if c.NextFeatureFlagsPollingTick == nil {
@@ -419,10 +424,6 @@ const (
 
 	// DefaultFeatureFlagsPollingInterval is the default local feature flag reload interval.
 	DefaultFeatureFlagsPollingInterval = 30 * time.Second
-
-	// FeatureFlagsPollingDisabled, set as Config.DefaultFeatureFlagsPollingInterval,
-	// disables automatic local feature flag polling. Any negative duration does the same.
-	FeatureFlagsPollingDisabled time.Duration = -1
 
 	// minFeatureFlagsPollingInterval is the shortest local feature flag polling delay.
 	minFeatureFlagsPollingInterval = 5 * time.Second
@@ -837,7 +838,7 @@ func makeConfig(c Config) Config {
 	}
 	if c.DefaultFeatureFlagsPollingInterval == 0 {
 		c.DefaultFeatureFlagsPollingInterval = DefaultFeatureFlagsPollingInterval
-	} else if c.DefaultFeatureFlagsPollingInterval > 0 && c.DefaultFeatureFlagsPollingInterval < c.minFeatureFlagsPollingInterval {
+	} else if !c.DisableFeatureFlagsPolling && c.DefaultFeatureFlagsPollingInterval < c.minFeatureFlagsPollingInterval {
 		c.Logger.Warnf("[FEATURE FLAGS] DefaultFeatureFlagsPollingInterval %s is below the minimum, raised to %s",
 			c.DefaultFeatureFlagsPollingInterval, c.minFeatureFlagsPollingInterval)
 		c.DefaultFeatureFlagsPollingInterval = c.minFeatureFlagsPollingInterval

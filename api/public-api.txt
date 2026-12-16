@@ -22,8 +22,6 @@ const (
 
 	DefaultFeatureFlagsPollingInterval = 30 * time.Second
 
-	FeatureFlagsPollingDisabled time.Duration = -1
-
 	DefaultFeatureFlagRequestTimeout = 3 * time.Second
 
 	DefaultBatchSize = 100
@@ -413,6 +411,8 @@ type Config struct {
 	Interval time.Duration
 
 	DefaultFeatureFlagsPollingInterval time.Duration
+
+	DisableFeatureFlagsPolling bool
 
 	FeatureFlagRequestTimeout time.Duration
 
