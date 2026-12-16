@@ -125,6 +125,35 @@ func TestFeatureFlagsPollingDisabledLoadsOnceAndReloadsManually(t *testing.T) {
 	require.Zero(t, ticks.Load(), "no polling timer is scheduled")
 }
 
+func TestDisableFeatureFlagsPollingIgnoresAShortInterval(t *testing.T) {
+	var polls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/flags/definitions") {
+			polls.Add(1)
+		}
+		_, _ = w.Write([]byte(cachedFlagDefinitions))
+	}))
+	defer server.Close()
+
+	client, err := NewWithConfig("test-api-key", Config{
+		Endpoint:                           server.URL,
+		SecretKey:                          "phs_test",
+		Logger:                             testLogger{},
+		DisableFeatureFlagsPolling:         true,
+		DefaultFeatureFlagsPollingInterval: time.Millisecond,
+		minFeatureFlagsPollingInterval:     time.Millisecond,
+	})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, client.Close()) }()
+
+	_, err = client.GetFeatureFlag(FeatureFlagPayload{
+		Key: "cached-flag", DistinctId: "user-1", OnlyEvaluateLocally: true, SendFeatureFlagEvents: Ptr(false),
+	})
+	require.NoError(t, err)
+	time.Sleep(50 * time.Millisecond)
+	require.Equal(t, int64(1), polls.Load(), "a short interval does not start polling while polling is disabled")
+}
+
 func TestFeatureFlagsPollingDisabledFailedLoadDoesNotStartPolling(t *testing.T) {
 	var polls atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

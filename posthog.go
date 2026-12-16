@@ -413,7 +413,6 @@ func NewWithConfig(apiKey string, config Config) (cli Client, err error) {
 			c.Logger,
 			c.Config.secretKeyHost(),
 			c.secretKeyHTTP,
-			c.DefaultFeatureFlagsPollingInterval,
 			c.Config.featureFlagsPollTick(),
 			c.FeatureFlagRequestTimeout,
 			c.decider,

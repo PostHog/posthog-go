@@ -905,7 +905,7 @@ func newFeatureFlagsPoller(
 	logger Logger,
 	endpoint string,
 	httpClient http.Client,
-	pollingInterval time.Duration,
+	// nextPollTick returns the delay before each automatic poll; nil disables polling.
 	nextPollTick func() time.Duration,
 	flagTimeout time.Duration,
 	decider decider,
@@ -913,7 +913,7 @@ func newFeatureFlagsPoller(
 	cacheProvider FlagDefinitionCacheProvider,
 ) (*FeatureFlagsPoller, error) {
 	poller, err := newStoppedFeatureFlagsPoller(projectApiKey, personalApiKey, logger, endpoint, httpClient,
-		pollingInterval, nextPollTick, flagTimeout, decider, disableGeoIP, cacheProvider)
+		nextPollTick, flagTimeout, decider, disableGeoIP, cacheProvider)
 	if err != nil {
 		return nil, err
 	}
@@ -928,7 +928,6 @@ func newStoppedFeatureFlagsPoller(
 	logger Logger,
 	endpoint string,
 	httpClient http.Client,
-	pollingInterval time.Duration,
 	nextPollTick func() time.Duration,
 	flagTimeout time.Duration,
 	decider decider,
@@ -939,10 +938,6 @@ func newStoppedFeatureFlagsPoller(
 	localEvalURL, err := url.Parse(endpoint + localEvaluationEndpoint)
 	if err != nil {
 		return nil, fmt.Errorf("creating local evaluation URL - %w", err)
-	}
-
-	if nextPollTick == nil && pollingInterval > 0 {
-		nextPollTick = func() time.Duration { return pollingInterval }
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
