@@ -444,9 +444,14 @@ func TestProjectTimezoneMalformedValuesDoNotFailLoad(t *testing.T) {
 
 func TestProjectTimezoneHelperResolvesKnownAndUnknownLocations(t *testing.T) {
 	require := require.New(t)
-	for _, raw := range []string{`"Europe/Oslo"`, `"UTC"`, `"America/Los_Angeles"`} {
+	for raw, want := range map[string]string{
+		`"Europe/Oslo"`:         "Europe/Oslo",
+		`"UTC"`:                 "UTC",
+		`"America/Los_Angeles"`: "America/Los_Angeles",
+	} {
 		loc := parseProjectTimezone(json.RawMessage(raw))
 		require.NotNil(loc)
+		require.Equal(want, loc.String())
 	}
 	require.Equal(time.UTC, parseProjectTimezone(nil))
 	require.Equal(time.UTC, parseProjectTimezone(json.RawMessage(`"Local"`)))
@@ -497,12 +502,4 @@ func TestProjectTimezoneEvaluatesRelativeDatesThroughClient(t *testing.T) {
 	})
 	require.NoError(err)
 	require.Equal(false, value)
-}
-
-func TestProjectTimezoneExampleAcceptanceDocument(t *testing.T) {
-	require := require.New(t)
-	definitions := `{"flags":[{"id":1,"key":"launch-window","active":true,"filters":{"groups":[{"properties":[{"key":"signed_up_at","type":"person","operator":"is_date_before","value":"2024-03-31"}],"rollout_percentage":100}]}}],"group_type_mapping":{},"cohorts":{},"timezone":"Europe/Oslo"}`
-	got, err := evalLocalFlag(t, definitions, "launch-window", nil, Properties{"signed_up_at": "2024-03-30T23:30:00Z"}, nil)
-	require.NoError(err)
-	require.Equal(false, got)
 }

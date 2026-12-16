@@ -4,8 +4,6 @@ import (
 	"errors"
 	"strconv"
 	"time"
-	// Resolve IANA project timezones in minimal containers without system zoneinfo.
-	_ "time/tzdata"
 
 	json "github.com/goccy/go-json"
 )
@@ -35,7 +33,9 @@ func (c dateContext) currentTime() time.Time {
 
 // parseProjectTimezone resolves the top-level timezone of a definitions feed.
 // A missing, empty, non-string, or unresolvable value is unknown and reads
-// dates in UTC, as before the feed carried the timezone.
+// dates in UTC, as before the feed carried the timezone. Binaries running in
+// minimal images without system zoneinfo can import _ "time/tzdata" or build
+// with -tags timetzdata so IANA names resolve.
 func parseProjectTimezone(raw json.RawMessage) *time.Location {
 	if len(raw) == 0 {
 		return time.UTC
