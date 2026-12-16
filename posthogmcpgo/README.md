@@ -81,9 +81,15 @@ arguments. Middleware given after it sees them removed.
   (stdio, in-process), the adapter generates `ses_<UUIDv7>` per mcp-go session
   and starts a new one when a call arrives 30 minutes or more after the last
   call ended.
-- The client name, version, and protocol version, from the request's own
-  `_meta` first, then the `MCP-Protocol-Version` header and a replayed PostHog
-  session token, then the `initialize` handshake of the session that made it.
+- The client name and version, from the request's own `_meta` first, then a
+  replayed PostHog session token, then the `initialize` handshake of the
+  session that made it.
+- The protocol version, from the request's own `_meta` first, then the
+  `MCP-Protocol-Version` header, then a replayed PostHog session token. On
+  stdio, in-process, and SSE, the version the session negotiated in
+  `initialize` is the fallback. Streamable HTTP has no such fallback, so a
+  call that carries no version of its own, such as one from a 2025-03-26
+  client, has no protocol version.
 - On HTTP, the `User-Agent` and `X-Anthropic-Client` headers.
 - The tool's description and `_meta.category`, read from the registered tool.
 - The capabilities the request declares in `_meta` under
