@@ -112,8 +112,11 @@ func (call callStart) recordedHandle(delivered bool) string {
 	return call.conversation.id
 }
 
+// deliver appends a minted handle to the result the agent receives. A round
+// that asks for input carries none, as in posthogmcpsdk: the retry that ends
+// the call delivers it.
 func (call callStart) deliver(result *mcp.CallToolResult, err error) *mcp.CallToolResult {
-	if !call.conversation.minted || err != nil || result == nil {
+	if !call.conversation.minted || err != nil || result == nil || asksForInput(result) {
 		return result
 	}
 	delivered := *result

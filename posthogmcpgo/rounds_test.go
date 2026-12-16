@@ -140,9 +140,19 @@ func (c *rpcClient) post(method string, params map[string]any, headers map[strin
 // call sends a tools/call of the 2026-07-28 revision, with answers on a retry.
 func (c *rpcClient) call(answers map[string]any) string {
 	c.t.Helper()
+	return c.callEchoing("", answers)
+}
+
+// callEchoing is call with handle as the conversation_id argument, if set.
+func (c *rpcClient) callEchoing(handle string, answers map[string]any) string {
+	c.t.Helper()
+	arguments := map[string]any{"invoice_id": 42, "context": "Sending the invoice", "llm_model": "claude-opus-4-8"}
+	if handle != "" {
+		arguments[conversationArgument] = handle
+	}
 	params := map[string]any{
 		"name":      "send_invoice",
-		"arguments": map[string]any{"invoice_id": 42, "context": "Sending the invoice", "llm_model": "claude-opus-4-8"},
+		"arguments": arguments,
 		"_meta": map[string]any{
 			"io.modelcontextprotocol/protocolVersion":    latestProtocol,
 			"io.modelcontextprotocol/clientCapabilities": map[string]any{"elicitation": map[string]any{}},
@@ -223,6 +233,23 @@ func TestInputRequiredRecordsWhatARoundAsksAndWhatTheUserChose(t *testing.T) {
 			for _, private := range []string{opaqueState, "Baker Street", "ada@example.com", "trace-1", "pre-filled"} {
 				assert.NotContains(t, sent, private)
 			}
+		})
+	}
+}
+
+func TestInputRequiredRoundCarriesNoConversationHandle(t *testing.T) {
+	for name, hooksReplaced := range map[string]bool{"from the call hooks": false, "from middleware": true} {
+		t.Run(name, func(t *testing.T) {
+			queue := &fakeQueue{}
+			c := newRPCClient(t, newRoundServer(queue, askingHandler(t, "confirm"), hooksReplaced))
+
+			round := c.call(nil)
+			require.Contains(t, round, opaqueState, "the client received the round")
+			assert.NotContains(t, round, conversationArgument, "a round carries no handle")
+			assert.Contains(t, c.call(accept("confirm")), `{\"conversation_id\":`, "the final result carries the handle")
+
+			assert.NotContains(t, queue.captures("$mcp_input_required")[0].Properties, "$mcp_conversation_id")
+			assert.NotEmpty(t, queue.onlyToolCall(t)["$mcp_conversation_id"])
 		})
 	}
 }
