@@ -82,12 +82,14 @@ func boundedRunes(value string, limit int, sanitize func(string) string) string 
 // its own end shows, and whose word starts inside atLimit and runs past head, is
 // dropped with the rest of its word, and the text before that word is still
 // compared with the longer scan, so a match crossing into the word drops too.
+// What is kept can still end inside a URL authority that only the shorter scan
+// shows open, so withoutOpenURLAuthority reads the kept text too.
 func keptByBothScans(value, head, atLimit string, sanitize func(string) string) string {
 	withMargin := sanitize(head)
 	if start, open := unfinishedCredential(value, len(head)); open && start < len(atLimit) {
-		return commonPrefix(withMargin, sanitize(head[:start])) + redactedValue
+		return withoutOpenURLAuthority(commonPrefix(withMargin, sanitize(head[:start]))) + redactedValue
 	}
-	return commonPrefix(withMargin, sanitize(atLimit))
+	return withoutOpenURLAuthority(commonPrefix(withMargin, sanitize(atLimit)))
 }
 
 // unfinishedCredential reports where the word running past end starts, and
