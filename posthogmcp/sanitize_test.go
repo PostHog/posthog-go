@@ -281,11 +281,33 @@ func TestCaptureFreeTextNeverKeepsAnIdentifierSplitByAScanCut(t *testing.T) {
 }
 
 // Both scans of a long intent can end before the `@` that makes a URL's user
-// info recognizable, so agreeing on a prefix says nothing about that URL.
-func TestCaptureToolCallNeverKeepsUserinfoCutOffByBothScans(t *testing.T) {
+// info recognizable, so agreeing on a prefix says nothing about that URL. The
+// same holds for a JWT's second `.`, and for a credential's JSON array when both
+// cuts land inside one of its later items.
+func TestCaptureToolCallNeverKeepsACredentialCutOffByBothScans(t *testing.T) {
+	jsonArray := func(first, rest any, n int) string {
+		items := []any{first}
+		for i := 0; i < n; i++ {
+			items = append(items, rest)
+		}
+		data, err := json.Marshal(map[string]any{"token": items})
+		require.NoError(t, err)
+		return string(data)
+	}
+
 	for _, test := range []struct {
 		name, intent string
 	}{
+		{"jwt", strings.Repeat("word ", 310) + "eyJhbGciOiJIUzI1NiJ9.hunter2" + strings.Repeat("A", 1_500) + ".signature1"},
+		{"jwt glued to an email", strings.Repeat("word ", 310) + "ada@example.eyJhbGciOiJIUzI1NiJ9.0hunter2" + strings.Repeat("A", 1_500) + ".signature1"},
+		{"url glued to an email", "ada@example.https://ada:hunter2" + strings.Repeat("x", 3_100) + "@localhost/"},
+		{"json array cut inside true", jsonArray("hunter2", true, 801)},
+		{"json array cut inside null", jsonArray("hunter2", nil, 801)},
+		{"json array cut after a minus sign", jsonArray("hunter2999", -12, 900)},
+		{"json array cut after a long minus sign", jsonArray("hunter2222", -123456, 500)},
+		{"json array cut inside false", jsonArray("hunter2999", false, 700)},
+		{"encoded url whose authority a slash ends between the cuts", "https://outer.test/?next=https%3A%2F%2Fada%3Ahunter2" + strings.Repeat("x", 2_400) + "%2F" + strings.Repeat("x", 800) + "%40host%2F"},
+		{"quoted encoded url cut inside its host", `see "https%3A%2F%2Fada%3Ahunter2%40` + strings.Repeat("h", 2_100) + `%2F" then ` + strings.Repeat("prose ", 300)},
 		{"url at the start", "https://ada:hunter2" + strings.Repeat("x", 3_080) + "@localhost/"},
 		{"url near the limit", strings.Repeat("|", 1_900) + "https://ada:hunter2" + strings.Repeat("x", 1_300) + "@localhost/"},
 		{"complete url", "https://ada:hunter2@localhost/" + strings.Repeat("x", 3_080)},
@@ -302,6 +324,25 @@ func TestCaptureToolCallNeverKeepsUserinfoCutOffByBothScans(t *testing.T) {
 			assert.NotContains(t, got, "ada:")
 			assert.NotContains(t, got, "hunter2")
 			assert.LessOrEqual(t, len(got), maxIntentBytes)
+		})
+	}
+}
+
+// Dropping the word that opens an unfinished credential must not keep half of
+// an identifier that ends inside that word.
+func TestCaptureToolCallNeverKeepsPartOfAnIdentifierBeforeAnUnfinishedCredential(t *testing.T) {
+	for _, test := range []struct {
+		name, intent string
+	}{
+		{"card glued to a url", "4111 1111 1111 1111.https://u:" + strings.Repeat("x", 3_100) + "@h/"},
+		{"card glued to a jwt", "4111 1111 1111 1111.eyJhbGciOiJIUzI1NiJ9.0" + strings.Repeat("A", 3_100) + ".signature1"},
+		{"card ending at the limit, glued to a jwt", strings.Repeat("word ", 405) + "see 4111 1111 1111 1111eyJhbGciOiJIUzI1NiJ9.hunter2" + strings.Repeat("A", 1_500) + ".signature1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := &fakeEnqueueClient{}
+			require.NoError(t, New(client).CaptureToolCall(context.Background(), ToolCall{ToolName: "query", DistinctID: "user_1", Intent: test.intent}))
+			got := requireCapture(t, client.messages[0]).Properties[propertyIntent].(string)
+			assert.NotContains(t, got, "4111 1111 1111")
 		})
 	}
 }
@@ -398,6 +439,8 @@ func TestSanitizeStringRedactsSensitiveJSONMembers(t *testing.T) {
 		{"array", `{"Authorization":["Bearer x"]}`, `{"Authorization":"[redacted]"}`},
 		{"indented array", "{\"cookie\": [\n  \"a=1\",\n  \"b=2\"\n]}", `{"cookie": "[redacted]"}`},
 		{"array cut off", `{"set-cookie":["a=1","b=2`, `{"set-cookie":"[redacted]"`},
+		{"array cut inside a literal", `{"token": ["hunter2", tru`, `{"token": "[redacted]"`},
+		{"array cut inside a literal before a newline", "{\"token\": [\"hunter2\", tru\n", `{"token": "[redacted]"`},
 		{"inside prose", `retry failed: "token": "abc"`, `retry failed: "token": "[redacted]"`},
 		{"unclosed in prose stops at the line", "\"token\": \"abc\nnext \"line\"", "\"token\": \"[redacted]\"\nnext \"line\""},
 		{"escaped key", `{"pass\u0077ord":"hunter2"}`, `{"pass\u0077ord":"[redacted]"}`},

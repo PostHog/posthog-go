@@ -78,7 +78,7 @@ func TestSessionIDPerTransport(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			queue := &fakeQueue{}
-			c := test.connect(t, newInstrumentedServer(queue, weatherTool(), &weatherHandler{}))
+			c := test.connect(t, newInstrumentedServer(queue, weatherTool(), &weatherHandler{}, WithConversationID(false)))
 
 			for range 2 {
 				_, err := callTool(t, c, "weather", map[string]any{"city": "Melbourne"})
@@ -223,41 +223,104 @@ func (c *fakeClock) advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-// mcp-go's stdio worker recovers a handler's panic, so neither call hook
-// runs, and the call must still end.
+// mcp-go's stdio worker recovers a call's panic, so neither call hook runs,
+// and the call must still end, even when the panic never reaches Instrument's
+// middleware.
 func TestAPanickingCallStillEndsItsSession(t *testing.T) {
+	panicsOnce := func() server.ToolHandlerMiddleware {
+		var calls atomic.Int32
+		return func(next server.ToolHandlerFunc) server.ToolHandlerFunc {
+			return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				if calls.Add(1) == 1 {
+					panic("boom")
+				}
+				return next(ctx, req)
+			}
+		}
+	}
+	for _, test := range []struct {
+		name    string
+		options func(instrument server.ServerOption) []server.ServerOption
+	}{
+		{name: "inside Instrument", options: func(instrument server.ServerOption) []server.ServerOption {
+			return []server.ServerOption{instrument, server.WithToolHandlerMiddleware(panicsOnce())}
+		}},
+		{name: "in middleware given before Instrument", options: func(instrument server.ServerOption) []server.ServerOption {
+			return []server.ServerOption{server.WithToolHandlerMiddleware(panicsOnce()), instrument}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			queue := &fakeQueue{}
+			clock := &fakeClock{now: time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)}
+			instrument := Instrument(posthogmcp.New(queue), func(cfg *config) { cfg.now = clock.Now })
+			s := server.NewMCPServer("weather-server", "1.2.3", test.options(instrument)...)
+			s.AddTool(weatherTool(), (&weatherHandler{}).handle)
+			c := connectStdio(t, s)
+
+			// The recovered panic is answered without the request's id, so the client
+			// never sees it.
+			timeout, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			panicking := mcp.CallToolRequest{}
+			panicking.Params.Name = "weather"
+			panicking.Params.Arguments = map[string]any{"city": "Melbourne"}
+			_, err := c.CallTool(timeout, panicking)
+			require.Error(t, err)
+			for range 2 {
+				clock.advance(sessionInactivityTimeout + time.Minute)
+				_, err = callTool(t, c, "weather", map[string]any{"city": "Melbourne"})
+				require.NoError(t, err)
+			}
+
+			captures := queue.toolCalls()
+			require.Len(t, captures, 2)
+			assert.NotEqual(t, captures[0].Properties["$session_id"], captures[1].Properties["$session_id"],
+				"a call after the timeout starts a new session")
+		})
+	}
+}
+
+// A client that cancels a call ends the request's context while the handler may
+// still run, and the session must not expire until the handler returns.
+func TestACancelledCallKeepsItsSessionWhileItsHandlerRuns(t *testing.T) {
 	queue := &fakeQueue{}
 	clock := &fakeClock{now: time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)}
 	s := server.NewMCPServer("weather-server", "1.2.3",
 		Instrument(posthogmcp.New(queue), func(cfg *config) { cfg.now = clock.Now }))
 	var calls atomic.Int32
-	s.AddTool(weatherTool(), func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	cancelled, release := make(chan struct{}), make(chan struct{})
+	s.AddTool(weatherTool(), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if calls.Add(1) == 1 {
-			panic("boom")
+			<-ctx.Done()
+			close(cancelled)
+			<-release
 		}
 		return mcp.NewToolResultText("sunny"), nil
 	})
-	c := connectStdio(t, s)
+	c := connectInProcess(t, s)
 
-	// The recovered panic is answered without the request's id, so the client
-	// never sees it.
-	timeout, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	panicking := mcp.CallToolRequest{}
-	panicking.Params.Name = "weather"
-	panicking.Params.Arguments = map[string]any{"city": "Melbourne"}
-	_, err := c.CallTool(timeout, panicking)
-	require.Error(t, err)
-	for range 2 {
-		clock.advance(sessionInactivityTimeout + time.Minute)
-		_, err = callTool(t, c, "weather", map[string]any{"city": "Melbourne"})
-		require.NoError(t, err)
-	}
+	ctx, cancel := context.WithCancel(t.Context())
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		slow := mcp.CallToolRequest{}
+		slow.Params.Name = "weather"
+		slow.Params.Arguments = map[string]any{"city": "Melbourne"}
+		_, _ = c.CallTool(ctx, slow)
+	}()
+	require.Eventually(t, func() bool { return calls.Load() == 1 }, 5*time.Second, time.Millisecond)
+	cancel()
+	<-cancelled
+	clock.advance(sessionInactivityTimeout + time.Minute)
+	_, err := callTool(t, c, "weather", map[string]any{"city": "Melbourne"})
+	close(release)
+	require.NoError(t, err)
+	<-returned
 
 	captures := queue.toolCalls()
 	require.Len(t, captures, 2)
-	assert.NotEqual(t, captures[0].Properties["$session_id"], captures[1].Properties["$session_id"],
-		"a call after the timeout starts a new session")
+	assert.Equal(t, captures[0].Properties["$session_id"], captures[1].Properties["$session_id"],
+		"the first call was still running")
 }
 
 // server.WithRecovery outside Instrument turns a handler's panic into an

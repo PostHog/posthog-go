@@ -91,6 +91,7 @@ func (in *instrumentation) captureInputRequired(
 			DistinctID:      call.DistinctID,
 			SessionID:       call.SessionID,
 			SessionSource:   call.SessionSource,
+			ConversationID:  call.ConversationID,
 			Groups:          call.Groups,
 			SetProperties:   call.SetProperties,
 			ServerName:      call.ServerName,

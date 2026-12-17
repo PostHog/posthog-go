@@ -96,7 +96,7 @@ func (poller *FeatureFlagsPoller) matchParsedPropertyGroup(groupType string, par
 			} else if fp.Type == "flag" {
 				matches, err = poller.evaluateFlagDependency(*fp, flagsByKey, evaluationCache, inputs, state)
 			} else {
-				matches, err = matchPropertyWithKnownAbsent(*fp, properties, knownAbsent, state.propertyMatchingVersion)
+				matches, err = matchPropertyWithKnownAbsentInContext(*fp, properties, knownAbsent, state.dateContext(), state.propertyMatchingVersion)
 			}
 
 			if err != nil {

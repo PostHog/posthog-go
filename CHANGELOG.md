@@ -1,5 +1,29 @@
 ## Unreleased
 
+## 2.21.3
+
+### Patch Changes
+
+- 3a2d582: `posthogmcp` no longer keeps a credential that a long `$mcp_intent` ran past both bounded scan cuts. A credential's JSON array (`{"token":["hunter2",true,...]}`) whose cuts land inside a later `true`, `false`, `null` or negative number is redacted again, as it was before the bounded scan. A JWT crossing the cut is dropped from the kept text, like a URL whose user info runs past it. In an input_required message, a card number glued to such a word is no longer kept in part, and a URL whose user info the message limit cuts is dropped.
+
+## 2.21.2
+
+### Patch Changes
+
+- 2e8c0ae: Read dates without an offset, and relative date lookbacks, in the project's timezone during local feature flag evaluation. The definitions feed names the project's timezone in its top-level `timezone` field, which the SDK keeps with the definitions and through the external definition cache. A missing, malformed, or unresolvable timezone leaves dates read in UTC as before, and a wall-clock time skipped by a daylight saving transition is left to the flags service.
+
+## 2.21.1
+
+### Patch Changes
+
+- 10feb9b: Fix `posthogmcpgo` never rotating a stdio or in-process session's `$session_id` after tool handler middleware registered before `Instrument` panics. The call now ends when its request returns, so the session expires after 30 minutes of inactivity as usual.
+
+## 2.21.0
+
+### Minor Changes
+
+- ffa5888: posthogmcpgo: anchor stateless conversations with a `conversation_id` handle, as posthogmcpsdk does, so one agent conversation over stateless streamable HTTP stays in one `$session_id`. With default options, every tool's `tools/list` entry gains an optional `conversation_id` argument on every transport (ChatGPT's listing omits it), and a stateless call that has no client conversation id, handle or transport session gets a final `{"conversation_id":"<handle>"}` text block in its result. This changes your published tool definitions; if your server is listed in the Claude directory, it may be re-reviewed. Turn it off with `WithConversationID(false)`. ChatGPT, which names its conversation in `_meta`, is advertised no `conversation_id` and minted no handle. Core `posthogmcp` also adds `ConversationSessionID`, which derives the canonical `$session_id` from a UUIDv7 handle.
+
 ## 2.20.0
 
 ### Minor Changes
