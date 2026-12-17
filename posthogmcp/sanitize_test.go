@@ -805,6 +805,7 @@ func TestCaptureToolCallRedactsTheBodyOfAQuotedPrivateKeyBlock(t *testing.T) {
 		{"quoted markers around an unquoted body", `failed to load "` + pemLine("BEGIN", "") + "\":\n" + bodyLine + "\n\"" + pemLine("END", "") + `"`},
 		{"an unclosed quote before the footer", `msg " ` + pemLine("BEGIN", "") + "\",\n" + bodyLine + "\nnote: \"unclosed\n" + pemLine("END", "")},
 		{"a raw block under a credential key", `{"private_key":"` + pemLine("BEGIN", "") + "\n" + bodyLine + "\n" + pemLine("END", "") + `","user":"alice"}`},
+		{"a raw block under a credential key, with END text on its header line", `{"private_key":"` + pemLine("BEGIN", "") + " -----END x\n" + bodyLine + "\n" + pemLine("END", "") + `"}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			client := &fakeEnqueueClient{}
