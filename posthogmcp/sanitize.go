@@ -492,12 +492,20 @@ func redactSensitiveJSONMembers(value string) string {
 // redactJSONMembersBeforeKeyBlocks is the JSON pass on text that still holds
 // its key blocks. A block whose header and footer sit in different strings
 // takes the brackets between them, so a credential array before it is
-// redacted here first. A string that opens a block is left to the block pass,
-// which takes the block whole even when the string stops at a raw newline.
+// redacted here first. A string that opens a block it does not close is left
+// to the block pass, which takes the block whole even when the string stops
+// at a raw newline.
 func redactJSONMembersBeforeKeyBlocks(value string) string {
 	return redactJSONMembers(value, func(member string) bool {
-		return !strings.HasPrefix(member, `"`) || !pemBlockPattern.MatchString(member)
+		return !strings.HasPrefix(member, `"`) || !opensUnclosedKeyBlock(member)
 	})
+}
+
+// opensUnclosedKeyBlock reports whether text holds a key block header with no
+// footer after it. Only the last block can run to the end without one.
+func opensUnclosedKeyBlock(text string) bool {
+	blocks := pemBlockPattern.FindAllString(text, -1)
+	return len(blocks) > 0 && !strings.Contains(blocks[len(blocks)-1], "-----END ")
 }
 
 // redactJSONMembers redacts each sensitive member whose value redacts accepts.
