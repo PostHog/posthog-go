@@ -80,16 +80,17 @@ func boundedRunes(value string, limit int, sanitize func(string) string) string 
 // the shorter scan, so what the two have in common holds neither. That holds only
 // for a match no longer than the margin between the cuts. A credential that only
 // its own end shows, and whose word starts inside atLimit and runs past head, is
-// dropped with the rest of its word, and the text before that word is still
-// compared with the longer scan, so a match crossing into the word drops too.
+// dropped with the rest of its word. The text before that word is compared
+// with both scans too, so a match crossing into the word, or one that only
+// the cut at atLimit ends, drops as well.
 // What is kept can still end inside a URL authority that only the shorter scan
 // shows open, so withoutOpenURLAuthority reads the kept text too.
 func keptByBothScans(value, head, atLimit string, sanitize func(string) string) string {
-	withMargin := sanitize(head)
+	kept := commonPrefix(sanitize(head), sanitize(atLimit))
 	if start, open := unfinishedCredential(value, len(head)); open && start < len(atLimit) {
-		return withoutOpenURLAuthority(commonPrefix(withMargin, sanitize(head[:start]))) + redactedValue
+		return withoutOpenURLAuthority(commonPrefix(kept, sanitize(head[:start]))) + redactedValue
 	}
-	return withoutOpenURLAuthority(commonPrefix(withMargin, sanitize(atLimit)))
+	return withoutOpenURLAuthority(kept)
 }
 
 // unfinishedCredential reports where the word running past end starts, and
