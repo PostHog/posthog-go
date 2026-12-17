@@ -220,7 +220,11 @@ func TestSlogCaptureHandler_UnnamedGroupsFollowTheSamePriority(t *testing.T) {
 
 			logger.With(tt.with...).Error("boom", tt.call...)
 
-			require.Equal(t, tt.expected, capturedException(t, client, 0).Properties)
+			// The handler adds its own level and source to every capture.
+			expected := tt.expected.
+				Set(propertyExceptionLevel, "error").
+				Set(propertyExceptionSource, exceptionSourceSlog)
+			require.Equal(t, expected, capturedException(t, client, 0).Properties)
 		})
 	}
 }

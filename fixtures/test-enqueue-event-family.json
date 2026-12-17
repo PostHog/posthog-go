@@ -109,6 +109,9 @@
       "properties": {
         "$exception_list": [
           {
+            "mechanism": {
+              "exception_id": 0
+            },
             "type": "SnapshotError",
             "value": "synthetic exception"
           }
@@ -147,6 +150,7 @@
         "$exception_list": [
           {
             "mechanism": {
+              "exception_id": 0,
               "handled": false,
               "synthetic": true
             },
