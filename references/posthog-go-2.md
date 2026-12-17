@@ -931,7 +931,7 @@ func NewDefaultException(
 
 NewDefaultException builds an Exception with a default stack trace.
 
-The timestamp parameter becomes Exception.Timestamp; UTC is preferred, and Enqueue converts non-UTC values to the equivalent UTC instant. distinctID becomes Exception.DistinctId, title becomes the first ExceptionItem.Type, and description becomes the first ExceptionItem.Value. The returned Exception is ready to pass to Client.Enqueue. Build Exception manually if you need custom properties, fingerprints, mechanisms, or stack frames.
+The timestamp parameter becomes Exception.Timestamp; UTC is preferred, and Enqueue converts non-UTC values to the equivalent UTC instant. distinctID becomes Exception.DistinctId, title becomes the first ExceptionItem.Type, and description becomes the first ExceptionItem.Value. It is a manual capture: the item's mechanism has type "generic", handled true and synthetic true, because the stack is generated here rather than taken from an error, and $exception\_level is "error". The returned Exception is ready to pass to Client.Enqueue. Build Exception manually if you need custom properties, fingerprints, mechanisms, or stack frames.
 
 ```go
 if err := doWork(); err != nil {
@@ -1913,7 +1913,7 @@ const (
 ```
 
 ```go
-const Version = "2.21.3"
+const Version = "2.22.0"
 ```
 
 Version of the client.
@@ -2844,14 +2844,30 @@ Validate checks that the exception item has Type and Value set.
 
 ```go
 type ExceptionMechanism struct {
+	// Type names how the exception entered the event, such as "generic",
+	// "logger" or "middleware" for the first entry. Enqueue sets "chained" on
+	// every later entry.
+	Type string `json:"type,omitempty"`
 	// Handled reports whether the exception was handled by application code.
 	Handled *bool `json:"handled,omitempty"`
+	// Source names a nested exception's relationship to its parent, such as
+	// "cause", "unwrap" or "member". Enqueue drops it from the first entry,
+	// which has no parent.
+	Source string `json:"source,omitempty"`
 	// Synthetic reports whether the exception was synthesized by instrumentation.
 	Synthetic *bool `json:"synthetic,omitempty"`
+	// ExceptionId identifies the entry within the event. Enqueue numbers the
+	// entries by their position unless every entry carries a valid ExceptionId,
+	// with 0 on the first, and every later entry a valid ParentId.
+	ExceptionId *int `json:"exception_id,omitempty"`
+	// ParentId is the ExceptionId of an earlier entry this one was reached
+	// from. Enqueue links each later entry to the one before it unless the
+	// list's own linkage is valid.
+	ParentId *int `json:"parent_id,omitempty"`
 }
 ```
 
-ExceptionMechanism describes whether an exception was handled or synthesized.
+ExceptionMechanism describes how an exception entered the event and how it relates to the other entries of $exception\_list. Leave a field unset when its value is unknown.
 
 ### `ExceptionStacktrace`
 
@@ -3771,7 +3787,7 @@ RequestContextOption customizes request context middleware.
 func WithCapturePanics(client EnqueueClient) RequestContextOption
 ```
 
-WithCapturePanics configures request context middleware to capture downstream panics as PostHog exception events using client, then re-panic with the original value. Captured panic events set $exception\_source to "panic" and $response\_status\_code to the written 4xx/5xx status, or 500 when no error status was written yet.
+WithCapturePanics configures request context middleware to capture downstream panics as PostHog exception events using client, then re-panic with the original value. Captured panic events set $exception\_source to "go.http\_recover\_middleware", $exception\_level to "error", a "middleware" mechanism with handled false, and $response\_status\_code to the written 4xx/5xx status, or 500 when no error status was written yet.
 
 #### `posthog.WithCaptureTracingHeaders`
 
