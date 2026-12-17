@@ -336,6 +336,7 @@ func TestCaptureToolCallNeverKeepsPartOfAnIdentifierBeforeAnUnfinishedCredential
 	}{
 		{"card glued to a url", "4111 1111 1111 1111.https://u:" + strings.Repeat("x", 3_100) + "@h/"},
 		{"card glued to a jwt", "4111 1111 1111 1111.eyJhbGciOiJIUzI1NiJ9.0" + strings.Repeat("A", 3_100) + ".signature1"},
+		{"card ending at the limit, glued to a jwt", strings.Repeat("word ", 405) + "see 4111 1111 1111 1111eyJhbGciOiJIUzI1NiJ9.hunter2" + strings.Repeat("A", 1_500) + ".signature1"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			client := &fakeEnqueueClient{}
