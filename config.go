@@ -135,8 +135,12 @@ type Config struct {
 
 	// DisableFeatureFlagsPolling turns off automatic reloading of local feature
 	// flag definitions. Definitions are still loaded once at startup and by
-	// ReloadFeatureFlags, and local evaluation keeps working. It overrides
-	// DefaultFeatureFlagsPollingInterval and NextFeatureFlagsPollingTick.
+	// ReloadFeatureFlags or ReloadFeatureFlagsWithContext, and local evaluation
+	// keeps working. A warning is logged at startup when it is set. If the
+	// startup load fails, flag reads retry it in the background with an
+	// exponential backoff (5s, doubling, at most 60s) until a load succeeds.
+	// It overrides DefaultFeatureFlagsPollingInterval and
+	// NextFeatureFlagsPollingTick.
 	DisableFeatureFlagsPolling bool
 
 	// FeatureFlagRequestTimeout is the timeout for /flags evaluation and local
@@ -838,7 +842,8 @@ func makeConfig(c Config) Config {
 	}
 	if c.DefaultFeatureFlagsPollingInterval == 0 {
 		c.DefaultFeatureFlagsPollingInterval = DefaultFeatureFlagsPollingInterval
-	} else if !c.DisableFeatureFlagsPolling && c.DefaultFeatureFlagsPollingInterval < c.minFeatureFlagsPollingInterval {
+	} else if !c.DisableFeatureFlagsPolling && c.NextFeatureFlagsPollingTick == nil &&
+		c.DefaultFeatureFlagsPollingInterval < c.minFeatureFlagsPollingInterval {
 		c.Logger.Warnf("[FEATURE FLAGS] DefaultFeatureFlagsPollingInterval %s is below the minimum, raised to %s",
 			c.DefaultFeatureFlagsPollingInterval, c.minFeatureFlagsPollingInterval)
 		c.DefaultFeatureFlagsPollingInterval = c.minFeatureFlagsPollingInterval

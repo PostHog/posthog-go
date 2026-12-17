@@ -78,6 +78,17 @@ func TestNextFeatureFlagsPollingTickBelowMinimumIsRaisedWithOneWarning(t *testin
 	require.Len(t, logger.warnings(), 1)
 }
 
+func TestNextFeatureFlagsPollingTickSuppressesUnusedIntervalWarning(t *testing.T) {
+	logger := &recordingLogger{}
+	c := makeConfig(Config{
+		Logger:                             logger,
+		DefaultFeatureFlagsPollingInterval: time.Second,
+		NextFeatureFlagsPollingTick:        func() time.Duration { return time.Minute },
+	})
+	require.Equal(t, time.Minute, c.featureFlagsPollTick()())
+	require.Empty(t, logger.warnings(), "no minimum warning for an interval NextFeatureFlagsPollingTick overrides")
+}
+
 func TestFeatureFlagsPollingDisabledLoadsOnceAndReloadsManually(t *testing.T) {
 	var polls atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -355,4 +366,83 @@ func TestFeatureFlagsPollingEnabledReadsDoNotRetryFailedLoad(t *testing.T) {
 	clock.advance(time.Minute)
 	_, _ = readLocalFlag(client)
 	requirePolls(t, &polls, 1, "reads do not load while polling is enabled")
+}
+
+func TestFeatureFlagsPollingDisabledFailedManualReloadKeepsDefinitions(t *testing.T) {
+	clock := newFakeClock()
+	var ok atomic.Bool
+	ok.Store(true)
+	client, polls := newPollingDisabledRetryClient(t, clock, &ok)
+	value, err := readLocalFlag(client)
+	require.NoError(t, err)
+	require.Equal(t, true, value)
+
+	ok.Store(false)
+	require.Error(t, client.(FlagReloader).ReloadFeatureFlagsWithContext(context.Background()))
+	require.Equal(t, int64(2), polls.Load())
+
+	clock.advance(time.Hour)
+	value, err = readLocalFlag(client)
+	require.NoError(t, err)
+	require.Equal(t, true, value, "a failed manual reload keeps the loaded definitions")
+	requirePolls(t, polls, 2, "a failed manual reload starts no timer and no read retries")
+}
+
+func TestFeatureFlagsPollingDisabledReadsDuringInFlightRetryDoNotQueueAnother(t *testing.T) {
+	clock := newFakeClock()
+	var polls atomic.Int64
+	retryStarted := make(chan struct{})
+	releaseRetry := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/flags/definitions") {
+			if polls.Add(1) == 2 {
+				close(retryStarted)
+				<-releaseRetry
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client, err := NewWithConfig("test-api-key", Config{
+		Endpoint:                   server.URL,
+		SecretKey:                  "phs_test",
+		Logger:                     testLogger{},
+		DisableFeatureFlagsPolling: true,
+		now:                        clock.now,
+	})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, client.Close()) }()
+
+	_, _ = readLocalFlag(client)
+	clock.advance(5 * time.Second)
+	_, _ = readLocalFlag(client)
+	<-retryStarted
+
+	for i := 0; i < 20; i++ {
+		_, err := readLocalFlag(client)
+		require.Error(t, err, "reads during the in-flight retry behave as not loaded")
+	}
+	close(releaseRetry)
+	requirePolls(t, &polls, 2, "reads during an in-flight retry do not queue another one")
+}
+
+func TestFeatureFlagsPollingDisabledGetAllFlagsRetriesFailedLoad(t *testing.T) {
+	clock := newFakeClock()
+	var ok atomic.Bool
+	client, polls := newPollingDisabledRetryClient(t, clock, &ok)
+	payload := FeatureFlagPayloadNoKey{DistinctId: "user-1", OnlyEvaluateLocally: true}
+	_, err := client.GetAllFlags(payload)
+	require.Error(t, err)
+	requirePolls(t, polls, 1, "only the initial load")
+
+	ok.Store(true)
+	clock.advance(5 * time.Second)
+	_, _ = client.GetAllFlags(payload)
+	requirePolls(t, polls, 2, "GetAllFlags after 5s retries")
+	flags, err := client.GetAllFlags(payload)
+	require.NoError(t, err)
+	require.Equal(t, true, flags["cached-flag"])
 }

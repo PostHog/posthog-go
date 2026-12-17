@@ -317,9 +317,10 @@ type FeatureFlagsPoller struct {
 	resume      chan struct{}
 	// While polling is disabled and no definitions have loaded, reads send on
 	// loadRetry to retry the load on the polling goroutine once nextLoadRetryAt
-	// (unix nanos) has passed.
+	// has passed. It keeps time.Now's monotonic reading, so wall clock steps
+	// do not delay retries.
 	loadRetry         chan struct{}
-	nextLoadRetryAt   atomic.Int64
+	nextLoadRetryAt   atomic.Pointer[time.Time]
 	definitionsLoaded atomic.Bool
 	now               func() time.Time
 	// startOnce runs either the polling goroutine or, when shutdown comes
@@ -1002,7 +1003,8 @@ func (poller *FeatureFlagsPoller) run() {
 		err := poller.fetchNewFeatureFlags()
 		if poller.nextPollTick == nil && !poller.definitionsLoaded.Load() {
 			failedLoads++
-			poller.nextLoadRetryAt.Store(poller.clock().Add(loadRetryBackoff(failedLoads)).UnixNano())
+			next := poller.clock().Add(loadRetryBackoff(failedLoads))
+			poller.nextLoadRetryAt.Store(&next)
 		}
 		return err
 	}
@@ -1070,8 +1072,11 @@ func loadRetryBackoff(failedLoads int) time.Duration {
 // loadRetryDue reports whether polling is disabled, no definitions have loaded
 // yet, and the retry backoff has passed.
 func (poller *FeatureFlagsPoller) loadRetryDue() bool {
-	return poller.nextPollTick == nil && !poller.definitionsLoaded.Load() &&
-		poller.clock().UnixNano() >= poller.nextLoadRetryAt.Load()
+	if poller.nextPollTick != nil || poller.definitionsLoaded.Load() {
+		return false
+	}
+	next := poller.nextLoadRetryAt.Load()
+	return next == nil || !poller.clock().Before(*next)
 }
 
 // clock returns the current time; pollers built without a clock use time.Now.
