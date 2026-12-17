@@ -821,6 +821,31 @@ func TestCaptureToolCallRedactsTheBodyOfAQuotedPrivateKeyBlock(t *testing.T) {
 	}
 }
 
+// A credential member that holds a whole block is redacted whole, even when an
+// earlier string opens a block that never closes.
+func TestCaptureToolCallRedactsTextAfterABlockInACredentialMember(t *testing.T) {
+	block := pemLine("BEGIN", "") + `\nbody\n` + pemLine("END", "")
+	for _, test := range []struct {
+		name, value string
+	}{
+		{"a footerless block before it", `{"note":"` + pemLine("BEGIN", "") + `","private_key":"` + block + `\npassphrase hunter2"}`},
+		{"a footerless block under a neutral key", `{"hint":"` + pemLine("BEGIN", "") + `","secret":"` + block + `\npassphrase hunter2","user":"alice"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := &fakeEnqueueClient{}
+			require.NoError(t, New(client).CaptureToolCall(context.Background(), ToolCall{
+				ToolName:   "load_key",
+				DistinctID: "user_1",
+				Intent:     test.value,
+				Parameters: map[string]any{"body": test.value},
+			}))
+			props := requireCapture(t, client.messages[0]).Properties
+			assert.NotContains(t, props[propertyIntent], "hunter2")
+			assert.NotContains(t, props[propertyParameters].(map[string]any)["body"], "hunter2")
+		})
+	}
+}
+
 // A key block whose header and footer sit in different JSON strings takes the
 // brackets between them, so the JSON pass reads members before blocks go.
 func TestCaptureToolCallRedactsACredentialArrayBeforeAKeyBlock(t *testing.T) {
