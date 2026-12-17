@@ -22,6 +22,9 @@ const (
 	// swallowing prose up to the next quote.
 	jsonStringValue = `"(?:[^"\\\n]|\\.)*(?:"|\\?(?m:$))`
 	jsonScalarValue = jsonStringValue + `|-?\d[\d.eE+-]*|true|false`
+	// What a cut can leave of a bare array item: a sign, or the start of a
+	// literal. An array cut there still runs to the end of the text.
+	jsonCutArrayItem = `(?:t(?:ru?)?|f(?:a(?:ls?)?)?|n(?:ul?)?|-)`
 )
 
 var (
@@ -33,7 +36,7 @@ var (
 	// a sensitive key is a member inside a string instead of a map key. The key
 	// is decoded before matching, so `"pass\u0077ord"` counts. Values that nest
 	// objects, and JSON inside a JSON string, are out of scope.
-	jsonMemberPattern = regexp.MustCompile(`("((?:[^"\\\n]|\\.)*)"\s*:\s*)(?:` + jsonScalarValue + `|\[(?:\s*(?:` + jsonScalarValue + `|null)\s*,?)*\s*(?:\]|$))`)
+	jsonMemberPattern = regexp.MustCompile(`("((?:[^"\\\n]|\\.)*)"\s*:\s*)(?:` + jsonScalarValue + `|\[(?:\s*(?:` + jsonScalarValue + `|null)\s*,?)*\s*(?:\]|` + jsonCutArrayItem + `?\n?$))`)
 	base64DataPrefix  = regexp.MustCompile(`(?i)^data:[^,\s]*;base64,`)
 	// A data URL header that runs past the whole sample: its encoding is
 	// unknown, so it is treated as binary rather than read from unbounded text.
@@ -526,12 +529,9 @@ func isSecretWord(word string) bool {
 
 // boundedFreeText is sanitizeFreeText cut to limit, at a cost that follows the
 // limit rather than the input. Text past limit plus a margin is cut before the
-// passes run, so it is redacted twice, cut there and cut at limit, and only
-// their common prefix is kept: a match split by the cut at limit is redacted in
-// the first result and raw in the second, and one split by the margin cut lies
-// past the end of the second, so neither reaches the event. Cutting once and
-// keeping the first limit bytes would let redactions that shrink the start pull
-// a split match into what is kept.
+// passes run, as keptByBothScans says. Cutting once and keeping the first limit
+// bytes would let redactions that shrink the start pull a split match into what
+// is kept.
 func boundedFreeText(value string, limit int) string {
 	if len(value) <= limit+scanMarginBytes {
 		return truncateUTF8(sanitizeFreeText(value), limit)
@@ -539,9 +539,8 @@ func boundedFreeText(value string, limit int) string {
 	if isBinaryBlob(value) {
 		return binaryRedactedValue
 	}
-	withMargin := sanitizeFreeText(prefixUTF8(value, limit+scanMarginBytes))
-	atLimit := sanitizeFreeText(prefixUTF8(value, limit))
-	kept := withoutOpenURLAuthority(commonPrefix(withMargin, atLimit))
+	head := prefixUTF8(value, limit+scanMarginBytes)
+	kept := keptByBothScans(value, head, prefixUTF8(value, limit), sanitizeFreeText)
 	return truncateUTF8(kept+truncationSuffix, limit)
 }
 
