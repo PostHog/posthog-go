@@ -777,6 +777,7 @@ func TestCaptureToolCallRedactsAVendorKeyBesideAPrivateKeyBlock(t *testing.T) {
 	}{
 		{"a raw block under a credential key", apiKey + "\n\"private_key\":\"" + rawBlock + "\"\n" + strings.Repeat("x", 250)},
 		{"a compact object", `{"k":"` + apiKey + `","private_key":"` + rawBlock + `","pad":"` + strings.Repeat("x", 200) + `"}`},
+		{"a marshaled object", string(marshaled(t, map[string]any{"k": apiKey, "private_key": rawBlock, "z_pad": strings.Repeat("x", 200)}))},
 		{"a colon-prefixed key", "api:" + apiKey + "\n" + rawBlock + "\n" + strings.Repeat("x", 250)},
 		{"a url with a plain query value", "https://example.test/?q=" + apiKey + "\n" + rawBlock + "\n" + strings.Repeat("x", 250)},
 	} {
@@ -862,4 +863,46 @@ func TestCaptureToolCallRedactsACredentialArrayBeforeAKeyBlock(t *testing.T) {
 	want := `{"token":"[redacted]","note":"` + pemLine("END", "") + `"}`
 	assert.Equal(t, want, props[propertyIntent])
 	assert.Equal(t, want, props[propertyParameters].(map[string]any)["body"])
+}
+
+func marshaled(t *testing.T, value any) []byte {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	require.NoError(t, err)
+	return encoded
+}
+
+// The placeholder a key block leaves for the word-level detectors is picked
+// to be absent from the text, so a character the text holds is never read as
+// one.
+func TestSanitizeStringKeepsAStrayPrivateUseCharacterInItsWord(t *testing.T) {
+	word := "Ab1Cd2Ef3G" + stray + "h4Ij5Kl6Mn"
+	block := pemLine("BEGIN", "") + "\nbody\n" + pemLine("END", "")
+	for _, test := range []struct {
+		name, value, want string
+	}{
+		{"alone", "password is " + word, "password is " + redactedValue},
+		{"beside a key block", word + " " + block, redactedValue + " " + redactedValue},
+		{"in a sensitive member beside a key block", `{"password":"a` + stray + `b","k":"` + block + `"}`, `{"password":"[redacted]","k":"[redacted]"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, sanitizeString(test.value))
+		})
+	}
+}
+
+const stray = "\uE000"
+
+func TestSanitizeNameRedactsAKeyBlockUnderACredentialKey(t *testing.T) {
+	for _, test := range []struct {
+		name, value, want string
+	}{
+		{"a stray private-use character", `{"password":"a` + stray + `b"}`, `{"password":"[redacted]"}`},
+		{"a raw-newline pem block", `{"private_key":"` + pemLine("BEGIN", "") + "\nbody\n" + pemLine("END", "") + `"}`, `{"private_key":"[redacted]"}`},
+		{"a raw-newline pgp block", `{"private_key":"` + pgpLine("BEGIN") + "\nbody\n" + pgpLine("END") + `"}`, `{"private_key":"[redacted]"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, sanitizeName(test.value))
+		})
+	}
 }

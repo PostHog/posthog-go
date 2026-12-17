@@ -31,7 +31,8 @@ func boundedMessage(message string) string {
 }
 
 func sanitizeName(name string) string {
-	name = pemBlockPattern.ReplaceAllString(redactSensitiveJSONMembers(name), redactedValue)
+	name = pemBlockPattern.ReplaceAllString(redactJSONMembersBeforeKeyBlocks(name, redactedMember), redactedValue)
+	name = redactSensitiveJSONMembers(name)
 	return sanitizeResourceName(redactKnownSecrets(name))
 }
 
