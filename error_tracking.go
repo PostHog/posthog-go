@@ -64,7 +64,7 @@ type ExceptionItem struct {
 type ExceptionMechanism struct {
 	// Type names how the exception entered the event, such as "generic",
 	// "logger" or "middleware" for the first entry. Enqueue sets "chained" on
-	// later entries that leave it empty.
+	// every later entry.
 	Type string `json:"type,omitempty"`
 	// Handled reports whether the exception was handled by application code.
 	Handled *bool `json:"handled,omitempty"`

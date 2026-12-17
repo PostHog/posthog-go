@@ -57,8 +57,11 @@ func slogExceptionLevel(level slog.Level) string {
 // valid tree: the first entry is 0, the IDs are unique and non-negative, and
 // every later entry's parent is an earlier entry. Otherwise the entries are
 // numbered by position and read as a chain, outermost first, each later entry
-// reached from the one before it. Later entries without a type get "chained".
-// The first entry has no parent, so its parent_id and source are dropped.
+// reached from the one before it. A rebuilt entry keeps its source only when it
+// named no parent or named the entry before it, since source describes the edge
+// to its parent. Later entries always get the type "chained": the capture
+// category belongs to the first entry only. The first entry has no parent, so
+// its parent_id and source are dropped.
 // A kept tree is sent depth first, children in their list order. At most
 // maxExceptionListEntries entries are sent: the first ones in that order, so
 // every kept entry's parent is kept too.
@@ -91,16 +94,30 @@ func linkExceptionList(items []ExceptionItem) []ExceptionItem {
 			if keepLinkage {
 				mechanism.ParentId = Ptr(*item.Mechanism.ParentId)
 			} else {
+				if !suppliedParentIsPrevious(items, i) {
+					mechanism.Source = ""
+				}
 				mechanism.ParentId = Ptr(i - 1)
 			}
-			if mechanism.Type == "" {
-				mechanism.Type = exceptionMechanismChained
-			}
+			mechanism.Type = exceptionMechanismChained
 		}
 		item.Mechanism = &mechanism
 		linked[i] = item
 	}
 	return linked
+}
+
+// suppliedParentIsPrevious reports whether items[i] named no parent, or named
+// the entry before it, so its source still describes the edge a rebuilt chain
+// gives it.
+func suppliedParentIsPrevious(items []ExceptionItem, i int) bool {
+	mechanism := items[i].Mechanism
+	if mechanism == nil || mechanism.ParentId == nil {
+		return true
+	}
+	previous := items[i-1].Mechanism
+	return previous != nil && previous.ExceptionId != nil &&
+		*previous.ExceptionId == *mechanism.ParentId
 }
 
 // depthFirstExceptionList returns the first limit entries of a list that

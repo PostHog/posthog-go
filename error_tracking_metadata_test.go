@@ -46,7 +46,7 @@ func TestLinkExceptionList_UnlinkedListBecomesAChain(t *testing.T) {
 	id, parent = linkage(t, linked[2])
 	require.Equal(t, 2, id)
 	require.Equal(t, Ptr(1), parent)
-	require.Equal(t, "custom", linked[2].Mechanism.Type, "a supplied type is kept")
+	require.Equal(t, "chained", linked[2].Mechanism.Type, "a nested entry is always chained")
 	require.Equal(t, Ptr(false), linked[2].Mechanism.Handled)
 	require.Nil(t, linked[2].Mechanism.Synthetic, "unknown synthetic state stays absent")
 }
@@ -264,6 +264,17 @@ func TestLinkExceptionList_ValidTreeGetsChainedTypeWhenUnset(t *testing.T) {
 	})
 
 	require.Equal(t, &ExceptionMechanism{Type: "chained", Source: "member", ExceptionId: Ptr(4), ParentId: Ptr(0)}, linked[1].Mechanism)
+}
+
+func TestLinkExceptionList_RebuildDropsSourceWhenTheParentChanges(t *testing.T) {
+	linked := linkExceptionList([]ExceptionItem{
+		{Type: "Agg", Value: "a", Mechanism: &ExceptionMechanism{ExceptionId: Ptr(0)}},
+		{Type: "M1", Value: "b", Mechanism: &ExceptionMechanism{Source: "member", ExceptionId: Ptr(1), ParentId: Ptr(0)}},
+		{Type: "M2", Value: "c", Mechanism: &ExceptionMechanism{Source: "member", ExceptionId: Ptr(1), ParentId: Ptr(0)}},
+	})
+
+	require.Equal(t, "member", linked[1].Mechanism.Source)
+	require.Equal(t, &ExceptionMechanism{Type: "chained", ExceptionId: Ptr(2), ParentId: Ptr(1)}, linked[2].Mechanism)
 }
 
 func treeEntry(name string, id, parent int) ExceptionItem {
