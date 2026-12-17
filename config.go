@@ -80,6 +80,15 @@ type Config struct {
 	// Deprecated: use SecretKey instead.
 	PersonalApiKey string
 
+	// WorkloadIdentity, when set, makes local evaluation fetch flag definitions
+	// with a short-lived PostHog token that the SDK gets by exchanging the
+	// platform's OIDC token, so the app needs no long-lived key for them. It
+	// cannot be combined with SecretKey or PersonalApiKey. Event capture and
+	// remote flag evaluation keep using the project API key. A failed exchange
+	// never stops flag evaluation: the SDK keeps the definitions it has and
+	// retries. See WorkloadIdentity.
+	WorkloadIdentity *WorkloadIdentity
+
 	// Disabled makes NewWithConfig return a client that starts disabled: it
 	// sends nothing, its methods return default values and ErrSDKDisabled,
 	// and it loads no feature flag definitions. Use it in tests, local
@@ -319,7 +328,9 @@ type Config struct {
 	// AllowInsecureAppHost lets Client.Emails send to an http AppHost, such as
 	// http://localhost:8010 during local development, and upload attachments
 	// to an http file storage URL. Email requests carry SecretKey and the
-	// email itself, so over http both travel unencrypted.
+	// email itself, so over http both travel unencrypted. It also allows an
+	// http WorkloadIdentity exchange host, which receives the platform's OIDC
+	// token.
 	AllowInsecureAppHost bool
 
 	// EmailRequestTimeout is the timeout of each Client.Emails request to
@@ -582,7 +593,135 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	if err := c.validateWorkloadIdentity(); err != nil {
+		return err
+	}
+
 	return c.validateEmailOptions()
+}
+
+func (c *Config) validateWorkloadIdentity() error {
+	w := c.WorkloadIdentity
+	if w == nil {
+		return nil
+	}
+	if c.SecretKey != "" || c.PersonalApiKey != "" {
+		return ConfigError{
+			Reason: "set either WorkloadIdentity or SecretKey (PersonalApiKey) to fetch flag definitions, not both",
+			Field:  "WorkloadIdentity",
+			Value:  "set together with a secret key",
+		}
+	}
+	if w.ProjectID <= 0 {
+		return ConfigError{
+			Reason: "workload identity needs the ID of the PostHog project",
+			Field:  "WorkloadIdentity.ProjectID",
+			Value:  w.ProjectID,
+		}
+	}
+	if w.SubjectToken == nil {
+		return ConfigError{
+			Reason: "workload identity needs a SubjectToken source, such as FileSubjectToken or GCPSubjectToken",
+			Field:  "WorkloadIdentity.SubjectToken",
+			Value:  nil,
+		}
+	}
+
+	configured, field := c.configuredWorkloadExchangeHost()
+	if configured == "" {
+		if c.workloadExchangeHost() == "" {
+			return ConfigError{
+				Reason: "set the exchange host: it can only be derived from an exact PostHog Cloud Endpoint or from AppHost",
+				Field:  "WorkloadIdentity.ExchangeHost",
+				Value:  w.ExchangeHost,
+			}
+		}
+		return nil
+	}
+
+	// The configured value is validated before PostHog Cloud mapping, because
+	// mapping would silently drop credentials, a query or a fragment and
+	// change the audience.
+	u, err := url.Parse(configured)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(configured, "#") {
+		return ConfigError{
+			Reason: "exchange host must be an http or https origin, without a path, credentials, query, or fragment",
+			Field:  field,
+			Value:  redactURLCredentials(configured),
+		}
+	}
+	if u.Scheme == "http" && !c.AllowInsecureAppHost {
+		return ConfigError{
+			Reason: "exchange host must use https, or set AllowInsecureAppHost for local development",
+			Field:  field,
+			Value:  configured,
+		}
+	}
+	return nil
+}
+
+// configuredWorkloadExchangeHost returns the caller-set value the exchange
+// host comes from, without trailing slashes, and the name of its setting:
+// ExchangeHost, or AppHost when ExchangeHost is empty. Both are empty when
+// neither is set.
+func (c *Config) configuredWorkloadExchangeHost() (value, field string) {
+	if value = strings.TrimSpace(c.WorkloadIdentity.ExchangeHost); value != "" {
+		return strings.TrimRight(value, "/"), "WorkloadIdentity.ExchangeHost"
+	}
+	if value = strings.TrimSpace(c.AppHost); value != "" {
+		return strings.TrimRight(value, "/"), "AppHost"
+	}
+	return "", ""
+}
+
+// workloadExchangeHost returns the app host that exchanges workload tokens.
+// It is also the audience of the OIDC token, because PostHog requires the
+// token's audience to be its site URL. Without ExchangeHost or AppHost, it
+// comes from the Endpoint only when that is exactly a PostHog Cloud origin, so
+// an Endpoint with credentials, a query or a fragment is never mapped.
+func (c *Config) workloadExchangeHost() string {
+	if configured, _ := c.configuredWorkloadExchangeHost(); configured != "" {
+		if cloud, ok := cloudAppHosts[canonicalHTTPSOrigin(configured)]; ok {
+			return cloud
+		}
+		return configured
+	}
+
+	endpoint := c.Endpoint
+	if endpoint == "" {
+		endpoint = DefaultEndpoint
+	}
+	if !isExactCloudOrigin(endpoint) {
+		return ""
+	}
+	return cloudAppHosts[canonicalHTTPSOrigin(endpoint)]
+}
+
+// isExactCloudOrigin reports whether raw is a PostHog Cloud origin with no
+// credentials, query or fragment. A trailing slash and port 443 are allowed.
+func isExactCloudOrigin(raw string) bool {
+	if strings.Contains(raw, "#") {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery {
+		return false
+	}
+	_, ok := cloudAppHosts[canonicalHTTPSOrigin(raw)]
+	return ok
+}
+
+// redactURLCredentials returns raw with any credentials replaced, so a
+// configuration error never carries a password or token.
+func redactURLCredentials(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "(an exchange host that is not a valid URL)"
+	}
+	if u.User != nil {
+		u.User = url.User("REDACTED")
+	}
+	return u.String()
 }
 
 func (c *Config) validateEmailOptions() error {

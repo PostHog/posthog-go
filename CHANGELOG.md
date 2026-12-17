@@ -1,5 +1,66 @@
 ## Unreleased
 
+## 2.21.3
+
+### Patch Changes
+
+- 3a2d582: `posthogmcp` no longer keeps a credential that a long `$mcp_intent` ran past both bounded scan cuts. A credential's JSON array (`{"token":["hunter2",true,...]}`) whose cuts land inside a later `true`, `false`, `null` or negative number is redacted again, as it was before the bounded scan. A JWT crossing the cut is dropped from the kept text, like a URL whose user info runs past it. In an input_required message, a card number glued to such a word is no longer kept in part, and a URL whose user info the message limit cuts is dropped.
+
+## 2.21.2
+
+### Patch Changes
+
+- 2e8c0ae: Read dates without an offset, and relative date lookbacks, in the project's timezone during local feature flag evaluation. The definitions feed names the project's timezone in its top-level `timezone` field, which the SDK keeps with the definitions and through the external definition cache. A missing, malformed, or unresolvable timezone leaves dates read in UTC as before, and a wall-clock time skipped by a daylight saving transition is left to the flags service.
+
+## 2.21.1
+
+### Patch Changes
+
+- 10feb9b: Fix `posthogmcpgo` never rotating a stdio or in-process session's `$session_id` after tool handler middleware registered before `Instrument` panics. The call now ends when its request returns, so the session expires after 30 minutes of inactivity as usual.
+
+## 2.21.0
+
+### Minor Changes
+
+- ffa5888: posthogmcpgo: anchor stateless conversations with a `conversation_id` handle, as posthogmcpsdk does, so one agent conversation over stateless streamable HTTP stays in one `$session_id`. With default options, every tool's `tools/list` entry gains an optional `conversation_id` argument on every transport (ChatGPT's listing omits it), and a stateless call that has no client conversation id, handle or transport session gets a final `{"conversation_id":"<handle>"}` text block in its result. This changes your published tool definitions; if your server is listed in the Claude directory, it may be re-reviewed. Turn it off with `WithConversationID(false)`. ChatGPT, which names its conversation in `_meta`, is advertised no `conversation_id` and minted no handle. Core `posthogmcp` also adds `ConversationSessionID`, which derives the canonical `$session_id` from a UUIDv7 handle.
+
+## 2.20.0
+
+### Minor Changes
+
+- e89a367: posthogmcp: `ReadSessionToken`, `TransportSessionID` and `ResolveClient` read PostHog session tokens and a request's own client identity. Both MCP adapters now give a replayed PostHog session token's session unchanged, and identify the client from the request's `_meta`, then the `MCP-Protocol-Version` header and a replayed session token, before `initialize`. posthogmcpsdk no longer reports go-sdk's synthesized `2025-03-26` protocol version for a stateless call with no handshake, and on go-sdk v1.8 stateless servers a replayed `Mcp-Session-Id` now gives a transport session. posthogmcpgo starts a new one-client session when a call arrives 30 minutes or more after the last one ended (was: more than).
+
+## 2.19.0
+
+### Minor Changes
+
+- a9d0e1d: Add `Config.WorkloadIdentity`, which fetches local evaluation flag definitions with a short-lived PostHog token instead of a long-lived `SecretKey`. The SDK exchanges the platform's OIDC token for a PostHog token and refreshes it before it expires. `FileSubjectToken` reads the OIDC token from a file, such as a Kubernetes projected service account token, `GCPSubjectToken` gets it from the Google Cloud metadata server, and any `SubjectTokenFunc` can supply it from elsewhere. A failed exchange never stops flag evaluation. Event capture and remote flag evaluation still use the project API key.
+
+## 2.18.3
+
+### Patch Changes
+
+- d780214: `SlogCaptureHandler` now passes the attributes added with `logger.With` to its distinct ID, fingerprint, description and properties callbacks, nested under the groups opened with `logger.WithGroup`. They were forwarded to the wrapped handler only, so a captured exception lost them: a `user_id` set with `logger.With` could not be used as the distinct ID, `ErrorExtractor` did not find an error set with `logger.With("err", err)`, and `SlogAttrsAsProperties` did not copy them. They come after the log call's own attributes, which are passed as before and win when both set the same key; of two `logger.With` calls that set the same key, the later one wins.
+
+## 2.18.2
+
+### Patch Changes
+
+- 858a820: Stop redacting lowercase identifiers with a number in them, such as `orders_shipped_within_30_days` or `checkout_latency_seconds_p95`, as random secrets in `$mcp_parameters`, `$mcp_response`, and `$mcp_intent`. A lowercase value of up to 256 characters is kept when each segment is a word of up to 16 letters, one letter and a number (`p95`), a number (`30`), or a number of up to four digits with a short unit (`7d`). Lowercase passphrases and keys whose numbers are separate words, such as `vortex-17-jigsaw-quartz`, have the same shape and are now captured too. Uppercase values, mixed-case tokens, and passphrases with digits attached to words are redacted as before.
+- ab7ae3d: Retry remote feature flag requests after DNS resolution failures.
+
+## 2.18.1
+
+### Patch Changes
+
+- dd4ab15: Local evaluation of `gt`, `gte`, `lt` and `lte` now treats `uint` and `json.Number` values as numbers, so a flag compared against one of them is evaluated locally instead of failing as not orderable.
+
+## 2.18.0
+
+### Minor Changes
+
+- d8f916f: Record `$mcp_client_capabilities` on MCP events: the capabilities a request declares in `_meta` under `io.modelcontextprotocol/clientCapabilities`, as a sorted array of names. `posthogmcp.ToolCall` and `posthogmcp.EventContext` gain `RequestMeta` for manual capture, and `posthogmcpsdk` and `posthogmcpgo` fill it from each request.
+
 ## 2.17.1
 
 ### Patch Changes

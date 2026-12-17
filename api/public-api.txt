@@ -400,6 +400,8 @@ type Config struct {
 
 	PersonalApiKey string
 
+	WorkloadIdentity *WorkloadIdentity
+
 	Disabled bool
 
 	DisableGeoIP *bool
@@ -1229,6 +1231,12 @@ type StackTraceExtractor interface {
 	GetStackTrace(skip int) *ExceptionStacktrace
 }
 
+type SubjectTokenFunc func(ctx context.Context, audience string) (string, error)
+
+func FileSubjectToken(path string) SubjectTokenFunc
+
+func GCPSubjectToken() SubjectTokenFunc
+
 type TemplateEmail struct {
 	To string
 	TemplateID string
@@ -1265,6 +1273,56 @@ type Variants struct {
 	Variants []FlagVariant `json:"variants"`
 }
 
+type WorkloadExchangeEvent struct {
+	ExpiresAt time.Time
+
+	Err *WorkloadIdentityError
+
+	NextRetry time.Time
+}
+
+type WorkloadIdentity struct {
+	ProjectID int
+
+	SubjectToken SubjectTokenFunc
+
+	ExchangeHost string
+
+	OnExchange func(WorkloadExchangeEvent)
+}
+
+type WorkloadIdentityError struct {
+	Code WorkloadIdentityErrorCode
+
+	Terminal bool
+
+	Message string
+
+	StatusCode int
+
+	Details map[string]any
+
+	Err error
+
+}
+
+func (e *WorkloadIdentityError) Error() string
+
+func (e *WorkloadIdentityError) Unwrap() error
+
+type WorkloadIdentityErrorCode string
+
+const (
+	WorkloadSubjectTokenUnavailable WorkloadIdentityErrorCode = "subject_token_unavailable"
+
+	WorkloadNetworkError WorkloadIdentityErrorCode = "network_error"
+
+	WorkloadRateLimited WorkloadIdentityErrorCode = "rate_limited"
+
+	WorkloadServerError WorkloadIdentityErrorCode = "server_error"
+
+	WorkloadExchangeRejected WorkloadIdentityErrorCode = "exchange_rejected"
+)
 
 ## github.com/posthog/posthog-go/v2/ai/evaluations
 
@@ -1772,7 +1830,9 @@ Analytics.CaptureInputRequired, and Analytics.CaptureMissingCapability send
 their own events. Pass a round's inputRequests and a retry's inputResponses
 as received: the package keeps what the server asked and what the user chose,
 and never what the user answered. Parameter or response JSON exceeding 1 MiB
-after media redaction is replaced with an omission marker.
+after media redaction is replaced with an omission marker. Pass each request's
+_meta as RequestMeta: the capabilities a 2026-07-28 request declares there are
+recorded as $mcp_client_capabilities.
 
 MCP events carry $lib posthog-go-mcp and $lib_version set to the SDK version.
 ToolCall.Properties, the EventContext's Properties and the request context's
@@ -1799,6 +1859,10 @@ const (
 
 FUNCTIONS
 
+func ConversationSessionID(handle string) string
+
+func TransportSessionID(id string) string
+
 func WithCallContext(ctx context.Context, sessionID string, source SessionSource, distinctID string) context.Context
 
 
@@ -1818,6 +1882,14 @@ func (a *Analytics) CaptureToolCall(ctx context.Context, call ToolCall) error
 
 
 func (a *Analytics) CaptureUnknownTool(ctx context.Context, event UnknownTool) error
+
+type Client struct {
+	Name            string
+	Version         string
+	ProtocolVersion string
+}
+
+func ResolveClient(meta map[string]any, protocolHeader string, token SessionToken, initialize Client) Client
 
 type ClientConversation struct {
 	SessionID string
@@ -1841,6 +1913,7 @@ type EventContext struct {
 	ConversationID  string
 	ClientUserAgent string
 	VendorClient    string
+	RequestMeta map[string]any
 
 	Properties posthog.Properties
 	EventOptions posthog.Options
@@ -1893,6 +1966,15 @@ const (
 	SessionSourceTransport SessionSource = "transport"
 	SessionSourceGenerated SessionSource = "generated"
 )
+type SessionToken struct {
+	SessionID       string
+	ClientName      string
+	ClientVersion   string
+	ProtocolVersion string
+}
+
+func ReadSessionToken(value string) (SessionToken, bool)
+
 type ToolCall struct {
 	ToolName string
 	ToolDescription string
@@ -1909,6 +1991,7 @@ type ToolCall struct {
 	ClientName string
 	ClientVersion string
 	ProtocolVersion string
+	RequestMeta map[string]any
 
 	ConversationID string
 	ClientUserAgent string

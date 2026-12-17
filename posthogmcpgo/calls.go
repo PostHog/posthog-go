@@ -3,7 +3,9 @@ package posthogmcpgo
 import (
 	"container/list"
 	"context"
+	"encoding/json"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -57,18 +59,23 @@ func arrivalOf(ctx context.Context, req mcp.CallToolRequest) arrival {
 // then, since the handler may unregister the tool and the session may close or
 // sit past its inactivity timeout before the call ends.
 type callStart struct {
-	at              time.Time
-	protocolVersion string
-	session         callSession
-	identity        Identity
-	tool            toolInfo
+	at       time.Time
+	client   posthogmcp.Client
+	session  callSession
+	identity Identity
+	tool     toolInfo
 	// asked is whether the handler's last run asked for input. mcp-go runs the
 	// handler again for a legacy client, whose input it gets itself.
-	asked *atomic.Bool
+	asked        *atomic.Bool
+	conversation conversation
 	// end finishes the call's session, once: from the handler middleware when
 	// the handler returns or panics, else from the hooks for a call the
-	// handler never ran, such as one that failed validation.
+	// handler never ran, such as one that failed validation, or when the
+	// request's context ends for a call that neither of them saw end.
 	end func()
+	// handled stops the request's context from ending the call, once the
+	// handler middleware ends it instead.
+	handled func() bool
 }
 
 func newCallStart(end func()) callStart {
@@ -76,13 +83,69 @@ func newCallStart(end func()) callStart {
 	return callStart{asked: &atomic.Bool{}, end: func() { once.Do(end) }}
 }
 
+type conversation struct {
+	id     string
+	minted bool
+}
+
+// received is result without the handle block the instrumentation appended,
+// and whether the client received the handle minted for this call. Output
+// validation or middleware outside Instrument can still replace the result
+// after the instrumentation appends the block.
+func (call callStart) received(result *mcp.CallToolResult) (*mcp.CallToolResult, bool) {
+	if !call.conversation.minted || result == nil {
+		return result, false
+	}
+	block := call.handleBlock()
+	for i, content := range result.Content {
+		if text, ok := content.(mcp.TextContent); ok && text.Text == block {
+			returned := *result
+			returned.Content = slices.Delete(slices.Clone(result.Content), i, i+1)
+			return &returned, true
+		}
+	}
+	return result, false
+}
+
+// recordedHandle is the call's handle as its events record it: an echoed one,
+// or a minted one the client received.
+func (call callStart) recordedHandle(delivered bool) string {
+	if call.conversation.minted && !delivered {
+		return ""
+	}
+	return call.conversation.id
+}
+
+// deliver appends a minted handle to the result the agent receives. A round
+// that asks for input carries none, as in posthogmcpsdk: the retry that ends
+// the call delivers it.
+func (call callStart) deliver(result *mcp.CallToolResult, err error) *mcp.CallToolResult {
+	if !call.conversation.minted || err != nil || result == nil || asksForInput(result) {
+		return result
+	}
+	delivered := *result
+	delivered.Content = append(slices.Clip(delivered.Content), mcp.NewTextContent(call.handleBlock()))
+	return &delivered
+}
+
+func (call callStart) handleBlock() string {
+	block, _ := json.Marshal(map[string]string{conversationArgument: call.conversation.id})
+	return string(block)
+}
+
 type callSession struct {
 	id     string
 	source posthogmcp.SessionSource
 }
 
+// A handle minted for this call counts as delivered: that is known only once
+// the handler returns, and the host's client sends the custom event at once.
 func (call callStart) scoped(ctx context.Context) context.Context {
-	return posthogmcp.WithCallContext(ctx, call.session.id, call.session.source, call.identity.DistinctID)
+	session := call.session
+	if session.source != posthogmcp.SessionSourceClientMetadata && call.conversation.id != "" {
+		session = callSession{id: posthogmcp.ConversationSessionID(call.conversation.id), source: posthogmcp.SessionSourceConversation}
+	}
+	return posthogmcp.WithCallContext(ctx, session.id, session.source, call.identity.DistinctID)
 }
 
 type trackedCall struct {

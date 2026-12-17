@@ -37,14 +37,27 @@ posthogmcpsdk.Instrument(server, posthogmcp.New(client), posthogmcpsdk.WithServe
   `$mcp_session_source`. A client conversation id, described below, comes
   first, then a conversation handle. Next, a transport session ID (streamable HTTP) becomes
   `ses_` plus a hash every PostHog MCP SDK computes the same way, so one
-  session served from several languages groups together. On a one-client
+  session served from several languages groups together; a PostHog session
+  token another SDK issued gives its session unchanged. On a one-client
   connection (stdio, in-memory), the adapter generates `ses_<UUIDv7>` per
-  go-sdk session and starts a new one after 30 minutes without a tool call
-  in that session. A stateless HTTP request with neither gets its own.
-- The client name and version, and the protocol version. On HTTP, also the
+  go-sdk session and starts a new one when a call arrives 30 minutes or more
+  after the last call in that session ended. A stateless HTTP request with
+  neither gets its own.
+- The client name and version, and the protocol version: from the request's
+  own `_meta` first, then the `MCP-Protocol-Version` header and a replayed
+  PostHog session token, then `initialize`. On HTTP, also the
   `User-Agent` and `X-Anthropic-Client` headers, which tell apart the
   products of one vendor that share a client name.
 - The tool's description and `_meta.category`, read from `tools/list`.
+- The capabilities the request declares in `_meta` under
+  `io.modelcontextprotocol/clientCapabilities`, which a 2026-07-28 client
+  sends on every request, as `$mcp_client_capabilities`: a sorted array of
+  the declared capability names, such as `["elicitation", "elicitation.form",
+  "sampling"]`, and `[]` when it declares none. Only names are kept, never
+  values. A request without the key gets no property; it is read from each
+  request alone, never the session's `initialize`, and never sent on the
+  `$exception`. go-sdk serves 2026-07-28 from v1.8, over stateless
+  streamable HTTP, stdio, and in-memory transports.
 - The agent's intent, from the `context` argument described below.
 - The model that made the call, from the client's request `_meta`
   (`io.modelcontextprotocol/aiInvocation` or `x-codex-turn-metadata`) when it
@@ -243,7 +256,8 @@ call has no `$mcp_conversation_id`. The id itself is never sent. ChatGPT sends
 its id on every call, so its `tools/list` has no `conversation_id` argument
 or `_mcp_instructions` output property, and its calls are minted no handle. Over legacy stateless HTTP, go-sdk keeps no
 client name, so the clients other than ChatGPT are recognized there by
-`User-Agent` only.
+`User-Agent`, unless the request's `_meta` carries `clientInfo` or a replayed
+session token carries the client name.
 
 ## Custom events
 
