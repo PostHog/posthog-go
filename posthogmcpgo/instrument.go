@@ -108,6 +108,7 @@ func (in *instrumentation) middleware(next server.ToolHandlerFunc) server.ToolHa
 				return next(ctx, dispatch)
 			}
 			defer started.end()
+			started.handled()
 			started.asked.Store(false)
 			result, err := next(started.scoped(ctx), dispatch)
 			started.asked.Store(err == nil && asksForInput(result))
@@ -246,7 +247,11 @@ func (in *instrumentation) beforeCall(ctx context.Context, _ any, req *mcp.CallT
 		return
 	}
 	if tool, wrapped := in.registeredTool(ctx, req.Params.Name); wrapped {
-		in.calls.start(req, arrivalOf(ctx, *req), in.startCall(ctx, tool, *req))
+		started := in.startCall(ctx, tool, *req)
+		// mcp-go cancels a request's context when it returns, even by a panic in
+		// middleware outside Instrument, which no hook or middleware here sees.
+		started.handled = context.AfterFunc(ctx, started.end)
+		in.calls.start(req, arrivalOf(ctx, *req), started)
 	}
 }
 
