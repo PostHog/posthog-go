@@ -505,7 +505,7 @@ func redactJSONMembersBeforeKeyBlocks(value string) string {
 // footer after it. Only the last block can run to the end without one.
 func opensUnclosedKeyBlock(text string) bool {
 	blocks := pemBlockPattern.FindAllString(text, -1)
-	return len(blocks) > 0 && !strings.Contains(blocks[len(blocks)-1], "-----END ")
+	return len(blocks) > 0 && !pemClosedBlockPattern.MatchString(blocks[len(blocks)-1])
 }
 
 // redactJSONMembers redacts each sensitive member whose value redacts accepts.
