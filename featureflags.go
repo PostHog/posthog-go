@@ -315,6 +315,14 @@ type FeatureFlagsPoller struct {
 	paused      atomic.Bool
 	skippedPoll atomic.Bool
 	resume      chan struct{}
+	// While polling is disabled and no definitions have loaded, reads send on
+	// loadRetry to retry the load on the polling goroutine once nextLoadRetryAt
+	// has passed. It keeps time.Now's monotonic reading, so wall clock steps
+	// do not delay retries.
+	loadRetry         chan struct{}
+	nextLoadRetryAt   atomic.Pointer[time.Time]
+	definitionsLoaded atomic.Bool
+	now               func() time.Time
 	// startOnce runs either the polling goroutine or, when shutdown comes
 	// first, the shutdown that goroutine would have done.
 	startOnce sync.Once
@@ -338,8 +346,9 @@ type FeatureFlagsPoller struct {
 	// Logger receives poller warnings and errors.
 	Logger Logger
 	// Endpoint is the PostHog API host used by the poller.
-	Endpoint      string
-	http          http.Client
+	Endpoint string
+	http     http.Client
+	// nextPollTick is nil when automatic polling is disabled.
 	nextPollTick  func() time.Duration
 	flagTimeout   time.Duration
 	decider       decider
@@ -917,7 +926,7 @@ func newFeatureFlagsPoller(
 	logger Logger,
 	endpoint string,
 	httpClient http.Client,
-	pollingInterval time.Duration,
+	// nextPollTick returns the delay before each automatic poll; nil disables polling.
 	nextPollTick func() time.Duration,
 	flagTimeout time.Duration,
 	decider decider,
@@ -925,7 +934,7 @@ func newFeatureFlagsPoller(
 	cacheProvider FlagDefinitionCacheProvider,
 ) (*FeatureFlagsPoller, error) {
 	poller, err := newStoppedFeatureFlagsPoller(projectApiKey, personalApiKey, logger, endpoint, httpClient,
-		pollingInterval, nextPollTick, flagTimeout, decider, disableGeoIP, cacheProvider)
+		nextPollTick, flagTimeout, decider, disableGeoIP, cacheProvider)
 	if err != nil {
 		return nil, err
 	}
@@ -940,7 +949,6 @@ func newStoppedFeatureFlagsPoller(
 	logger Logger,
 	endpoint string,
 	httpClient http.Client,
-	pollingInterval time.Duration,
 	nextPollTick func() time.Duration,
 	flagTimeout time.Duration,
 	decider decider,
@@ -953,10 +961,6 @@ func newStoppedFeatureFlagsPoller(
 		return nil, fmt.Errorf("creating local evaluation URL - %w", err)
 	}
 
-	if nextPollTick == nil {
-		nextPollTick = func() time.Duration { return pollingInterval }
-	}
-
 	ctx, cancel := context.WithCancel(context.Background())
 	poller := FeatureFlagsPoller{
 		firstFeatureFlagRequestFinished: make(chan bool),
@@ -964,6 +968,7 @@ func newStoppedFeatureFlagsPoller(
 		shutdownDone:                    make(chan bool),
 		forceReload:                     make(chan reloadRequest),
 		resume:                          make(chan struct{}, 1),
+		loadRetry:                       make(chan struct{}, 1),
 		ctx:                             ctx,
 		cancel:                          cancel,
 		personalApiKey:                  personalApiKey,
@@ -991,32 +996,58 @@ func (poller *FeatureFlagsPoller) start() {
 func (poller *FeatureFlagsPoller) run() {
 	defer close(poller.shutdownDone)
 
-	_ = poller.fetchNewFeatureFlags()
+	failedLoads := 0
+	// fetch loads definitions and, while polling is disabled, schedules the
+	// next read-triggered retry after a failed load.
+	fetch := func() error {
+		err := poller.fetchNewFeatureFlags()
+		if poller.nextPollTick == nil && !poller.definitionsLoaded.Load() {
+			failedLoads++
+			next := poller.clock().Add(loadRetryBackoff(failedLoads))
+			poller.nextLoadRetryAt.Store(&next)
+		}
+		return err
+	}
+
+	_ = fetch()
 	close(poller.firstFeatureFlagRequestFinished)
 
 	var timer *time.Timer
+	stopTimer := func() {
+		if timer != nil {
+			timer.Stop()
+			timer = nil
+		}
+	}
 	for {
-		if timer == nil {
-			timer = time.NewTimer(poller.nextPollTick())
+		var tick <-chan time.Time
+		if poller.nextPollTick != nil {
+			if timer == nil {
+				timer = time.NewTimer(poller.nextPollTick())
+			}
+			tick = timer.C
 		}
 		select {
 		case <-poller.shutdown:
-			timer.Stop()
+			stopTimer()
 			poller.shutdownCacheProvider(poller.shutdownCtx)
 			return
 		case req := <-poller.forceReload:
-			timer.Stop()
-			timer = nil
-			req.finish(poller.fetchNewFeatureFlags())
+			stopTimer()
+			req.finish(fetch())
+		case <-poller.loadRetry:
+			// Rechecked because a read may queue a signal while a load is running.
+			if poller.loadRetryDue() && !poller.paused.Load() {
+				_ = fetch()
+			}
 		case <-poller.resume:
 			// Keep the running timer unless a poll was skipped, so frequent
 			// Disable/Enable calls cannot keep postponing the next poll.
 			if !poller.paused.Load() && poller.skippedPoll.Swap(false) {
-				timer.Stop()
-				timer = nil
+				stopTimer()
 				_ = poller.fetchNewFeatureFlags()
 			}
-		case <-timer.C:
+		case <-tick:
 			timer = nil
 			if poller.paused.Load() {
 				poller.skippedPoll.Store(true)
@@ -1024,6 +1055,52 @@ func (poller *FeatureFlagsPoller) run() {
 				_ = poller.fetchNewFeatureFlags()
 			}
 		}
+	}
+}
+
+// loadRetryBackoff is the wait after the given number of failed loads before
+// a read retries: 5s, doubling, at most 60s.
+func loadRetryBackoff(failedLoads int) time.Duration {
+	const maxBackoff = 60 * time.Second
+	backoff := 5 * time.Second
+	for i := 1; i < failedLoads && backoff < maxBackoff; i++ {
+		backoff *= 2
+	}
+	return min(backoff, maxBackoff)
+}
+
+// loadRetryDue reports whether polling is disabled, no definitions have loaded
+// yet, and the retry backoff has passed.
+func (poller *FeatureFlagsPoller) loadRetryDue() bool {
+	if poller.nextPollTick != nil || poller.definitionsLoaded.Load() {
+		return false
+	}
+	next := poller.nextLoadRetryAt.Load()
+	return next == nil || !poller.clock().Before(*next)
+}
+
+// clock returns the current time; pollers built without a clock use time.Now.
+func (poller *FeatureFlagsPoller) clock() time.Time {
+	if poller.now == nil {
+		return time.Now()
+	}
+	return poller.now()
+}
+
+// retryFailedLoad asks the polling goroutine to retry a failed load when one is
+// due, without waiting for it. Reads call it while polling is disabled.
+func (poller *FeatureFlagsPoller) retryFailedLoad() {
+	select {
+	case <-poller.firstFeatureFlagRequestFinished:
+	default:
+		return
+	}
+	if !poller.loadRetryDue() {
+		return
+	}
+	select {
+	case poller.loadRetry <- struct{}{}:
+	default:
 	}
 }
 
@@ -1223,6 +1300,7 @@ func (poller *FeatureFlagsPoller) applyFlagDefinitions(data json.RawMessage, dec
 		personConditions:        decoded.personConditions,
 	}
 	poller.state.Store(state)
+	poller.definitionsLoaded.Store(true)
 	poller.warnAboutUnresolvableFlags(state)
 }
 
@@ -1801,6 +1879,7 @@ func (poller *FeatureFlagsPoller) getFeatureFlag(flagConfig FeatureFlagPayload) 
 // Select the flag and its matching context from one immutable definitions snapshot.
 func (poller *FeatureFlagsPoller) getFeatureFlagWithState(flagConfig FeatureFlagPayload) (FeatureFlag, *flagsState, error) {
 	<-poller.firstFeatureFlagRequestFinished
+	poller.retryFailedLoad()
 	state := poller.state.Load()
 	if state == nil || state.flagsByKey == nil {
 		return FeatureFlag{}, state, errors.New("flags were not successfully fetched yet")
@@ -3762,6 +3841,7 @@ func (poller *FeatureFlagsPoller) GetFeatureFlags() ([]FeatureFlag, error) {
 func (poller *FeatureFlagsPoller) getLoadedState() (*flagsState, error) {
 	// When channel is open this will block. When channel is closed it will immediately exit.
 	<-poller.firstFeatureFlagRequestFinished
+	poller.retryFailedLoad()
 
 	// Lock-free read of state
 	state := poller.state.Load()
@@ -4065,6 +4145,7 @@ func (poller *FeatureFlagsPoller) getFeatureFlagVariantsWithFallback(distinctId 
 		}
 	} else {
 		// Capture's default path must not block on the initial definitions request.
+		poller.retryFailedLoad()
 		state = poller.getState()
 	}
 	var flags []FeatureFlag

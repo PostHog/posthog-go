@@ -413,8 +413,7 @@ func NewWithConfig(apiKey string, config Config) (cli Client, err error) {
 			c.Logger,
 			c.Config.secretKeyHost(),
 			c.secretKeyHTTP,
-			c.DefaultFeatureFlagsPollingInterval,
-			c.NextFeatureFlagsPollingTick,
+			c.Config.featureFlagsPollTick(),
 			c.FeatureFlagRequestTimeout,
 			c.decider,
 			c.Config.GetDisableGeoIP(),
@@ -422,6 +421,10 @@ func NewWithConfig(apiKey string, config Config) (cli Client, err error) {
 		)
 		if err != nil {
 			return nil, err
+		}
+		c.featureFlagsPoller.now = c.now
+		if c.DisableFeatureFlagsPolling {
+			c.Logger.Warnf("[FEATURE FLAGS] Automatic flag definition polling is disabled (DisableFeatureFlagsPolling); definitions refresh only through ReloadFeatureFlags or ReloadFeatureFlagsWithContext")
 		}
 		if c.WorkloadIdentity != nil {
 			c.featureFlagsPoller.workloadTokens = newWorkloadTokenSource(c.Config, c.secretKeyHTTP)

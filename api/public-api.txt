@@ -20,7 +20,7 @@ const (
 
 	DefaultInterval = 5 * time.Second
 
-	DefaultFeatureFlagsPollingInterval = 5 * time.Minute
+	DefaultFeatureFlagsPollingInterval = 30 * time.Second
 
 	DefaultFeatureFlagRequestTimeout = 3 * time.Second
 
@@ -411,6 +411,8 @@ type Config struct {
 	Interval time.Duration
 
 	DefaultFeatureFlagsPollingInterval time.Duration
+
+	DisableFeatureFlagsPolling bool
 
 	FeatureFlagRequestTimeout time.Duration
 

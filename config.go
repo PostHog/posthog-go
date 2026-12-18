@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -127,9 +128,20 @@ type Config struct {
 
 	// DefaultFeatureFlagsPollingInterval is the interval for reloading local feature
 	// flag definitions when SecretKey or FlagDefinitionCacheProvider is configured.
-	// If zero, it defaults to
-	// DefaultFeatureFlagsPollingInterval.
+	// If zero, it defaults to DefaultFeatureFlagsPollingInterval (30s). Any other
+	// value below 5s, including a negative one, is raised to 5s with a warning.
+	// Use DisableFeatureFlagsPolling to turn automatic polling off.
 	DefaultFeatureFlagsPollingInterval time.Duration
+
+	// DisableFeatureFlagsPolling turns off automatic reloading of local feature
+	// flag definitions. Definitions are still loaded once at startup and by
+	// ReloadFeatureFlags or ReloadFeatureFlagsWithContext, and local evaluation
+	// keeps working. A warning is logged at startup when it is set. If the
+	// startup load fails, flag reads retry it in the background with an
+	// exponential backoff (5s, doubling, at most 60s) until a load succeeds.
+	// It overrides DefaultFeatureFlagsPollingInterval and
+	// NextFeatureFlagsPollingTick.
+	DisableFeatureFlagsPolling bool
 
 	// FeatureFlagRequestTimeout is the timeout for /flags evaluation and local
 	// flag definition polling HTTP requests. If zero, it defaults to
@@ -142,7 +154,9 @@ type Config struct {
 	FeatureFlagRequestMaxRetries *int
 
 	// NextFeatureFlagsPollingTick optionally calculates the next local feature flag
-	// polling delay. When set, it overrides DefaultFeatureFlagsPollingInterval.
+	// polling delay. When set, it overrides DefaultFeatureFlagsPollingInterval,
+	// unless polling is disabled. A delay below 5s is raised to 5s, with a
+	// warning logged the first time.
 	NextFeatureFlagsPollingTick func() time.Duration
 
 	// FlagDefinitionCacheProvider shares local evaluation flag definitions with other
@@ -359,6 +373,34 @@ type Config struct {
 
 	// maxAttempts is a maximum numbers we try to send data to capture endpoint, must be in range [1,10].
 	maxAttempts int
+
+	// minFeatureFlagsPollingInterval is the floor for local flag polling delays.
+	// Unexported so tests can poll faster; zero means the 5s minimum.
+	minFeatureFlagsPollingInterval time.Duration
+}
+
+// featureFlagsPollTick returns the local flag polling delay function with the
+// minimum applied, or nil when automatic polling is disabled.
+func (c Config) featureFlagsPollTick() func() time.Duration {
+	if c.DisableFeatureFlagsPolling {
+		return nil
+	}
+	if c.NextFeatureFlagsPollingTick == nil {
+		interval := c.DefaultFeatureFlagsPollingInterval
+		return func() time.Duration { return interval }
+	}
+	next, floor, logger := c.NextFeatureFlagsPollingTick, c.minFeatureFlagsPollingInterval, c.Logger
+	var warned atomic.Bool
+	return func() time.Duration {
+		d := next()
+		if d >= floor {
+			return d
+		}
+		if !warned.Swap(true) {
+			logger.Warnf("[FEATURE FLAGS] NextFeatureFlagsPollingTick returned %s, below the minimum, raised to %s", d, floor)
+		}
+		return floor
+	}
 }
 
 // GetDisableGeoIP instructs the client to set $geoip_disable on event properties or feature flag requests.
@@ -385,7 +427,10 @@ const (
 	DefaultInterval = 5 * time.Second
 
 	// DefaultFeatureFlagsPollingInterval is the default local feature flag reload interval.
-	DefaultFeatureFlagsPollingInterval = 5 * time.Minute
+	DefaultFeatureFlagsPollingInterval = 30 * time.Second
+
+	// minFeatureFlagsPollingInterval is the shortest local feature flag polling delay.
+	minFeatureFlagsPollingInterval = 5 * time.Second
 
 	// DefaultFeatureFlagRequestTimeout is the default timeout for feature flag requests.
 	DefaultFeatureFlagRequestTimeout = 3 * time.Second
@@ -781,10 +826,6 @@ func makeConfig(c Config) Config {
 		c.Interval = DefaultInterval
 	}
 
-	if c.DefaultFeatureFlagsPollingInterval == 0 {
-		c.DefaultFeatureFlagsPollingInterval = DefaultFeatureFlagsPollingInterval
-	}
-
 	if c.FeatureFlagRequestTimeout == 0 {
 		c.FeatureFlagRequestTimeout = DefaultFeatureFlagRequestTimeout
 	}
@@ -794,6 +835,18 @@ func makeConfig(c Config) Config {
 
 	if c.Logger == nil {
 		c.Logger = newDefaultLogger(c.Verbose)
+	}
+
+	if c.minFeatureFlagsPollingInterval == 0 {
+		c.minFeatureFlagsPollingInterval = minFeatureFlagsPollingInterval
+	}
+	if c.DefaultFeatureFlagsPollingInterval == 0 {
+		c.DefaultFeatureFlagsPollingInterval = DefaultFeatureFlagsPollingInterval
+	} else if !c.DisableFeatureFlagsPolling && c.NextFeatureFlagsPollingTick == nil &&
+		c.DefaultFeatureFlagsPollingInterval < c.minFeatureFlagsPollingInterval {
+		c.Logger.Warnf("[FEATURE FLAGS] DefaultFeatureFlagsPollingInterval %s is below the minimum, raised to %s",
+			c.DefaultFeatureFlagsPollingInterval, c.minFeatureFlagsPollingInterval)
+		c.DefaultFeatureFlagsPollingInterval = c.minFeatureFlagsPollingInterval
 	}
 
 	if c.BatchSize == 0 {
