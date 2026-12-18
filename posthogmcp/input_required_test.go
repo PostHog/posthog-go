@@ -241,6 +241,16 @@ func TestCaptureInputRequiredRedactsRequests(t *testing.T) {
 			absent:  []string{"eyJzdWIi", keyBodyLine},
 		},
 		{
+			name:    "a PostHog token glued to a JWT in the message",
+			request: elicitation(map[string]any{"message": `Paste "phx_` + strings.Repeat("Ab1", 8) + `eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl" to continue`}),
+			absent:  []string{"eyJzdWIi", "c2lnbmF0dXJl"},
+		},
+		{
+			name:    "a PostHog token glued to a SendGrid key in the message",
+			request: elicitation(map[string]any{"message": "Use the key (phx_" + strings.Repeat("Ab1", 8) + "SG." + strings.Repeat("nB4", 7) + "k." + strings.Repeat("Jf3", 14) + "K) to continue"}),
+			absent:  []string{"nB4nB4", "Jf3Jf3"},
+		},
+		{
 			name:    "a credential array before a PGP block that crosses strings in the message",
 			request: elicitation(map[string]any{"message": `{"token":["hunter2","` + pgpLine("BEGIN") + `"],"note":"` + pgpLine("END") + `"}`}),
 			absent:  []string{"hunter2"},

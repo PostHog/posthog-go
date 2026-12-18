@@ -26,7 +26,7 @@ func boundedName(name string) string {
 
 func boundedMessage(message string) string {
 	return boundedRunes(message, maxInputMessage, func(text string) string {
-		return sanitizeURLs(redactIntent(redactKnownSecrets(redactCredentials(text))), true)
+		return sanitizeURLs(redactIntent(redactCredentials(text, redactKnownSecrets)), true)
 	})
 }
 

@@ -460,7 +460,7 @@ func sanitizeString(value string) string {
 	if isBinaryBlob(value) {
 		return binaryRedactedValue
 	}
-	return sanitizeURLs(redactCredentials(value), true)
+	return sanitizeURLs(redactCredentials(value, keepKnownFormats), true)
 }
 
 func isBinaryBlob(value string) bool {
@@ -470,12 +470,17 @@ func isBinaryBlob(value string) bool {
 // redactCredentials runs before the URL pass, because rewriting a URL changes
 // the text these detectors match: it percent-encodes the `/` in front of a
 // `?ref=/phx_...` token, and can grow a word past the known-format scan window.
-func redactCredentials(value string) string {
+// knownFormats runs once key blocks are out, so a key glued to a block's
+// header cannot take it, and before the PostHog token pass, which would take
+// the head of a key glued after a PostHog token.
+func redactCredentials(value string, knownFormats func(string) string) string {
 	if !strings.Contains(value, pemKeyHint) {
-		return redactSecretTokens(postHogTokenPattern.ReplaceAllString(redactSensitiveJSONMembers(value), redactedValue))
+		return redactSecretTokens(postHogTokenPattern.ReplaceAllString(knownFormats(redactSensitiveJSONMembers(value)), redactedValue))
 	}
-	return redactCredentialsAroundKeyBlocks(value)
+	return redactCredentialsAroundKeyBlocks(value, knownFormats)
 }
+
+func keepKnownFormats(value string) string { return value }
 
 // redactCredentialsAroundKeyBlocks goes through key blocks first, so a block
 // under a credential key is gone whole before the JSON pass stops at its first
@@ -484,7 +489,7 @@ func redactCredentials(value string) string {
 // it are still judged apart, and a key glued to a block cannot hide in a word
 // too long to scan. The text's own U+E000 is escaped meanwhile, so no
 // character of the input is read as a block.
-func redactCredentialsAroundKeyBlocks(value string) string {
+func redactCredentialsAroundKeyBlocks(value string, knownFormats func(string) string) string {
 	keepBlock := func(member string) string {
 		if strings.Contains(member, keyBlockPlaceholder) || pemBlockPattern.MatchString(member) {
 			return keyBlockPlaceholder
@@ -493,7 +498,7 @@ func redactCredentialsAroundKeyBlocks(value string) string {
 	}
 	value = strings.ReplaceAll(value, privateUseRune, escapedPrivateUseRune)
 	value = pemBlockPattern.ReplaceAllString(redactJSONMembersBeforeKeyBlocks(value, keepBlock), keyBlockPlaceholder)
-	value = postHogTokenPattern.ReplaceAllString(redactJSONMembers(value, redactAny, keepBlock), redactedValue)
+	value = postHogTokenPattern.ReplaceAllString(knownFormats(redactJSONMembers(value, redactAny, keepBlock)), redactedValue)
 	pieces := strings.Split(value, keyBlockPlaceholder)
 	for i, piece := range pieces {
 		pieces[i] = redactSecretTokens(strings.ReplaceAll(piece, escapedPrivateUseRune, privateUseRune))
@@ -660,7 +665,7 @@ func sanitizeFreeText(value string) string {
 	if isBinaryBlob(value) {
 		return binaryRedactedValue
 	}
-	return sanitizeURLs(redactIntent(redactCredentials(value)), true)
+	return sanitizeURLs(redactIntent(redactCredentials(value, keepKnownFormats)), true)
 }
 
 // sanitizeResourceName sanitizes a tool name or resource uri without the
