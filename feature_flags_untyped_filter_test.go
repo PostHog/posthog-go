@@ -303,3 +303,52 @@ func TestUntypedCohortLeafIsNotInverted(t *testing.T) {
 		})
 	}
 }
+
+func TestUntypedDependencyDefersWholeFlag(t *testing.T) {
+	untyped := flagDefinition("untyped", flagCondition(100, untypedPlanFilter("")))
+	t.Run("later condition matches", func(t *testing.T) {
+		definitions := localDefinitions(
+			untyped,
+			flagDefinition("dependent",
+				flagCondition(100, planIsProFilter),
+				flagCondition(100, flagDependencyFilter("untyped", false, "untyped")),
+				flagCondition(100),
+			),
+			flagDefinition("sibling", flagCondition(100)),
+		)
+
+		_, err := computeDefinedFlag(t, definitions, "dependent", Properties{"plan": "free"})
+		requireUnresolvedReason(t, err, UnresolvedFlagReasonUnresolvedDependency)
+
+		client, _, remoteCalls := newUnresolvedFlagsClient(t, definitions, remoteNoFlags)
+		snapshot, err := client.EvaluateFlags(EvaluateFlagsPayload{
+			DistinctId:          "user-123",
+			PersonProperties:    Properties{"plan": "free"},
+			OnlyEvaluateLocally: true,
+		})
+		require.NoError(t, err)
+		require.Nil(t, snapshot.GetFlag("dependent"))
+		require.Equal(t, UnresolvedFlagReasonUnresolvedDependency, snapshot.UnresolvedFlags()["dependent"])
+		require.Equal(t, UnresolvedFlagReasonUnsupportedDefinition, snapshot.UnresolvedFlags()["untyped"])
+		require.Equal(t, true, snapshot.GetFlag("sibling"))
+		require.Zero(t, remoteCalls.Load())
+	})
+	t.Run("nested dependents", func(t *testing.T) {
+		definitions := localDefinitions(
+			untyped,
+			flagDefinition("middle",
+				flagCondition(100, flagDependencyFilter("untyped", false, "untyped")),
+				flagCondition(100),
+			),
+			flagDefinition("outer",
+				flagCondition(100, flagDependencyFilter("middle", false, "middle")),
+				flagCondition(100),
+			),
+		)
+
+		for _, key := range []string{"middle", "outer"} {
+			_, err := computeDefinedFlag(t, definitions, key, Properties{"plan": "pro"})
+			requireUnresolvedReason(t, err, UnresolvedFlagReasonUnresolvedDependency)
+		}
+	})
+}

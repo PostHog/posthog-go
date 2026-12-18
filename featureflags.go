@@ -752,10 +752,7 @@ func (poller *FeatureFlagsPoller) evaluateFlagDependency(
 	// the referenced flag is inactive.
 	for _, depFlagKey := range dependencyChain {
 		if flagHasConditionFilterWithoutType(flagsByKey[depFlagKey]) {
-			return false, &InconclusiveMatchError{
-				msg:    fmt.Sprintf("Cannot evaluate flag dependency '%s': %s", depFlagKey, errConditionFilterWithoutType.Error()),
-				Reason: UnresolvedFlagReasonUnresolvedDependency,
-			}
+			return false, untypedDependencyError(depFlagKey)
 		}
 	}
 
@@ -1979,6 +1976,11 @@ func (poller *FeatureFlagsPoller) computeFlagFromInputs(
 	if flagHasConditionFilterWithoutType(flag) {
 		return nil, errConditionFilterWithoutType
 	}
+	// A dependency on a flag with an untyped condition filter makes the whole flag
+	// unresolved, not just the condition that contains the dependency.
+	if depFlagKey, ok := flagUntypedDependency(flag, state.flagsByKey); ok {
+		return nil, untypedDependencyError(depFlagKey)
+	}
 
 	if !flag.Active {
 		return false, nil
@@ -2422,6 +2424,63 @@ func flagHasConditionFilterWithoutType(flag FeatureFlag) bool {
 		}
 	}
 	return false
+}
+
+// flagUntypedDependency returns the key of a flag in flag's dependency graph whose
+// definition has an untyped condition filter. The flags service drops such a flag and
+// fails every flag that depends on it as a missing dependency.
+func flagUntypedDependency(flag FeatureFlag, flagsByKey map[string]FeatureFlag) (string, bool) {
+	if !flagHasDependencies(flag) {
+		return "", false
+	}
+	if flagHasConditionFilterWithoutType(flag) {
+		return flag.Key, true
+	}
+	visited := map[string]struct{}{flag.Key: {}}
+	pending := []FeatureFlag{flag}
+	for len(pending) > 0 {
+		current := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		for _, condition := range current.Filters.Groups {
+			for _, property := range condition.Properties {
+				if property.Type != "flag" {
+					continue
+				}
+				for _, key := range property.DependencyChain {
+					if untypedKey, ok := enqueueUntypedDependency(key, flagsByKey, visited, &pending); ok {
+						return untypedKey, true
+					}
+				}
+				if untypedKey, ok := enqueueUntypedDependency(property.Key, flagsByKey, visited, &pending); ok {
+					return untypedKey, true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+func enqueueUntypedDependency(key string, flagsByKey map[string]FeatureFlag, visited map[string]struct{}, pending *[]FeatureFlag) (string, bool) {
+	if _, seen := visited[key]; seen {
+		return "", false
+	}
+	visited[key] = struct{}{}
+	dep, ok := flagsByKey[key]
+	if !ok {
+		return "", false
+	}
+	if flagHasConditionFilterWithoutType(dep) {
+		return key, true
+	}
+	*pending = append(*pending, dep)
+	return "", false
+}
+
+func untypedDependencyError(depFlagKey string) *InconclusiveMatchError {
+	return &InconclusiveMatchError{
+		msg:    fmt.Sprintf("Cannot evaluate flag dependency '%s': %s", depFlagKey, errConditionFilterWithoutType.Error()),
+		Reason: UnresolvedFlagReasonUnresolvedDependency,
+	}
 }
 
 // propertyFilterTypeError rejects a filter type that is not matched against the person or
