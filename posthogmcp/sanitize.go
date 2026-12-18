@@ -26,6 +26,11 @@ const (
 	// literal. An array cut there still runs to the end of the text.
 	jsonCutArrayItem = `(?:t(?:ru?)?|f(?:a(?:ls?)?)?|n(?:ul?)?|-)`
 	pemKeyHint       = "PRIVATE KEY"
+	// Once the text's own U+E000 is escaped, every U+E000 left is followed by
+	// U+E002, so U+E000 U+E001 can only be a placeholder.
+	privateUseRune        = "\uE000"
+	escapedPrivateUseRune = "\uE000\uE002"
+	keyBlockPlaceholder   = "\uE000\uE001"
 )
 
 var (
@@ -474,34 +479,26 @@ func redactCredentials(value string) string {
 
 // redactCredentialsAroundKeyBlocks goes through key blocks first, so a block
 // under a credential key is gone whole before the JSON pass stops at its first
-// raw newline. A block stands in as a sentinel until the word-level detectors
-// have run: its markers held spaces, so the words on either side of it are
-// still judged apart, and a key glued to a block cannot hide in a word too
-// long to scan. The sentinel is a private-use character the text does not
-// hold, so no character of the input is read as a block.
+// raw newline. A block stands in as keyBlockPlaceholder until the word-level
+// detectors have run: its markers held spaces, so the words on either side of
+// it are still judged apart, and a key glued to a block cannot hide in a word
+// too long to scan. The text's own U+E000 is escaped meanwhile, so no
+// character of the input is read as a block.
 func redactCredentialsAroundKeyBlocks(value string) string {
-	sentinel := absentPrivateUseRune(value)
 	keepBlock := func(member string) string {
-		if strings.Contains(member, sentinel) || pemBlockPattern.MatchString(member) {
-			return sentinel
+		if strings.Contains(member, keyBlockPlaceholder) || pemBlockPattern.MatchString(member) {
+			return keyBlockPlaceholder
 		}
 		return redactedValue
 	}
-	value = pemBlockPattern.ReplaceAllString(redactJSONMembersBeforeKeyBlocks(value, keepBlock), sentinel)
+	value = strings.ReplaceAll(value, privateUseRune, escapedPrivateUseRune)
+	value = pemBlockPattern.ReplaceAllString(redactJSONMembersBeforeKeyBlocks(value, keepBlock), keyBlockPlaceholder)
 	value = postHogTokenPattern.ReplaceAllString(redactJSONMembers(value, redactAny, keepBlock), redactedValue)
-	pieces := strings.Split(value, sentinel)
+	pieces := strings.Split(value, keyBlockPlaceholder)
 	for i, piece := range pieces {
-		pieces[i] = redactSecretTokens(piece)
+		pieces[i] = redactSecretTokens(strings.ReplaceAll(piece, escapedPrivateUseRune, privateUseRune))
 	}
 	return strings.Join(pieces, redactedValue)
-}
-
-func absentPrivateUseRune(text string) string {
-	for r := '\uE000'; ; r++ {
-		if sentinel := string(r); !strings.Contains(text, sentinel) {
-			return sentinel
-		}
-	}
 }
 
 func redactedMember(string) string { return redactedValue }

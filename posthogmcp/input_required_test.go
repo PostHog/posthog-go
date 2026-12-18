@@ -44,6 +44,12 @@ func pgpLine(edge string) string {
 	return "-----" + edge + " PGP PRIVATE " + "KEY BLOCK-----"
 }
 
+const keyBodyLine = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"
+
+func keyBody(header, footer string) string {
+	return header + "\n" + keyBodyLine + "\n" + footer
+}
+
 func elicitation(params map[string]any) map[string]any {
 	return map[string]any{"method": "elicitation/create", "params": params}
 }
@@ -218,6 +224,21 @@ func TestCaptureInputRequiredRedactsRequests(t *testing.T) {
 			name:    "a vendor key glued to a PGP block in the message",
 			request: elicitation(map[string]any{"message": "prefix" + vendorKey + "\n" + pgpLine("BEGIN") + "\nnot-a-key\n" + pgpLine("END") + "\n" + strings.Repeat("x", 250)}),
 			absent:  []string{vendorKey},
+		},
+		{
+			name:    "a vendor key glued to a PEM block's header in the message",
+			request: elicitation(map[string]any{"message": vendorKey + keyBody(pemLine("BEGIN", "RSA "), pemLine("END", "RSA "))}),
+			absent:  []string{vendorKey, keyBodyLine},
+		},
+		{
+			name:    "a vendor key glued to a PGP block's header in the message",
+			request: elicitation(map[string]any{"message": vendorKey + keyBody(pgpLine("BEGIN"), pgpLine("END"))}),
+			absent:  []string{vendorKey, keyBodyLine},
+		},
+		{
+			name:    "a JWT glued to a PEM block's header in the message",
+			request: elicitation(map[string]any{"message": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl" + keyBody(pemLine("BEGIN", ""), pemLine("END", ""))}),
+			absent:  []string{"eyJzdWIi", keyBodyLine},
 		},
 		{
 			name:    "a credential array before a PGP block that crosses strings in the message",

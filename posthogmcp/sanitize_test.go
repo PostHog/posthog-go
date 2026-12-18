@@ -6,6 +6,9 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
+	"unicode"
+	"unicode/utf8"
 
 	posthog "github.com/posthog/posthog-go/v2"
 	"github.com/stretchr/testify/assert"
@@ -892,6 +895,22 @@ func TestSanitizeStringKeepsAStrayPrivateUseCharacterInItsWord(t *testing.T) {
 }
 
 const stray = "\uE000"
+
+func TestSanitizeStringReturnsOnTextHoldingEveryCharacter(t *testing.T) {
+	var everyCharacter strings.Builder
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if utf8.ValidRune(r) {
+			everyCharacter.WriteRune(r)
+		}
+	}
+	done := make(chan string, 1)
+	go func() { done <- sanitizeString(pemKeyHint + " " + everyCharacter.String()) }()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("sanitizeString did not return")
+	}
+}
 
 func TestSanitizeNameRedactsAKeyBlockUnderACredentialKey(t *testing.T) {
 	for _, test := range []struct {
