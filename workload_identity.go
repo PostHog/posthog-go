@@ -28,8 +28,8 @@ type SubjectTokenFunc func(ctx context.Context, audience string) (string, error)
 // WorkloadIdentity configures local evaluation to fetch flag definitions with
 // a short-lived PostHog token instead of a long-lived SecretKey. The SDK
 // exchanges the platform's OIDC token for a PostHog token at the exchange host
-// and refreshes it before it expires. A project admin must add a workload
-// trust policy that matches the workload. Event capture and remote flag
+// and refreshes it before it expires. An organization admin must add a
+// trusted workload that matches the workload. Event capture and remote flag
 // evaluation keep using the project API key.
 type WorkloadIdentity struct {
 	// ProjectID is the ID of the PostHog project the token is for.
