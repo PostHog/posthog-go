@@ -276,7 +276,7 @@ func TestFlagDefinitionCacheFirstLoadIsNotBlockedByAStuckProvider(t *testing.T) 
 	provider.stuckFetch = true
 	server, requests := definitionsServer(t, serveDefinitions(cachedFlagDefinitions))
 	poller, err := newStoppedFeatureFlagsPoller("test-api-key", "test-personal-key", newDefaultLogger(false),
-		server.URL, http.Client{}, time.Hour, nil, 10*time.Second, nil, false, provider)
+		server.URL, http.Client{}, func() time.Duration { return time.Hour }, 10*time.Second, nil, false, provider)
 	require.NoError(t, err)
 	poller.cacheProviderTimeout = testCacheProviderTimeout
 	poller.start()
@@ -300,7 +300,7 @@ func TestFlagDefinitionCacheShutdownIsBoundedWithoutACallerDeadline(t *testing.T
 	provider.stuckClose = true
 	server, _ := definitionsServer(t, serveDefinitions(cachedFlagDefinitions))
 	poller, err := newStoppedFeatureFlagsPoller("test-api-key", "test-personal-key", newDefaultLogger(false),
-		server.URL, http.Client{}, time.Hour, nil, 10*time.Second, nil, false, provider)
+		server.URL, http.Client{}, func() time.Duration { return time.Hour }, 10*time.Second, nil, false, provider)
 	require.NoError(t, err)
 	poller.cacheProviderTimeout = testCacheProviderTimeout
 	logger := &cacheProviderErrorLogger{}
