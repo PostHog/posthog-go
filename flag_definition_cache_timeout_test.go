@@ -342,6 +342,25 @@ func TestFlagDefinitionCacheShutdownSkippedWhileAnAbandonedCallRuns(t *testing.T
 	_, _, shutdownCalls, _ := provider.calls()
 	require.Zero(t, shutdownCalls, "Shutdown must not overlap another provider call")
 	require.True(t, logger.contains("Shutdown", "earlier call"))
+
+	// Once the stuck call returns, the provider still gets its cleanup, exactly once.
+	provider.unblock()
+	require.Eventually(t, func() bool {
+		_, _, shutdownCalls, _ := provider.calls()
+		return shutdownCalls == 1
+	}, 5*time.Second, time.Millisecond, "Shutdown runs once the stuck call returns")
+	time.Sleep(50 * time.Millisecond)
+	_, _, shutdownCalls, _ = provider.calls()
+	require.Equal(t, 1, shutdownCalls)
+
+	// No provider call starts after Shutdown, and Shutdown never runs twice.
+	fetchCalls, getCalls, _, _ := provider.calls()
+	fetchWithin(t, poller)
+	poller.shutdownCacheProvider(context.Background())
+	afterFetch, afterGet, afterShutdown, _ := provider.calls()
+	require.Equal(t, fetchCalls, afterFetch)
+	require.Equal(t, getCalls, afterGet)
+	require.Equal(t, 1, afterShutdown)
 }
 
 func TestFlagDefinitionCacheClientCloseWithoutTimeoutIsBounded(t *testing.T) {
