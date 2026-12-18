@@ -82,7 +82,7 @@ func TestMatchPropertyWithKnownAbsentKeepsDefinitionChecksFirst(t *testing.T) {
 	listed := propertyKeySet{"plan": {}}
 	for _, operator := range []string{"icontains_multi", "not_icontains_multi", "between", "not_between", "future_operator"} {
 		t.Run(operator, func(t *testing.T) {
-			_, err := matchPropertyWithKnownAbsent(FlagProperty{Key: "plan", Operator: operator, Value: []interface{}{"pro"}}, Properties{}, listed)
+			_, err := matchPropertyWithKnownAbsent(FlagProperty{Type: "person", Key: "plan", Operator: operator, Value: []interface{}{"pro"}}, Properties{}, listed)
 			requireUnresolvedReason(t, err, UnresolvedFlagReasonUnsupportedDefinition)
 		})
 	}
@@ -674,9 +674,8 @@ func TestKnownAbsentKeysApplyOnlyToTheirFilterType(t *testing.T) {
 	})
 	t.Run("person listing and a filter without a type", func(t *testing.T) {
 		defs := knownAbsentDefinitions(flagDefinition("untyped", flagCondition(100, `{"key": "plan", "operator": "is_not_set"}`)))
-		got, err := computeKnownAbsentFlag(t, defs, "untyped", nil, nil, nil, newKnownAbsentPropertyKeys([]string{"plan"}, nil))
-		require.NoError(t, err)
-		require.Equal(t, true, got)
+		_, err := computeKnownAbsentFlag(t, defs, "untyped", nil, nil, nil, newKnownAbsentPropertyKeys([]string{"plan"}, nil))
+		requireUnresolvedReason(t, err, UnresolvedFlagReasonUnsupportedDefinition)
 	})
 }
 
@@ -1043,46 +1042,26 @@ func TestIndexlessGroupFilterInPersonConditionIsUnsupported(t *testing.T) {
 	require.Equal(t, UnresolvedFlagReason(""), definitionUnresolvedReason(state.flagsByKey["group-flag-indexless"], state, state.cohorts, false))
 }
 
-// A filter whose type is omitted, null, or empty is a person filter.
-func TestUntypedFilterTreatedAsPersonFilter(t *testing.T) {
+// A filter whose type is omitted, null, or empty is unsupported, so a known-absent
+// listing never resolves it.
+func TestKnownAbsentDoesNotResolveUntypedFilter(t *testing.T) {
 	for name, typeField := range map[string]string{
 		"omitted": "",
 		"null":    `"type": null, `,
 		"empty":   `"type": "", `,
 	} {
-		t.Run("known-absent beats supplied value/"+name, func(t *testing.T) {
-			defs := knownAbsentDefinitions(
-				flagDefinition("legacy-exact", flagCondition(100, `{`+typeField+`"key": "plan", "operator": "exact", "value": "pro"}`)),
-				flagDefinition("legacy-not-set", flagCondition(100, `{`+typeField+`"key": "plan", "operator": "is_not_set"}`)),
-			)
-			client, _, remoteCalls := newUnresolvedFlagsClient(t, defs, remoteNoFlags)
-			snap, err := client.EvaluateFlags(EvaluateFlagsPayload{
-				DistinctId:                    "user-123",
-				PersonProperties:              Properties{"plan": "pro"},
-				PersonPropertyKeysKnownAbsent: []string{"plan"},
-				OnlyEvaluateLocally:           true,
-			})
-			require.NoError(t, err)
-			require.Empty(t, snap.UnresolvedFlags())
-			require.Equal(t, false, snap.GetFlag("legacy-exact"))
-			require.Equal(t, true, snap.GetFlag("legacy-not-set"))
-			require.Zero(t, remoteCalls.Load())
+		t.Run("condition/"+name, func(t *testing.T) {
+			defs := knownAbsentDefinitions(flagDefinition("untyped", flagCondition(100, `{`+typeField+`"key": "plan", "operator": "is_not_set"}`)))
+			_, err := computeKnownAbsentFlag(t, defs, "untyped", nil, Properties{"plan": "pro"}, nil, newKnownAbsentPropertyKeys([]string{"plan"}, nil))
+			requireUnresolvedReason(t, err, UnresolvedFlagReasonUnsupportedDefinition)
 		})
-		t.Run("group condition reads person properties/"+name, func(t *testing.T) {
-			orgFlag := orgFlagDefinition("org-untyped", flagCondition(100, `{`+typeField+`"key": "plan", "operator": "exact", "value": "pro"}`))
-			got, err := computeKnownAbsentFlag(t, knownAbsentDefinitions(orgFlag), "org-untyped",
-				Groups{"organization": "acme"}, Properties{"plan": "free"}, map[string]Properties{"organization": {"plan": "pro"}}, nil)
-			require.NoError(t, err)
-			require.Equal(t, false, got)
-		})
-		t.Run("cohort leaf uses person known-absent keys/"+name, func(t *testing.T) {
+		t.Run("cohort leaf/"+name, func(t *testing.T) {
 			personFlag := flagDefinition("cohort-flag", flagCondition(100, `{"key": "id", "type": "cohort", "value": 1}`))
 			definitions := `{"flags": [` + personFlag + `], "group_type_mapping": ` + knownAbsentGroupTypeMapping +
 				`, "cohorts": {"1": {"type": "AND", "values": [{` + typeField + `"key": "plan", "operator": "is_not_set"}]}}}`
-			got, err := computeKnownAbsentFlag(t, definitions, "cohort-flag", nil, Properties{"plan": "pro"}, nil,
+			_, err := computeKnownAbsentFlag(t, definitions, "cohort-flag", nil, Properties{"plan": "pro"}, nil,
 				newKnownAbsentPropertyKeys([]string{"plan"}, nil))
-			require.NoError(t, err)
-			require.Equal(t, true, got)
+			requireUnresolvedReason(t, err, UnresolvedFlagReasonUnsupportedDefinition)
 		})
 	}
 }

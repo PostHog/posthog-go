@@ -23,6 +23,7 @@ func (exactMarshaledString) MarshalJSON() ([]byte, error) {
 
 func TestMatchPropertyValue(t *testing.T) {
 	property := FlagProperty{
+		Type:     "person",
 		Key:      "Browser",
 		Value:    "Chrome",
 		Operator: "exact",
@@ -63,7 +64,7 @@ func TestMatchPropertyPresenceOperators(t *testing.T) {
 			properties := NewProperties().Set("key", value.value)
 			for _, operator := range operators {
 				t.Run(operator.name, func(t *testing.T) {
-					isMatch, err := matchProperty(FlagProperty{Key: "key", Operator: operator.name}, properties)
+					isMatch, err := matchProperty(FlagProperty{Type: "person", Key: "key", Operator: operator.name}, properties)
 					require.NoError(t, err)
 					require.Equal(t, operator.expected, isMatch)
 				})
@@ -73,7 +74,7 @@ func TestMatchPropertyPresenceOperators(t *testing.T) {
 
 	for _, operator := range operators {
 		t.Run("missing/"+operator.name, func(t *testing.T) {
-			isMatch, err := matchProperty(FlagProperty{Key: "key", Operator: operator.name}, NewProperties())
+			isMatch, err := matchProperty(FlagProperty{Type: "person", Key: "key", Operator: operator.name}, NewProperties())
 			require.False(t, isMatch)
 			require.ErrorIs(t, err, errMissingPropertyValue)
 			var inconclusiveErr *InconclusiveMatchError
@@ -84,6 +85,7 @@ func TestMatchPropertyPresenceOperators(t *testing.T) {
 
 func TestMatchPropertyInvalidOperator(t *testing.T) {
 	property := FlagProperty{
+		Type:     "person",
 		Key:      "Browser",
 		Value:    "Chrome",
 		Operator: "is_unknown",
@@ -106,6 +108,7 @@ func TestMatchPropertyInvalidOperator(t *testing.T) {
 
 func TestMatchPropertySlice(t *testing.T) {
 	property := FlagProperty{
+		Type:     "person",
 		Key:      "Browser",
 		Value:    []interface{}{"Chrome", "Firefox"},
 		Operator: "exact",
@@ -151,6 +154,7 @@ func TestMatchPropertySlice(t *testing.T) {
 
 func TestMatchPropertySliceExact(t *testing.T) {
 	property := FlagProperty{
+		Type:     "person",
 		Key:      "Browser",
 		Value:    []interface{}{"Chrome", "Firefox"},
 		Operator: "exact",
@@ -178,7 +182,7 @@ func TestMatchPropertyExactCaseInsensitiveAndCoerced(t *testing.T) {
 	// the icontains/starts_with operators here and the reference SDKs. Plain Go
 	// "==" made them case- and type-sensitive, so these used to be wrong.
 	exact := func(value, override interface{}) bool {
-		m, err := matchProperty(FlagProperty{Key: "k", Value: value, Operator: "exact"}, NewProperties().Set("k", override))
+		m, err := matchProperty(FlagProperty{Type: "person", Key: "k", Value: value, Operator: "exact"}, NewProperties().Set("k", override))
 		require.NoError(t, err)
 		return m
 	}
@@ -197,17 +201,17 @@ func TestMatchPropertyExactCaseInsensitiveAndCoerced(t *testing.T) {
 	require.True(t, exact([]interface{}{"US", "Ä"}, "ä"))
 	require.False(t, exact([]interface{}{"US", "Σ"}, "ς"))
 
-	isNot, err := matchProperty(FlagProperty{Key: "k", Value: "US", Operator: "is_not"}, NewProperties().Set("k", "us"))
+	isNot, err := matchProperty(FlagProperty{Type: "person", Key: "k", Value: "US", Operator: "is_not"}, NewProperties().Set("k", "us"))
 	require.NoError(t, err)
 	require.False(t, isNot)
-	isNot, err = matchProperty(FlagProperty{Key: "k", Value: "Σ", Operator: "is_not"}, NewProperties().Set("k", "ς"))
+	isNot, err = matchProperty(FlagProperty{Type: "person", Key: "k", Value: "Σ", Operator: "is_not"}, NewProperties().Set("k", "ς"))
 	require.NoError(t, err)
 	require.True(t, isNot)
 }
 
 func TestMatchPropertyExactTreatsInvalidUTF8LikeJSONEncoding(t *testing.T) {
 	exact := func(value, override interface{}) bool {
-		m, err := matchProperty(FlagProperty{Key: "k", Value: value, Operator: "exact"}, NewProperties().Set("k", override))
+		m, err := matchProperty(FlagProperty{Type: "person", Key: "k", Value: value, Operator: "exact"}, NewProperties().Set("k", override))
 		require.NoError(t, err)
 		return m
 	}
@@ -241,14 +245,14 @@ func TestMatchPropertyExactUsesBackendBooleanPrecedence(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			exact, err := matchProperty(
-				FlagProperty{Key: "k", Value: test.filter, Operator: "exact"},
+				FlagProperty{Type: "person", Key: "k", Value: test.filter, Operator: "exact"},
 				NewProperties().Set("k", test.actual),
 			)
 			require.NoError(t, err)
 			require.Equal(t, test.expected, exact)
 
 			isNot, err := matchProperty(
-				FlagProperty{Key: "k", Value: test.filter, Operator: "is_not"},
+				FlagProperty{Type: "person", Key: "k", Value: test.filter, Operator: "is_not"},
 				NewProperties().Set("k", test.actual),
 			)
 			require.NoError(t, err)
@@ -284,7 +288,7 @@ func TestMatchPropertyExactUsesBackendJSONRepresentation(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			matched, err := matchProperty(
-				FlagProperty{Key: "k", Value: test.filter, Operator: "exact"},
+				FlagProperty{Type: "person", Key: "k", Value: test.filter, Operator: "exact"},
 				NewProperties().Set("k", test.actual),
 			)
 			require.NoError(t, err)
@@ -323,7 +327,7 @@ func TestMatchPropertyExactNestedValuesConcurrentlyWithGC(t *testing.T) {
 			for i := 0; i < 1000; i++ {
 				tier := "<plan>-" + strconv.Itoa(worker*1000+i)
 				matched, err := matchProperty(
-					FlagProperty{Key: "k", Value: []interface{}{map[string]interface{}{"tier": tier}}, Operator: "exact"},
+					FlagProperty{Type: "person", Key: "k", Value: []interface{}{map[string]interface{}{"tier": tier}}, Operator: "exact"},
 					NewProperties().Set("k", map[string]interface{}{"tier": tier}),
 				)
 				if err != nil || !matched {
@@ -344,7 +348,7 @@ func TestMatchPropertyExactFallsBackForAmbiguousFilterNumbers(t *testing.T) {
 		[]interface{}{map[string]interface{}{"a": float64(1)}},
 	} {
 		matched, err := matchProperty(
-			FlagProperty{Key: "k", Value: filter, Operator: "exact"},
+			FlagProperty{Type: "person", Key: "k", Value: filter, Operator: "exact"},
 			NewProperties().Set("k", "323"),
 		)
 		require.False(t, matched)
@@ -353,7 +357,7 @@ func TestMatchPropertyExactFallsBackForAmbiguousFilterNumbers(t *testing.T) {
 	}
 
 	matched, err := matchProperty(
-		FlagProperty{Key: "k", Value: "323", Operator: "exact"},
+		FlagProperty{Type: "person", Key: "k", Value: "323", Operator: "exact"},
 		NewProperties().Set("k", float64(323)),
 	)
 	require.NoError(t, err)
@@ -363,7 +367,7 @@ func TestMatchPropertyExactFallsBackForAmbiguousFilterNumbers(t *testing.T) {
 func TestMatchPropertyExactNormalizesNamedAndMarshaledStrings(t *testing.T) {
 	for _, actual := range []interface{}{exactNamedString("pro"), exactMarshaledString{}} {
 		matched, err := matchProperty(
-			FlagProperty{Key: "k", Value: "pro", Operator: "exact"},
+			FlagProperty{Type: "person", Key: "k", Value: "pro", Operator: "exact"},
 			NewProperties().Set("k", actual),
 		)
 		require.NoError(t, err)
@@ -395,7 +399,7 @@ func TestMatchPropertyStringOperatorsUseASCIICaseFolding(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.operator+"/"+test.filter, func(t *testing.T) {
 			matched, err := matchProperty(
-				FlagProperty{Key: "k", Value: test.filter, Operator: test.operator},
+				FlagProperty{Type: "person", Key: "k", Value: test.filter, Operator: test.operator},
 				NewProperties().Set("k", test.actual),
 			)
 			require.NoError(t, err)
@@ -422,7 +426,7 @@ func TestMatchPropertyNumberStoredAsString(t *testing.T) {
 		{"decimal operand", "1.5", "gt", 2, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			property := FlagProperty{Key: "Number", Value: test.value, Operator: test.operator}
+			property := FlagProperty{Type: "person", Key: "Number", Value: test.value, Operator: test.operator}
 			matched, err := matchProperty(property, NewProperties().Set("Number", test.override))
 			require.NoError(t, err)
 			require.Equal(t, test.expected, matched)
@@ -447,7 +451,7 @@ func TestMatchPropertyOrderableUintAndJSONNumber(t *testing.T) {
 		{"json.Number does not match", json.Number("18"), "gt", 3, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			property := FlagProperty{Key: "Number", Value: test.value, Operator: test.operator}
+			property := FlagProperty{Type: "person", Key: "Number", Value: test.value, Operator: test.operator}
 			matched, err := matchProperty(property, NewProperties().Set("Number", test.override))
 			require.NoError(t, err)
 			require.Equal(t, test.expected, matched)
@@ -458,7 +462,7 @@ func TestMatchPropertyOrderableUintAndJSONNumber(t *testing.T) {
 func TestMatchPropertyNonNumericJSONNumberIsNotOrderable(t *testing.T) {
 	for _, value := range []json.Number{"not-a-number", "NaN", "Inf"} {
 		t.Run(string(value), func(t *testing.T) {
-			property := FlagProperty{Key: "Number", Value: value, Operator: "gt"}
+			property := FlagProperty{Type: "person", Key: "Number", Value: value, Operator: "gt"}
 			_, err := matchProperty(property, NewProperties().Set("Number", 7))
 			require.Error(t, err)
 		})
@@ -470,7 +474,7 @@ func TestMatchPropertyNonNumericStringIsNotOrderable(t *testing.T) {
 	// asked, so accepting one would answer the condition instead of falling back.
 	for _, value := range []string{"not-a-number", "NaN", "Inf", "-Inf"} {
 		t.Run(value, func(t *testing.T) {
-			property := FlagProperty{Key: "Number", Value: value, Operator: "gt"}
+			property := FlagProperty{Type: "person", Key: "Number", Value: value, Operator: "gt"}
 			_, err := matchProperty(property, NewProperties().Set("Number", 7))
 			require.Error(t, err)
 		})
@@ -479,6 +483,7 @@ func TestMatchPropertyNonNumericStringIsNotOrderable(t *testing.T) {
 
 func TestMatchPropertyNumber(t *testing.T) {
 	property := FlagProperty{
+		Type:     "person",
 		Key:      "Number",
 		Value:    5,
 		Operator: "gt",
@@ -497,6 +502,7 @@ func TestMatchPropertyNumber(t *testing.T) {
 	}
 
 	property = FlagProperty{
+		Type:     "person",
 		Key:      "Number",
 		Value:    5,
 		Operator: "lt",
@@ -515,6 +521,7 @@ func TestMatchPropertyNumber(t *testing.T) {
 	}
 
 	property = FlagProperty{
+		Type:     "person",
 		Key:      "Number",
 		Value:    5,
 		Operator: "gte",
@@ -533,6 +540,7 @@ func TestMatchPropertyNumber(t *testing.T) {
 	}
 
 	property = FlagProperty{
+		Type:     "person",
 		Key:      "Number",
 		Value:    5,
 		Operator: "lte",
@@ -598,7 +606,7 @@ func TestMatchPropertyStringOperatorsExplicitNull(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.operator+"/"+tt.pattern, func(t *testing.T) {
-			property := FlagProperty{Key: "key", Operator: tt.operator, Value: tt.pattern}
+			property := FlagProperty{Type: "person", Key: "key", Operator: tt.operator, Value: tt.pattern}
 			matched, err := matchProperty(property, Properties{"key": nil})
 			require.NoError(t, err)
 			require.Equal(t, tt.expected, matched)
@@ -619,6 +627,7 @@ func TestMatchPropertyRegex(t *testing.T) {
 	shouldMatch := []interface{}{"value.com", "value2.com"}
 
 	property := FlagProperty{
+		Type:     "person",
 		Key:      "key",
 		Value:    "\\.com$",
 		Operator: "regex",
@@ -650,6 +659,7 @@ func TestMatchPropertyRegex(t *testing.T) {
 
 	// invalid regex
 	property = FlagProperty{
+		Type:     "person",
 		Key:      "key",
 		Value:    "?*",
 		Operator: "regex",
@@ -670,6 +680,7 @@ func TestMatchPropertyRegex(t *testing.T) {
 	// non string value
 
 	property = FlagProperty{
+		Type:     "person",
 		Key:      "key",
 		Value:    4,
 		Operator: "regex",
@@ -693,25 +704,25 @@ func TestMatchPropertyNotRegexHandlesAllValueTypes(t *testing.T) {
 	// which the old manual type switch rejected with an error even though
 	// regex handled it.
 	for _, ov := range []interface{}{"123", 123, 123.0, float64(123)} {
-		m, err := matchProperty(FlagProperty{Key: "k", Value: "^1", Operator: "not_regex"}, NewProperties().Set("k", ov))
+		m, err := matchProperty(FlagProperty{Type: "person", Key: "k", Value: "^1", Operator: "not_regex"}, NewProperties().Set("k", ov))
 		require.NoError(t, err)
 		require.False(t, m) // "123" matches ^1, so not_regex is false
 	}
-	m, err := matchProperty(FlagProperty{Key: "k", Value: "^9", Operator: "not_regex"}, NewProperties().Set("k", 123.0))
+	m, err := matchProperty(FlagProperty{Type: "person", Key: "k", Value: "^9", Operator: "not_regex"}, NewProperties().Set("k", 123.0))
 	require.NoError(t, err)
 	require.True(t, m) // "123" does not match ^9
 
 	// The feature flags evaluation service stringifies a null property as "null"
 	// before matching it. not_regex must negate the regex result as usual.
-	m, err = matchProperty(FlagProperty{Key: "k", Value: "^1", Operator: "not_regex"}, NewProperties().Set("k", nil))
+	m, err = matchProperty(FlagProperty{Type: "person", Key: "k", Value: "^1", Operator: "not_regex"}, NewProperties().Set("k", nil))
 	require.NoError(t, err)
 	require.True(t, m)
-	m, err = matchProperty(FlagProperty{Key: "k", Value: "^null$", Operator: "not_regex"}, NewProperties().Set("k", nil))
+	m, err = matchProperty(FlagProperty{Type: "person", Key: "k", Value: "^null$", Operator: "not_regex"}, NewProperties().Set("k", nil))
 	require.NoError(t, err)
 	require.False(t, m)
 	// Regression guard: Go's default "<nil>" representation must not leak into
 	// local evaluation.
-	m, err = matchProperty(FlagProperty{Key: "k", Value: "^<nil>$", Operator: "not_regex"}, NewProperties().Set("k", nil))
+	m, err = matchProperty(FlagProperty{Type: "person", Key: "k", Value: "^<nil>$", Operator: "not_regex"}, NewProperties().Set("k", nil))
 	require.NoError(t, err)
 	require.True(t, m)
 }
@@ -720,6 +731,7 @@ func TestMatchPropertyContains(t *testing.T) {
 	shouldMatch := []interface{}{"value", "value2", "value3", "value4", "343tfvalue5"}
 
 	property := FlagProperty{
+		Type:     "person",
 		Key:      "key",
 		Value:    "valUe",
 		Operator: "icontains",
@@ -752,6 +764,7 @@ func TestMatchPropertyContains(t *testing.T) {
 
 func TestMatchPropertyStartsWith(t *testing.T) {
 	property := FlagProperty{
+		Type:     "person",
 		Key:      "key",
 		Value:    "Val",
 		Operator: "starts_with",
@@ -771,6 +784,7 @@ func TestMatchPropertyStartsWith(t *testing.T) {
 
 	// Numeric property values are stringified before matching.
 	numericProperty := FlagProperty{
+		Type:     "person",
 		Key:      "key",
 		Value:    "3",
 		Operator: "starts_with",
@@ -785,6 +799,7 @@ func TestMatchPropertyStartsWith(t *testing.T) {
 	require.False(t, isMatch)
 
 	negatedProperty := FlagProperty{
+		Type:     "person",
 		Key:      "key",
 		Value:    "Val",
 		Operator: "not_starts_with",
@@ -804,6 +819,7 @@ func TestMatchPropertyStartsWith(t *testing.T) {
 
 	// The negated operator is the exact inverse across numeric values too.
 	negatedNumericProperty := FlagProperty{
+		Type:     "person",
 		Key:      "key",
 		Value:    "3",
 		Operator: "not_starts_with",
@@ -826,6 +842,7 @@ func TestMatchPropertyStartsWith(t *testing.T) {
 
 func TestMatchPropertyEndsWith(t *testing.T) {
 	property := FlagProperty{
+		Type:     "person",
 		Key:      "key",
 		Value:    "lUe",
 		Operator: "ends_with",
@@ -845,6 +862,7 @@ func TestMatchPropertyEndsWith(t *testing.T) {
 
 	// Numeric property values are stringified before matching.
 	numericProperty := FlagProperty{
+		Type:     "person",
 		Key:      "key",
 		Value:    "3",
 		Operator: "ends_with",
@@ -863,6 +881,7 @@ func TestMatchPropertyEndsWith(t *testing.T) {
 	}
 
 	negatedProperty := FlagProperty{
+		Type:     "person",
 		Key:      "key",
 		Value:    "lUe",
 		Operator: "not_ends_with",
@@ -882,6 +901,7 @@ func TestMatchPropertyEndsWith(t *testing.T) {
 
 	// The negated operator is the exact inverse across numeric values too.
 	negatedNumericProperty := FlagProperty{
+		Type:     "person",
 		Key:      "key",
 		Value:    "3",
 		Operator: "not_ends_with",
@@ -910,6 +930,7 @@ func TestMatchPropertyDateComparison(t *testing.T) {
 	t.Run("RFC3339 dates", func(t *testing.T) {
 		// Test is_date_before
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "created_at",
 			Value:    "2024-12-31T23:59:59Z",
 			Operator: "is_date_before",
@@ -942,6 +963,7 @@ func TestMatchPropertyDateComparison(t *testing.T) {
 	t.Run("ISO 8601 date formats", func(t *testing.T) {
 		// Test date-only format (YYYY-MM-DD)
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "created_at",
 			Value:    "2024-12-31",
 			Operator: "is_date_before",
@@ -1000,6 +1022,7 @@ func TestMatchPropertyDateComparison(t *testing.T) {
 	t.Run("ISO 8601 fractional seconds and timezone offsets", func(t *testing.T) {
 		// Test fractional seconds with Z timezone
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "created_at",
 			Value:    "2024-12-31T23:59:59.999Z",
 			Operator: "is_date_before",
@@ -1092,6 +1115,7 @@ func TestMatchPropertyDateComparison(t *testing.T) {
 
 		// Test is_date_after with relative date
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "created_at",
 			Value:    "-7d", // 7 days ago
 			Operator: "is_date_after",
@@ -1148,6 +1172,7 @@ func TestMatchPropertyDateComparison(t *testing.T) {
 
 	t.Run("Error handling", func(t *testing.T) {
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "created_at",
 			Value:    "2024-12-31T23:59:59Z",
 			Operator: "is_date_before",
@@ -1328,6 +1353,7 @@ func TestParseSemver(t *testing.T) {
 func TestMatchPropertySemverEq(t *testing.T) {
 	t.Run("exact match", func(t *testing.T) {
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "version",
 			Value:    "1.2.3",
 			Operator: "semver_eq",
@@ -1344,6 +1370,7 @@ func TestMatchPropertySemverEq(t *testing.T) {
 
 	t.Run("pre-release equals base version", func(t *testing.T) {
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "version",
 			Value:    "1.2.3",
 			Operator: "semver_eq",
@@ -1356,6 +1383,7 @@ func TestMatchPropertySemverEq(t *testing.T) {
 
 	t.Run("partial versions", func(t *testing.T) {
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "version",
 			Value:    "1.2",
 			Operator: "semver_eq",
@@ -1368,6 +1396,7 @@ func TestMatchPropertySemverEq(t *testing.T) {
 
 	t.Run("v prefix", func(t *testing.T) {
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "version",
 			Value:    "v1.2.3",
 			Operator: "semver_eq",
@@ -1385,6 +1414,7 @@ func TestMatchPropertySemverEq(t *testing.T) {
 
 func TestMatchPropertySemverNeq(t *testing.T) {
 	property := FlagProperty{
+		Type:     "person",
 		Key:      "version",
 		Value:    "1.2.3",
 		Operator: "semver_neq",
@@ -1416,7 +1446,7 @@ func TestMatchPropertySemverOrdering(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.operator, func(t *testing.T) {
-			property := FlagProperty{Key: "version", Value: "1.2.3", Operator: tt.operator}
+			property := FlagProperty{Type: "person", Key: "version", Value: "1.2.3", Operator: tt.operator}
 			for version, expected := range tt.cases {
 				t.Run(version, func(t *testing.T) {
 					isMatch, err := matchProperty(property, NewProperties().Set("version", version))
@@ -1431,6 +1461,7 @@ func TestMatchPropertySemverOrdering(t *testing.T) {
 func TestMatchPropertySemverTilde(t *testing.T) {
 	// ~1.2.3 means >=1.2.3 and <1.3.0
 	property := FlagProperty{
+		Type:     "person",
 		Key:      "version",
 		Value:    "1.2.3",
 		Operator: "semver_tilde",
@@ -1462,6 +1493,7 @@ func TestMatchPropertySemverTilde(t *testing.T) {
 	t.Run("tilde with partial version", func(t *testing.T) {
 		// ~1.2 means >=1.2.0 and <1.3.0
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "version",
 			Value:    "1.2",
 			Operator: "semver_tilde",
@@ -1484,6 +1516,7 @@ func TestMatchPropertySemverTilde(t *testing.T) {
 func TestMatchPropertySemverCaret(t *testing.T) {
 	t.Run("major > 0: ^1.2.3 means >=1.2.3 <2.0.0", func(t *testing.T) {
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "version",
 			Value:    "1.2.3",
 			Operator: "semver_caret",
@@ -1514,6 +1547,7 @@ func TestMatchPropertySemverCaret(t *testing.T) {
 
 	t.Run("major == 0, minor > 0: ^0.2.3 means >=0.2.3 <0.3.0", func(t *testing.T) {
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "version",
 			Value:    "0.2.3",
 			Operator: "semver_caret",
@@ -1543,6 +1577,7 @@ func TestMatchPropertySemverCaret(t *testing.T) {
 
 	t.Run("major == 0, minor == 0: ^0.0.3 means >=0.0.3 <0.0.4", func(t *testing.T) {
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "version",
 			Value:    "0.0.3",
 			Operator: "semver_caret",
@@ -1571,6 +1606,7 @@ func TestMatchPropertySemverCaret(t *testing.T) {
 func TestMatchPropertySemverWildcard(t *testing.T) {
 	t.Run("1.* means >=1.0.0 <2.0.0", func(t *testing.T) {
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "version",
 			Value:    "1.*",
 			Operator: "semver_wildcard",
@@ -1600,6 +1636,7 @@ func TestMatchPropertySemverWildcard(t *testing.T) {
 
 	t.Run("1.2.* means >=1.2.0 <1.3.0", func(t *testing.T) {
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "version",
 			Value:    "1.2.*",
 			Operator: "semver_wildcard",
@@ -1629,6 +1666,7 @@ func TestMatchPropertySemverWildcard(t *testing.T) {
 	t.Run("wildcard without asterisk treated as major version match", func(t *testing.T) {
 		// Test that "1" alone matches same as "1.*"
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "version",
 			Value:    "1",
 			Operator: "semver_wildcard",
@@ -1647,6 +1685,7 @@ func TestMatchPropertySemverWildcard(t *testing.T) {
 func TestMatchPropertySemverErrorHandling(t *testing.T) {
 	t.Run("missing property key", func(t *testing.T) {
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "version",
 			Value:    "1.2.3",
 			Operator: "semver_eq",
@@ -1662,6 +1701,7 @@ func TestMatchPropertySemverErrorHandling(t *testing.T) {
 
 	t.Run("null/nil property value", func(t *testing.T) {
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "version",
 			Value:    "1.2.3",
 			Operator: "semver_eq",
@@ -1674,6 +1714,7 @@ func TestMatchPropertySemverErrorHandling(t *testing.T) {
 
 	t.Run("non-string property value", func(t *testing.T) {
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "version",
 			Value:    "1.2.3",
 			Operator: "semver_eq",
@@ -1689,6 +1730,7 @@ func TestMatchPropertySemverErrorHandling(t *testing.T) {
 
 	t.Run("invalid semver in property value", func(t *testing.T) {
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "version",
 			Value:    "1.2.3",
 			Operator: "semver_eq",
@@ -1704,6 +1746,7 @@ func TestMatchPropertySemverErrorHandling(t *testing.T) {
 
 	t.Run("invalid semver in flag value", func(t *testing.T) {
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "version",
 			Value:    "not-a-semver",
 			Operator: "semver_eq",
@@ -1719,6 +1762,7 @@ func TestMatchPropertySemverErrorHandling(t *testing.T) {
 
 	t.Run("empty string semver", func(t *testing.T) {
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "version",
 			Value:    "1.2.3",
 			Operator: "semver_eq",
@@ -1731,6 +1775,7 @@ func TestMatchPropertySemverErrorHandling(t *testing.T) {
 
 	t.Run("invalid wildcard pattern", func(t *testing.T) {
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "version",
 			Value:    "*",
 			Operator: "semver_wildcard",
@@ -1743,6 +1788,7 @@ func TestMatchPropertySemverErrorHandling(t *testing.T) {
 
 	t.Run("leading-zero property value rejected", func(t *testing.T) {
 		property := FlagProperty{
+			Type:     "person",
 			Key:      "version",
 			Value:    "1.2.3",
 			Operator: "semver_eq",
@@ -1773,6 +1819,7 @@ func TestMatchPropertySemverErrorHandling(t *testing.T) {
 		for _, c := range cases {
 			t.Run(c.operator+"/"+c.value, func(t *testing.T) {
 				property := FlagProperty{
+					Type:     "person",
 					Key:      "version",
 					Value:    c.value,
 					Operator: c.operator,
@@ -1837,7 +1884,7 @@ func TestMatchPropertySemverErrorsEscapeValues(t *testing.T) {
 		{"semver_wildcard", "1.2.3", quoted, `flag semver value "1.0'\"x" is not valid for wildcard operator`},
 	} {
 		t.Run(test.operator+" "+test.want, func(t *testing.T) {
-			property := FlagProperty{Key: "version", Value: test.flagValue, Operator: test.operator}
+			property := FlagProperty{Type: "person", Key: "version", Value: test.flagValue, Operator: test.operator}
 			_, err := matchProperty(property, NewProperties().Set("version", test.propertyValue))
 			var inconclusive *InconclusiveMatchError
 			require.ErrorAs(t, err, &inconclusive)

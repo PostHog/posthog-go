@@ -207,7 +207,7 @@ func TestPropertyMatchingVersionReloadAndPropagation(t *testing.T) {
 			if err := json.Unmarshal([]byte(fmt.Sprintf(matchingVersionDefinitions, "")), &raw); err != nil {
 				t.Fatal(err)
 			}
-			got, err := poller.matchCohort(FlagProperty{Value: "outer"}, config.PersonProperties, nil, raw.Cohorts, state.flagsByKey, map[string]interface{}{}, &flagEvaluationInputs{distinctId: "person", personProperties: config.PersonProperties, cohorts: raw.Cohorts}, state)
+			got, err := poller.matchCohort(FlagProperty{Type: "cohort", Value: "outer"}, config.PersonProperties, nil, raw.Cohorts, state.flagsByKey, map[string]interface{}{}, &flagEvaluationInputs{distinctId: "person", personProperties: config.PersonProperties, cohorts: raw.Cohorts}, state)
 			if err != nil || got != step.want {
 				t.Errorf("raw cohort got %v err=%v", got, err)
 			}
@@ -230,7 +230,7 @@ func assertMatchingVersionFlags(t *testing.T, flags map[string]interface{}, err 
 func TestPropertyMatchingVersionSafeguards(t *testing.T) {
 	for _, version := range []int{0, 1, 2, 3} {
 		for _, operator := range []string{"exact", "is_not"} {
-			prop := FlagProperty{Key: "value", Value: false, Operator: operator}
+			prop := FlagProperty{Type: "person", Key: "value", Value: false, Operator: operator}
 			_, err := matchProperty(prop, Properties{}, version)
 			if err != errMissingPropertyValue {
 				t.Errorf("version %d %s missing error=%v", version, operator, err)
@@ -251,7 +251,7 @@ func TestPropertyMatchingVersionSafeguards(t *testing.T) {
 			}
 		}
 	}
-	got, err := matchProperty(FlagProperty{Key: "value", Value: false, Operator: "exact"}, Properties{"value": "banana"})
+	got, err := matchProperty(FlagProperty{Type: "person", Key: "value", Value: false, Operator: "exact"}, Properties{"value": "banana"})
 	if err != nil || !got {
 		t.Fatalf("context-free helper lost legacy default: %v %v", got, err)
 	}
@@ -293,7 +293,7 @@ func TestPropertyMatchingVersionSnapshotPinned(t *testing.T) {
 		flag := &definitions.Flags[i]
 		for j := range flag.Filters.Groups {
 			condition := &flag.Filters.Groups[j]
-			condition.Properties = append([]FlagProperty{{Key: "gate", Value: "go", Operator: "exact"}}, condition.Properties...)
+			condition.Properties = append([]FlagProperty{{Type: "person", Key: "gate", Value: "go", Operator: "exact"}}, condition.Properties...)
 		}
 		flag.Filters.Payloads = map[string]json.RawMessage{"true": json.RawMessage(`"\"on\""`), "false": json.RawMessage(`"\"off\""`)}
 	}

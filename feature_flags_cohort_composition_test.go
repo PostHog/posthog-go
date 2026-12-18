@@ -37,7 +37,7 @@ func TestUnsupportedCohortChildComposition(t *testing.T) {
 						if tc.match {
 							value = "user@x"
 						}
-						sibling := map[string]any{"key": "email", "operator": "exact", "value": value}
+						sibling := map[string]any{"type": "person", "key": "email", "operator": "exact", "value": value}
 						values := []any{child.value, sibling}
 						if !invalidFirst {
 							values[0], values[1] = values[1], values[0]
