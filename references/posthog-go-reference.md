@@ -268,9 +268,20 @@ type Config struct {
 
 	// DefaultFeatureFlagsPollingInterval is the interval for reloading local feature
 	// flag definitions when SecretKey or FlagDefinitionCacheProvider is configured.
-	// If zero, it defaults to
-	// DefaultFeatureFlagsPollingInterval.
+	// If zero, it defaults to DefaultFeatureFlagsPollingInterval (30s). Any other
+	// value below 5s, including a negative one, is raised to 5s with a warning.
+	// Use DisableFeatureFlagsPolling to turn automatic polling off.
 	DefaultFeatureFlagsPollingInterval time.Duration
+
+	// DisableFeatureFlagsPolling turns off automatic reloading of local feature
+	// flag definitions. Definitions are still loaded once at startup and by
+	// ReloadFeatureFlags or ReloadFeatureFlagsWithContext, and local evaluation
+	// keeps working. A warning is logged at startup when it is set. If the
+	// startup load fails, flag reads retry it in the background with an
+	// exponential backoff (5s, doubling, at most 60s) until a load succeeds.
+	// It overrides DefaultFeatureFlagsPollingInterval and
+	// NextFeatureFlagsPollingTick.
+	DisableFeatureFlagsPolling bool
 
 	// FeatureFlagRequestTimeout is the timeout for /flags evaluation and local
 	// flag definition polling HTTP requests. If zero, it defaults to
@@ -283,7 +294,9 @@ type Config struct {
 	FeatureFlagRequestMaxRetries *int
 
 	// NextFeatureFlagsPollingTick optionally calculates the next local feature flag
-	// polling delay. When set, it overrides DefaultFeatureFlagsPollingInterval.
+	// polling delay. When set, it overrides DefaultFeatureFlagsPollingInterval,
+	// unless polling is disabled. A delay below 5s is raised to 5s, with a
+	// warning logged the first time.
 	NextFeatureFlagsPollingTick func() time.Duration
 
 	// FlagDefinitionCacheProvider shares local evaluation flag definitions with other
@@ -1784,7 +1797,7 @@ const (
 	DefaultInterval = 5 * time.Second
 
 	// DefaultFeatureFlagsPollingInterval is the default local feature flag reload interval.
-	DefaultFeatureFlagsPollingInterval = 5 * time.Minute
+	DefaultFeatureFlagsPollingInterval = 30 * time.Second
 
 	// DefaultFeatureFlagRequestTimeout is the default timeout for feature flag requests.
 	DefaultFeatureFlagRequestTimeout = 3 * time.Second
@@ -1913,7 +1926,7 @@ const (
 ```
 
 ```go
-const Version = "2.22.0"
+const Version = "2.23.0"
 ```
 
 Version of the client.
