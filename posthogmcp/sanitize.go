@@ -522,13 +522,12 @@ func redactSensitiveJSONMembers(value string) string {
 // its key blocks. A block whose header and footer sit in different strings
 // takes the brackets between them, so a credential array before it is
 // redacted here first, keeping the header of a block it opens so the block
-// pass still takes the key material after it. A string that opens a block it
-// does not close is left to the block pass, which takes the block whole even
-// when the string stops at a raw newline.
+// pass still takes the key material after it. A header kept from a string
+// that opens a block it does not close is taken by the block pass through the
+// end of the text, so a header in an earlier member cannot pair with a footer
+// inside this one and swallow the member's key.
 func redactJSONMembersBeforeKeyBlocks(value string, mark func(member string) string) string {
-	return redactJSONMembers(value, func(member string) bool {
-		return !strings.HasPrefix(member, `"`) || unclosedKeyBlockHeader(member) == ""
-	}, func(member string) string {
+	return redactJSONMembers(value, redactAny, func(member string) string {
 		if header := unclosedKeyBlockHeader(member); header != "" {
 			return header
 		}

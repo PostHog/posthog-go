@@ -864,6 +864,7 @@ func TestCaptureToolCallRedactsACredentialArrayBeforeAKeyBlock(t *testing.T) {
 		{"a footer in the next member", `{"token":["hunter2","` + pemLine("BEGIN", "") + `"],"note":"` + pemLine("END", "") + `"}`, `{"token":"[redacted]"}`},
 		{"a body and footer in the next member", `{"token":["` + pemLine("BEGIN", "EC ") + `"],"note":"` + body + `\n` + pemLine("END", "EC ") + `"}`, `{"token":"[redacted]"}`},
 		{"a body and footer in a later member", `{"token":["` + pemLine("BEGIN", "EC ") + `"],"note":"` + body + `","z":"` + pemLine("END", "EC ") + `"}`, `{"token":"[redacted]"}`},
+		{"a sensitive member that ends in an unclosed block", `{"note":"` + pemLine("BEGIN", "") + `","private_key":"` + pemLine("BEGIN", "") + `\n` + body + `\n` + pemLine("END", "") + ` hunter2 ` + pemLine("BEGIN", "") + `"}`, `{"note":"[redacted]`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			client := &fakeEnqueueClient{}
