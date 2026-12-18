@@ -17,10 +17,10 @@ func TestMatchPropertyGroupRawAndParsedParity(t *testing.T) {
 		{
 			name: "nested group matches",
 			group: PropertyGroup{Type: "AND", Values: []any{
-				map[string]any{"key": "country", "operator": "exact", "value": "US"},
+				map[string]any{"type": "person", "key": "country", "operator": "exact", "value": "US"},
 				map[string]any{"type": "OR", "values": []any{
-					map[string]any{"key": "plan", "operator": "exact", "value": "pro"},
-					map[string]any{"key": "beta", "operator": "exact", "value": true},
+					map[string]any{"type": "person", "key": "plan", "operator": "exact", "value": "pro"},
+					map[string]any{"type": "person", "key": "beta", "operator": "exact", "value": true},
 				}},
 			}},
 			properties: NewProperties().Set("country", "US").Set("plan", "free").Set("beta", true),
@@ -29,7 +29,7 @@ func TestMatchPropertyGroupRawAndParsedParity(t *testing.T) {
 		{
 			name: "negated property matches",
 			group: PropertyGroup{Type: "AND", Values: []any{
-				map[string]any{"key": "country", "operator": "exact", "value": "CA", "negation": true},
+				map[string]any{"type": "person", "key": "country", "operator": "exact", "value": "CA", "negation": true},
 			}},
 			properties: NewProperties().Set("country", "US"),
 			want:       true,
@@ -37,8 +37,8 @@ func TestMatchPropertyGroupRawAndParsedParity(t *testing.T) {
 		{
 			name: "inconclusive result is returned after all properties",
 			group: PropertyGroup{Type: "AND", Values: []any{
-				map[string]any{"key": "missing", "operator": "exact", "value": "value", "negation": true},
-				map[string]any{"key": "country", "operator": "exact", "value": "US"},
+				map[string]any{"type": "person", "key": "missing", "operator": "exact", "value": "value", "negation": true},
+				map[string]any{"type": "person", "key": "country", "operator": "exact", "value": "US"},
 			}},
 			properties: NewProperties().Set("country", "US"),
 			wantErr:    errCohortPropertyValue.withReason(UnresolvedFlagReasonMissingContext),
@@ -46,8 +46,8 @@ func TestMatchPropertyGroupRawAndParsedParity(t *testing.T) {
 		{
 			name: "OR match overrides an inconclusive result",
 			group: PropertyGroup{Type: "OR", Values: []any{
-				map[string]any{"key": "missing", "operator": "exact", "value": "value"},
-				map[string]any{"key": "country", "operator": "exact", "value": "US"},
+				map[string]any{"type": "person", "key": "missing", "operator": "exact", "value": "value"},
+				map[string]any{"type": "person", "key": "country", "operator": "exact", "value": "US"},
 			}},
 			properties: NewProperties().Set("country", "US"),
 			want:       true,
@@ -55,15 +55,15 @@ func TestMatchPropertyGroupRawAndParsedParity(t *testing.T) {
 		{
 			name: "AND mismatch overrides an inconclusive result",
 			group: PropertyGroup{Type: "AND", Values: []any{
-				map[string]any{"key": "missing", "operator": "exact", "value": "value", "negation": true},
-				map[string]any{"key": "country", "operator": "exact", "value": "US"},
+				map[string]any{"type": "person", "key": "missing", "operator": "exact", "value": "value", "negation": true},
+				map[string]any{"type": "person", "key": "country", "operator": "exact", "value": "US"},
 			}},
 			properties: NewProperties().Set("country", "CA"),
 		},
 		{
 			name: "negation does not turn an inconclusive leaf into an OR match",
 			group: PropertyGroup{Type: "OR", Values: []any{
-				map[string]any{"key": "missing", "operator": "exact", "value": "value", "negation": true},
+				map[string]any{"type": "person", "key": "missing", "operator": "exact", "value": "value", "negation": true},
 			}},
 			properties: NewProperties().Set("country", "US"),
 			wantErr:    errCohortPropertyValue.withReason(UnresolvedFlagReasonMissingContext),
@@ -71,8 +71,8 @@ func TestMatchPropertyGroupRawAndParsedParity(t *testing.T) {
 		{
 			name: "inconclusive leaf is not an AND mismatch",
 			group: PropertyGroup{Type: "AND", Values: []any{
-				map[string]any{"key": "missing", "operator": "exact", "value": "value"},
-				map[string]any{"key": "country", "operator": "exact", "value": "US"},
+				map[string]any{"type": "person", "key": "missing", "operator": "exact", "value": "value"},
+				map[string]any{"type": "person", "key": "country", "operator": "exact", "value": "US"},
 			}},
 			properties: NewProperties().Set("country", "US"),
 			wantErr:    errCohortPropertyValue.withReason(UnresolvedFlagReasonMissingContext),
@@ -81,9 +81,9 @@ func TestMatchPropertyGroupRawAndParsedParity(t *testing.T) {
 			name: "inconclusive nested group is not an AND mismatch",
 			group: PropertyGroup{Type: "AND", Values: []any{
 				map[string]any{"type": "OR", "values": []any{
-					map[string]any{"key": "missing", "operator": "exact", "value": "value"},
+					map[string]any{"type": "person", "key": "missing", "operator": "exact", "value": "value"},
 				}},
-				map[string]any{"key": "country", "operator": "exact", "value": "US"},
+				map[string]any{"type": "person", "key": "country", "operator": "exact", "value": "US"},
 			}},
 			properties: NewProperties().Set("country", "US"),
 			wantErr:    errCohortPropertyValue.withReason(UnresolvedFlagReasonMissingContext),
@@ -91,16 +91,16 @@ func TestMatchPropertyGroupRawAndParsedParity(t *testing.T) {
 		{
 			name: "AND mismatch after an inconclusive leaf is still a mismatch",
 			group: PropertyGroup{Type: "AND", Values: []any{
-				map[string]any{"key": "missing", "operator": "exact", "value": "value"},
-				map[string]any{"key": "country", "operator": "exact", "value": "US"},
+				map[string]any{"type": "person", "key": "missing", "operator": "exact", "value": "value"},
+				map[string]any{"type": "person", "key": "country", "operator": "exact", "value": "US"},
 			}},
 			properties: NewProperties().Set("country", "CA"),
 		},
 		{
 			name: "inconclusive result keeps the highest reason",
 			group: PropertyGroup{Type: "AND", Values: []any{
-				map[string]any{"key": "missing", "operator": "exact", "value": "value"},
-				map[string]any{"key": "country", "operator": "is_on_the_moon", "value": "US"},
+				map[string]any{"type": "person", "key": "missing", "operator": "exact", "value": "value"},
+				map[string]any{"type": "person", "key": "country", "operator": "is_on_the_moon", "value": "US"},
 			}},
 			properties: NewProperties().Set("country", "US"),
 			wantErr:    errCohortPropertyValue.withReason(UnresolvedFlagReasonUnsupportedDefinition),
@@ -116,7 +116,7 @@ func TestMatchPropertyGroupRawAndParsedParity(t *testing.T) {
 			name: "missing cohort before an OR match still requires the server",
 			group: PropertyGroup{Type: "OR", Values: []any{
 				map[string]any{"type": "cohort", "value": "missing-cohort"},
-				map[string]any{"key": "country", "operator": "exact", "value": "US"},
+				map[string]any{"type": "person", "key": "country", "operator": "exact", "value": "US"},
 			}},
 			properties: Properties{"country": "US"},
 			wantErr:    errCohortRequiresServerEval,
@@ -125,7 +125,7 @@ func TestMatchPropertyGroupRawAndParsedParity(t *testing.T) {
 			name: "missing cohort before an AND mismatch still requires the server",
 			group: PropertyGroup{Type: "AND", Values: []any{
 				map[string]any{"type": "cohort", "value": "missing-cohort"},
-				map[string]any{"key": "country", "operator": "exact", "value": "CA"},
+				map[string]any{"type": "person", "key": "country", "operator": "exact", "value": "CA"},
 			}},
 			properties: Properties{"country": "US"},
 			wantErr:    errCohortRequiresServerEval,

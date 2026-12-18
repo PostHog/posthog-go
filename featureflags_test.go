@@ -127,7 +127,7 @@ func TestPickUnresolvedReasonFollowsSpecPrecedence(t *testing.T) {
 
 func TestMatchPropertyUnresolvedReasons(t *testing.T) {
 	semver := func(operator string, value interface{}) FlagProperty {
-		return FlagProperty{Key: "version", Operator: operator, Value: value}
+		return FlagProperty{Type: "person", Key: "version", Operator: operator, Value: value}
 	}
 	tests := []struct {
 		name       string
@@ -137,20 +137,20 @@ func TestMatchPropertyUnresolvedReasons(t *testing.T) {
 		want       UnresolvedFlagReason
 		wantServer bool
 	}{
-		{name: "missing property", property: FlagProperty{Key: "plan", Operator: "exact", Value: "pro"}, want: UnresolvedFlagReasonMissingContext},
-		{name: "unknown operator", property: FlagProperty{Key: "plan", Operator: "is_on_the_moon", Value: "pro"}, properties: Properties{"plan": "pro"}, want: UnresolvedFlagReasonUnsupportedDefinition},
-		{name: "unknown operator with missing property", property: FlagProperty{Key: "plan", Operator: "is_on_the_moon", Value: "pro"}, want: UnresolvedFlagReasonUnsupportedDefinition},
+		{name: "missing property", property: FlagProperty{Type: "person", Key: "plan", Operator: "exact", Value: "pro"}, want: UnresolvedFlagReasonMissingContext},
+		{name: "unknown operator", property: FlagProperty{Type: "person", Key: "plan", Operator: "is_on_the_moon", Value: "pro"}, properties: Properties{"plan": "pro"}, want: UnresolvedFlagReasonUnsupportedDefinition},
+		{name: "unknown operator with missing property", property: FlagProperty{Type: "person", Key: "plan", Operator: "is_on_the_moon", Value: "pro"}, want: UnresolvedFlagReasonUnsupportedDefinition},
 		{name: "person semver value is not a string", property: semver("semver_gt", "1.0.0"), properties: Properties{"version": 1}, want: UnresolvedFlagReasonMissingContext},
 		{name: "person semver value is invalid", property: semver("semver_gt", "1.0.0"), properties: Properties{"version": "latest"}, want: UnresolvedFlagReasonMissingContext},
 		{name: "filter semver value is not a string", property: semver("semver_gt", 1), properties: Properties{"version": "1.0.0"}, want: UnresolvedFlagReasonUnsupportedDefinition},
 		{name: "filter semver value is invalid", property: semver("semver_tilde", "x.y"), properties: Properties{"version": "1.0.0"}, want: UnresolvedFlagReasonUnsupportedDefinition},
 		{name: "invalid person and filter semver values", property: semver("semver_eq", "x.y"), properties: Properties{"version": "latest"}, want: UnresolvedFlagReasonUnsupportedDefinition},
 		{name: "invalid filter semver value with missing property", property: semver("semver_caret", "x.y"), want: UnresolvedFlagReasonUnsupportedDefinition},
-		{name: "ambiguous number", property: FlagProperty{Key: "age", Operator: "exact", Value: float64(30)}, properties: Properties{"age": "30"}, want: UnresolvedFlagReasonUnsupportedDefinition},
-		{name: "ambiguous number with missing property", property: FlagProperty{Key: "age", Operator: "is_not", Value: float64(30)}, want: UnresolvedFlagReasonUnsupportedDefinition},
-		{name: "partly ambiguous list with missing property", property: FlagProperty{Key: "age", Operator: "exact", Value: []interface{}{float64(30), "thirty"}}, want: UnresolvedFlagReasonMissingContext},
-		{name: "regex requiring the server", property: FlagProperty{Key: "email", Operator: "regex", Value: `\bpro`}, properties: Properties{"email": "pro@example.com"}, want: UnresolvedFlagReasonUnsupportedDefinition, wantServer: true},
-		{name: "regex requiring the server with missing property", property: FlagProperty{Key: "email", Operator: "regex", Value: `\bpro`}, want: UnresolvedFlagReasonUnsupportedDefinition},
+		{name: "ambiguous number", property: FlagProperty{Type: "person", Key: "age", Operator: "exact", Value: float64(30)}, properties: Properties{"age": "30"}, want: UnresolvedFlagReasonUnsupportedDefinition},
+		{name: "ambiguous number with missing property", property: FlagProperty{Type: "person", Key: "age", Operator: "is_not", Value: float64(30)}, want: UnresolvedFlagReasonUnsupportedDefinition},
+		{name: "partly ambiguous list with missing property", property: FlagProperty{Type: "person", Key: "age", Operator: "exact", Value: []interface{}{float64(30), "thirty"}}, want: UnresolvedFlagReasonMissingContext},
+		{name: "regex requiring the server", property: FlagProperty{Type: "person", Key: "email", Operator: "regex", Value: `\bpro`}, properties: Properties{"email": "pro@example.com"}, want: UnresolvedFlagReasonUnsupportedDefinition, wantServer: true},
+		{name: "regex requiring the server with missing property", property: FlagProperty{Type: "person", Key: "email", Operator: "regex", Value: `\bpro`}, want: UnresolvedFlagReasonUnsupportedDefinition},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

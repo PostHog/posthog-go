@@ -154,7 +154,7 @@ func TestGroupFlagDependencyOnAnotherGroupTypeReadsThatGroup(t *testing.T) {
 					inputs := &flagEvaluationInputs{distinctId: config.DistinctId, groups: config.Groups, groupProperties: config.GroupProperties, cohorts: cohorts}
 					cache := map[string]interface{}{}
 					for i := 0; i < 2; i++ {
-						got, err := poller.matchCohort(FlagProperty{Value: "c"}, config.GroupProperties["company"], nil, cohorts, state.flagsByKey, cache, inputs, state)
+						got, err := poller.matchCohort(FlagProperty{Type: "cohort", Value: "c"}, config.GroupProperties["company"], nil, cohorts, state.flagsByKey, cache, inputs, state)
 						if err != nil || got != false {
 							t.Errorf("negated cohort=%v err=%v; want false on call %d", got, err, i)
 						}

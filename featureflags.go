@@ -47,6 +47,8 @@ var (
 	errHoldoutMissingDeviceID   = newInconclusiveSentinels("Can't evaluate a device-bucketed holdout without a device id")
 	errHoldoutMissingGroupKey   = newInconclusiveSentinels("Can't evaluate a group flag's holdout without the group key")
 	errCohortRequiresServerEval = &RequiresServerEvaluationError{msg: "cohort not found in local cohorts - likely a static cohort that requires server evaluation", Reason: UnresolvedFlagReasonUnsupportedDefinition}
+
+	errConditionFilterWithoutType = &InconclusiveMatchError{msg: "Flag has a condition filter without a usable type", Reason: UnresolvedFlagReasonUnsupportedDefinition}
 )
 
 // regexCache caches compiled regexps for flag property matching.
@@ -463,6 +465,7 @@ type FlagProperty struct {
 	// Value is the comparison value for Operator.
 	Value interface{} `json:"value"`
 	// Type is the property source. Supported values include "person", "group", "cohort", and "flag".
+	// An omitted, null, or empty type is unsupported.
 	Type string `json:"type"`
 	// Negation inverts the property match when true.
 	Negation bool `json:"negation"`
@@ -498,10 +501,10 @@ type parsedPropertyValue struct {
 // known-absent keys apply to it. A group filter here has no group_type_index of
 // another group type, so it uses the keys of the group its condition aggregates on,
 // the same group whose properties it reads. No other filter type, such as
-// person_metadata, resolves from a listing.
+// person_metadata or an untyped filter, resolves from a listing.
 func conditionFilterUsesKnownAbsent(filterType string, aggregationGroupTypeIndex *uint8) bool {
 	switch filterType {
-	case "", "person":
+	case "person":
 		return aggregationGroupTypeIndex == nil
 	case "group":
 		return aggregationGroupTypeIndex != nil
@@ -754,6 +757,14 @@ func (poller *FeatureFlagsPoller) evaluateFlagDependency(
 	}
 	dependencyChain := property.DependencyChain
 
+	// A dependency the service can't parse leaves the dependent unresolved, even when
+	// the referenced flag is inactive.
+	for _, depFlagKey := range dependencyChain {
+		if flagHasConditionFilterWithoutType(flagsByKey[depFlagKey]) {
+			return false, untypedDependencyError(depFlagKey)
+		}
+	}
+
 	// A group flag that only targets a group that isn't supplied is false whatever its
 	// prerequisites resolve to, so they aren't evaluated.
 	if poller.dependencyOnlyTargetsMissingGroup(flagsByKey[property.Key], inputs, state) {
@@ -849,7 +860,7 @@ func (poller *FeatureFlagsPoller) evaluateFlagDependency(
 // Evaluated directly, such a flag skips every condition and is false.
 func (poller *FeatureFlagsPoller) dependencyOnlyTargetsMissingGroup(flag FeatureFlag, inputs *flagEvaluationInputs, state *flagsState) bool {
 	flagAggregation := flag.Filters.AggregationGroupTypeIndex
-	if !flag.Active || flag.Filters.FeatureEnrollment || flagAggregation == nil || (flag.EnsureExperienceContinuity != nil && *flag.EnsureExperienceContinuity) {
+	if !flag.Active || flag.Filters.FeatureEnrollment || flagAggregation == nil || (flag.EnsureExperienceContinuity != nil && *flag.EnsureExperienceContinuity) || flagHasConditionFilterWithoutType(flag) {
 		return false
 	}
 	if !inputs.flagGroupKeyIsMissing(flag, state) || holdoutExcludesAnyone(flag) {
@@ -1449,6 +1460,11 @@ func isEnrolledValue(value interface{}) bool {
 // definition alone, so it is known when definitions load. It matches the reason local
 // evaluation reports for the same cause.
 func definitionUnresolvedReason(flag FeatureFlag, state *flagsState, cohorts map[string]PropertyGroup, ignoreFeatureEnrollment bool) UnresolvedFlagReason {
+	// The flags service skips a flag with an untyped condition filter when it parses the
+	// definitions, before it reads active, enrollment or the holdout.
+	if flagHasConditionFilterWithoutType(flag) {
+		return UnresolvedFlagReasonUnsupportedDefinition
+	}
 	flagsByKey, matchingVersion := state.flagsByKey, state.propertyMatchingVersion
 	if !flag.Active {
 		return ""
@@ -2036,6 +2052,15 @@ func (poller *FeatureFlagsPoller) computeFlagFromInputs(
 	evaluationCache map[string]interface{},
 	state *flagsState,
 ) (interface{}, error) {
+	if flagHasConditionFilterWithoutType(flag) {
+		return nil, errConditionFilterWithoutType
+	}
+	// A dependency on a flag with an untyped condition filter makes the whole flag
+	// unresolved, not just the condition that contains the dependency.
+	if depFlagKey, ok := flagUntypedDependency(flag, state.flagsByKey); ok {
+		return nil, untypedDependencyError(depFlagKey)
+	}
+
 	if !flag.Active {
 		return false, nil
 	}
@@ -2466,16 +2491,93 @@ func (poller *FeatureFlagsPoller) isConditionMatch(
 	return conditionMatch, nil
 }
 
+// flagHasConditionFilterWithoutType reports a flag condition filter whose type is
+// omitted, JSON null, or empty. The flags service's PropertyFilter requires a type, so
+// it skips the whole flag instead of matching the filter against a person property.
+func flagHasConditionFilterWithoutType(flag FeatureFlag) bool {
+	for _, condition := range flag.Filters.Groups {
+		for _, property := range condition.Properties {
+			if property.Type == "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// flagUntypedDependency returns the key of a flag in flag's dependency graph whose
+// definition has an untyped condition filter. The flags service drops such a flag and
+// fails every flag that depends on it as a missing dependency.
+func flagUntypedDependency(flag FeatureFlag, flagsByKey map[string]FeatureFlag) (string, bool) {
+	if !flagHasDependencies(flag) {
+		return "", false
+	}
+	if flagHasConditionFilterWithoutType(flag) {
+		return flag.Key, true
+	}
+	visited := map[string]struct{}{flag.Key: {}}
+	pending := []FeatureFlag{flag}
+	for len(pending) > 0 {
+		current := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		for _, condition := range current.Filters.Groups {
+			for _, property := range condition.Properties {
+				if property.Type != "flag" {
+					continue
+				}
+				for _, key := range property.DependencyChain {
+					if untypedKey, ok := enqueueUntypedDependency(key, flagsByKey, visited, &pending); ok {
+						return untypedKey, true
+					}
+				}
+				if untypedKey, ok := enqueueUntypedDependency(property.Key, flagsByKey, visited, &pending); ok {
+					return untypedKey, true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+func enqueueUntypedDependency(key string, flagsByKey map[string]FeatureFlag, visited map[string]struct{}, pending *[]FeatureFlag) (string, bool) {
+	if _, seen := visited[key]; seen {
+		return "", false
+	}
+	visited[key] = struct{}{}
+	dep, ok := flagsByKey[key]
+	if !ok {
+		return "", false
+	}
+	if flagHasConditionFilterWithoutType(dep) {
+		return key, true
+	}
+	*pending = append(*pending, dep)
+	return "", false
+}
+
+func untypedDependencyError(depFlagKey string) *InconclusiveMatchError {
+	return &InconclusiveMatchError{
+		msg:    fmt.Sprintf("Cannot evaluate flag dependency '%s': %s", depFlagKey, errConditionFilterWithoutType.Error()),
+		Reason: UnresolvedFlagReasonUnresolvedDependency,
+	}
+}
+
 // propertyFilterTypeError rejects a filter type that is not matched against the person or
-// group properties the caller passes. Cohort and flag filters have their own matching. Any
-// other type, such as "person_metadata" (a value /flags reads from the persons table, not
-// from person properties), can't be evaluated locally: matching it against a caller
-// property with the same key could disagree with /flags. A missing, null, or empty type
-// decodes to "" and is a person filter.
+// group properties the caller passes. Cohort and flag filters have their own matching. An
+// omitted, null, or empty type decodes to "" and is unsupported: the flags service can't
+// parse such a filter, so a flag condition containing it is skipped as a whole. Any other
+// type, such as "person_metadata" (a value /flags reads from the persons table, not from
+// person properties), can't be evaluated locally: matching it against a caller property
+// with the same key could disagree with /flags.
 func propertyFilterTypeError(property FlagProperty) *InconclusiveMatchError {
 	switch property.Type {
-	case "", "person", "group":
+	case "person", "group":
 		return nil
+	case "":
+		return &InconclusiveMatchError{
+			msg:    fmt.Sprintf("Can't evaluate a filter on '%s' without a usable type locally", property.Key),
+			Reason: UnresolvedFlagReasonUnsupportedDefinition,
+		}
 	}
 	return &InconclusiveMatchError{
 		msg:    fmt.Sprintf("Can't evaluate a '%s' filter on '%s' locally", property.Type, property.Key),
@@ -2498,10 +2600,9 @@ func isPersonFilterInGroupCondition(property FlagProperty, aggregationGroupTypeI
 	return isPersonFilterType(property.Type) && aggregationGroupTypeIndex != nil
 }
 
-// isPersonFilterType reports a person filter type. A missing, null, or empty type decodes
-// to "" and is a person filter.
+// isPersonFilterType reports an explicit person filter type.
 func isPersonFilterType(filterType string) bool {
-	return filterType == "" || filterType == "person"
+	return filterType == "person"
 }
 
 // isIndexlessGroupFilterInPersonCondition reports a group condition filter without a

@@ -67,7 +67,7 @@ func TestRegexCompatibilityRequiresServer(t *testing.T) {
 	for _, tc := range cases {
 		for _, operator := range []string{"regex", "not_regex"} {
 			t.Run(tc.name+"/"+operator, func(t *testing.T) {
-				got, err := matchProperty(FlagProperty{Key: "k", Operator: operator, Value: tc.pattern}, Properties{"k": tc.input})
+				got, err := matchProperty(FlagProperty{Type: "person", Key: "k", Operator: operator, Value: tc.pattern}, Properties{"k": tc.input})
 				if got || !isServerEvalError(err) {
 					t.Fatalf("got %v, %v; want false, server-required", got, err)
 				}
@@ -137,7 +137,7 @@ func TestRegexCompatibilityLocal(t *testing.T) {
 				if operator == "not_regex" {
 					want = !want
 				}
-				got, err := matchProperty(FlagProperty{Key: "k", Operator: operator, Value: tc.pattern}, Properties{"k": tc.input})
+				got, err := matchProperty(FlagProperty{Type: "person", Key: "k", Operator: operator, Value: tc.pattern}, Properties{"k": tc.input})
 				if err != nil || got != want {
 					t.Fatalf("got %v, %v; want %v, nil", got, err, want)
 				}
@@ -146,7 +146,7 @@ func TestRegexCompatibilityLocal(t *testing.T) {
 	}
 	for _, pattern := range []string{"[", "(", "*", "?*", `\q`} {
 		for _, operator := range []string{"regex", "not_regex"} {
-			got, err := matchProperty(FlagProperty{Key: "k", Operator: operator, Value: pattern}, Properties{"k": "é"})
+			got, err := matchProperty(FlagProperty{Type: "person", Key: "k", Operator: operator, Value: pattern}, Properties{"k": "é"})
 			if got || err != nil {
 				t.Errorf("invalid %q %s: got %v, %v", pattern, operator, got, err)
 			}
@@ -379,7 +379,7 @@ func TestRegexCompatibilityUnterminatedBracedEscapes(t *testing.T) {
 		{`(?x)#a{2,1}\P{`, true},
 	} {
 		for _, operator := range []string{"regex", "not_regex"} {
-			matched, err := matchProperty(FlagProperty{Key: "k", Operator: operator, Value: tc.pattern}, Properties{"k": "a"})
+			matched, err := matchProperty(FlagProperty{Type: "person", Key: "k", Operator: operator, Value: tc.pattern}, Properties{"k": "a"})
 			if matched || (tc.requiresServer && !isServerEvalError(err)) || (!tc.requiresServer && err != nil) {
 				t.Errorf("%s %q: got %v, %v; requires-server=%v", operator, tc.pattern, matched, err, tc.requiresServer)
 			}
@@ -401,7 +401,7 @@ func BenchmarkRegexCompatibilityUnterminatedBracedEscapes(b *testing.B) {
 					b.SetBytes(int64(len(pattern)))
 					for i := 0; i < b.N; i++ {
 						if match {
-							matchProperty(FlagProperty{Key: "k", Operator: "regex", Value: pattern}, Properties{"k": "a"})
+							matchProperty(FlagProperty{Type: "person", Key: "k", Operator: "regex", Value: pattern}, Properties{"k": "a"})
 						} else {
 							classifyFlagRegex(pattern)
 						}

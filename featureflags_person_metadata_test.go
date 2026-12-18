@@ -53,22 +53,13 @@ func TestPersonMetadataFilterMakesTheDefinitionUnsupported(t *testing.T) {
 }
 
 func TestPersonFilterOnCreatedAtIsStillLocal(t *testing.T) {
-	for name, typeField := range map[string]string{
-		"person":       `"type": "person", `,
-		"omitted type": ``,
-		"null type":    `"type": null, `,
-		"empty type":   `"type": "", `,
-	} {
-		t.Run(name, func(t *testing.T) {
-			definitions := localDefinitions(flagDefinition("first-seen-flag", flagCondition(100,
-				`{"key": "created_at", `+typeField+`"operator": "is_date_after", "value": "2025-01-01"}`)))
+	definitions := localDefinitions(flagDefinition("first-seen-flag", flagCondition(100,
+		`{"key": "created_at", "type": "person", "operator": "is_date_after", "value": "2025-01-01"}`)))
 
-			got, err := computeDefinedFlag(t, definitions, "first-seen-flag", Properties{"created_at": "2026-06-01"})
+	got, err := computeDefinedFlag(t, definitions, "first-seen-flag", Properties{"created_at": "2026-06-01"})
 
-			require.NoError(t, err)
-			require.Equal(t, true, got)
-		})
-	}
+	require.NoError(t, err)
+	require.Equal(t, true, got)
 }
 
 func TestPersonMetadataFilterFallsBackToFlags(t *testing.T) {

@@ -95,7 +95,7 @@ func TestCohortFlagDependencyGroupContext(t *testing.T) {
 						inputs := &flagEvaluationInputs{distinctId: config.DistinctId, groups: config.Groups, personProperties: properties, groupProperties: config.GroupProperties, cohorts: cohorts}
 						cache := map[string]interface{}{}
 						for i := 0; i < 2; i++ {
-							got, err := poller.matchCohort(FlagProperty{Value: "c"}, properties, nil, cohorts, state.flagsByKey, cache, inputs, state)
+							got, err := poller.matchCohort(FlagProperty{Type: "cohort", Value: "c"}, properties, nil, cohorts, state.flagsByKey, cache, inputs, state)
 							if err != nil || got != want {
 								t.Errorf("cohort=%v err=%v; want %v on call %d", got, err, want, i)
 							}
@@ -173,7 +173,7 @@ func TestGroupContextPersonFlagDependency(t *testing.T) {
 						inputs := &flagEvaluationInputs{distinctId: config.DistinctId, groups: config.Groups, personProperties: config.PersonProperties, groupProperties: config.GroupProperties, cohorts: cohorts}
 						cache := map[string]interface{}{}
 						for i := 0; i < 2; i++ {
-							got, err := poller.matchCohort(FlagProperty{Value: "c"}, config.PersonProperties, nil, cohorts, state.flagsByKey, cache, inputs, state)
+							got, err := poller.matchCohort(FlagProperty{Type: "cohort", Value: "c"}, config.PersonProperties, nil, cohorts, state.flagsByKey, cache, inputs, state)
 							if err != nil || got != want {
 								t.Errorf("cohort=%v err=%v; want %v on call %d", got, err, want, i)
 							}
