@@ -239,6 +239,16 @@ func TestCaptureInputRequiredRedactsRequests(t *testing.T) {
 			absent:  []string{vendorKey, keyBodyLine},
 		},
 		{
+			name:    "an unquoted digit-led credential glued to a PEM block's header",
+			request: elicitation(map[string]any{"message": `{"api_key":` + digitLedKey + keyBody(pemLine("BEGIN", ""), pemLine("END", "")) + `}`}),
+			absent:  []string{keyBodyLine},
+		},
+		{
+			name:    "an unquoted zero glued to a PEM block's header",
+			request: elicitation(map[string]any{"message": `{"api_key":0` + keyBody(pemLine("BEGIN", ""), pemLine("END", "")) + `}`}),
+			absent:  []string{keyBodyLine},
+		},
+		{
 			name:    "a JWT glued to a PEM block's header in the message",
 			request: elicitation(map[string]any{"message": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl" + keyBody(pemLine("BEGIN", ""), pemLine("END", ""))}),
 			absent:  []string{"eyJzdWIi", keyBodyLine},

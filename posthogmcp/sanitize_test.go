@@ -888,9 +888,9 @@ func marshaled(t *testing.T, value any) []byte {
 	return encoded
 }
 
-// The placeholder a key block leaves for the word-level detectors is picked
-// to be absent from the text, so a character the text holds is never read as
-// one.
+// The placeholder a key block leaves for the word-level detectors is U+E000
+// followed by U+E001, and the text's own U+E000 is escaped, so a character the
+// text holds is never read as one.
 func TestSanitizeStringKeepsAStrayPrivateUseCharacterInItsWord(t *testing.T) {
 	word := "Ab1Cd2Ef3G" + stray + "h4Ij5Kl6Mn"
 	block := pemLine("BEGIN", "") + "\nbody\n" + pemLine("END", "")

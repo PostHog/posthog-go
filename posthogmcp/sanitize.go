@@ -22,8 +22,9 @@ const (
 	// swallowing prose up to the next quote.
 	jsonStringValue = `"(?:[^"\\\n]|\\.)*(?:"|\\?(?m:$))`
 	// A number runs to the end of its word, so a credential that starts with a
-	// digit, as a Mailchimp key can, goes whole.
-	jsonScalarValue = jsonStringValue + `|-?\d[\w.+-]*|true|false`
+	// digit, as a Mailchimp key can, goes whole. A run of five dashes ends it,
+	// so it never takes the header of a key block glued after it.
+	jsonScalarValue = jsonStringValue + `|-?\d(?:[\w.+]|-{1,4}\w)*|true|false`
 	// What a cut can leave of a bare array item: a sign, or the start of a
 	// literal. An array cut there still runs to the end of the text.
 	jsonCutArrayItem = `(?:t(?:ru?)?|f(?:a(?:ls?)?)?|n(?:ul?)?|-)`
@@ -500,7 +501,7 @@ func redactCredentialsAroundKeyBlocks(value string, knownFormats func(string) st
 	}
 	value = strings.ReplaceAll(value, privateUseRune, escapedPrivateUseRune)
 	value = pemBlockPattern.ReplaceAllString(redactJSONMembersBeforeKeyBlocks(value, keepBlock), keyBlockPlaceholder)
-	value = postHogTokenPattern.ReplaceAllString(knownFormats(redactJSONMembers(value, redactAny, keepBlock)), redactedValue)
+	value = postHogTokenPattern.ReplaceAllString(knownFormats(redactJSONMembers(value, keepBlock)), redactedValue)
 	pieces := strings.Split(value, keyBlockPlaceholder)
 	for i, piece := range pieces {
 		pieces[i] = redactSecretTokens(strings.ReplaceAll(piece, escapedPrivateUseRune, privateUseRune))
@@ -510,12 +511,10 @@ func redactCredentialsAroundKeyBlocks(value string, knownFormats func(string) st
 
 func redactedMember(string) string { return redactedValue }
 
-func redactAny(string) bool { return true }
-
 // redactSensitiveJSONMembers replaces the value of each JSON member whose
 // decoded key is sensitive with "[redacted]", keeping the JSON valid.
 func redactSensitiveJSONMembers(value string) string {
-	return redactJSONMembers(value, redactAny, redactedMember)
+	return redactJSONMembers(value, redactedMember)
 }
 
 // redactJSONMembersBeforeKeyBlocks is the JSON pass on text that still holds
@@ -527,7 +526,7 @@ func redactSensitiveJSONMembers(value string) string {
 // end of the text, so a header in an earlier member cannot pair with a footer
 // inside this one and swallow the member's key.
 func redactJSONMembersBeforeKeyBlocks(value string, mark func(member string) string) string {
-	return redactJSONMembers(value, redactAny, func(member string) string {
+	return redactJSONMembers(value, func(member string) string {
 		if header := unclosedKeyBlockHeader(member); header != "" {
 			return header
 		}
@@ -546,14 +545,14 @@ func unclosedKeyBlockHeader(text string) string {
 	return pemHeaderPattern.FindString(blocks[len(blocks)-1])
 }
 
-// redactJSONMembers replaces each sensitive member whose value redacts accepts
-// with the string mark returns for it.
-func redactJSONMembers(value string, redacts func(member string) bool, mark func(member string) string) string {
+// redactJSONMembers replaces each sensitive member's value with the string
+// mark returns for it.
+func redactJSONMembers(value string, mark func(member string) string) string {
 	var result strings.Builder
 	last := 0
 	for _, match := range jsonMemberPattern.FindAllStringSubmatchIndex(value, -1) {
 		prefixEnd, keyStart, keyEnd := match[3], match[4], match[5]
-		if !sensitiveKeyPattern.MatchString(decodeJSONKey(value[keyStart:keyEnd])) || !redacts(value[prefixEnd:match[1]]) {
+		if !sensitiveKeyPattern.MatchString(decodeJSONKey(value[keyStart:keyEnd])) {
 			continue
 		}
 		result.WriteString(value[last:prefixEnd])
