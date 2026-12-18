@@ -22,7 +22,7 @@ import (
 const (
 	// Must be longer than the polling interval.
 	flagCacheLockTTL      = 30 * time.Second
-	flagCachePollInterval = 3 * time.Second
+	flagCachePollInterval = 5 * time.Second
 	flagCacheInstances    = 2
 )
 

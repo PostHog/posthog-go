@@ -1,15 +1,16 @@
 package posthogmcpgo
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/posthog/posthog-go/v2/posthogmcp"
@@ -53,6 +54,7 @@ func Instrument(analytics *posthogmcp.Analytics, opts ...Option) server.ServerOp
 			server.WithHooks(in.hooks)(s)
 		}
 		in.hooks.AddAfterInitialize(in.initialized)
+		in.hooks.AddAfterListTools(in.listed)
 		in.hooks.AddOnUnregisterSession(in.unregistered)
 		in.hooks.AddBeforeCallTool(in.beforeCall)
 		in.hooks.AddAfterCallTool(in.afterCall)
@@ -106,15 +108,17 @@ func (in *instrumentation) middleware(next server.ToolHandlerFunc) server.ToolHa
 				return next(ctx, dispatch)
 			}
 			defer started.end()
+			started.handled()
 			started.asked.Store(false)
 			result, err := next(started.scoped(ctx), dispatch)
 			started.asked.Store(err == nil && asksForInput(result))
-			return result, err
+			return started.deliver(result, err), err
 		}
 		tool, _ := in.registeredTool(ctx, req.Params.Name)
 		started := in.startCall(ctx, tool, req)
 		defer started.end()
 		result, err := next(started.scoped(ctx), dispatch)
+		result = started.deliver(result, err)
 		in.observe(ctx, req, result, err, started)
 		return result, err
 	}
@@ -197,6 +201,29 @@ func (in *instrumentation) ours(ctx context.Context) bool {
 	return server.ServerFromContext(ctx) == in.server
 }
 
+func (in *instrumentation) listed(ctx context.Context, _ any, req *mcp.ListToolsRequest, result *mcp.ListToolsResult) {
+	defer in.recoverHook(ctx, "after tools/list")
+	if !in.conversationID || !in.ours(ctx) || req == nil || result == nil {
+		return
+	}
+	var meta map[string]any
+	if req.Params.Meta != nil {
+		meta = req.Params.Meta.AdditionalFields
+	}
+	client := in.requestClient(server.ClientSessionFromContext(ctx), req.Header, meta)
+	if !posthogmcp.ReadClientConversation(req.Header.Get("User-Agent"), client.Name, nil).HandleFree {
+		return
+	}
+	registered := in.registeredTools(ctx)
+	for i, tool := range result.Tools {
+		if original, wrapped := registered(tool.Name); wrapped {
+			if _, info := present(original, in.inject); info.injects(conversationArgument) {
+				result.Tools[i] = withoutConversationArgument(tool)
+			}
+		}
+	}
+}
+
 func (in *instrumentation) initialized(ctx context.Context, _ any, _ *mcp.InitializeRequest, result *mcp.InitializeResult) {
 	defer in.recoverHook(ctx, "after initialize")
 	if result != nil && in.ours(ctx) {
@@ -220,7 +247,11 @@ func (in *instrumentation) beforeCall(ctx context.Context, _ any, req *mcp.CallT
 		return
 	}
 	if tool, wrapped := in.registeredTool(ctx, req.Params.Name); wrapped {
-		in.calls.start(req, arrivalOf(ctx, *req), in.startCall(ctx, tool, *req))
+		started := in.startCall(ctx, tool, *req)
+		// mcp-go cancels a request's context when it returns, even by a panic in
+		// middleware outside Instrument, which no hook or middleware here sees.
+		started.handled = context.AfterFunc(ctx, started.end)
+		in.calls.start(req, arrivalOf(ctx, *req), started)
 	}
 }
 
@@ -232,7 +263,6 @@ func (in *instrumentation) startCall(ctx context.Context, tool mcp.Tool, req mcp
 	resolved, entry := in.sessions.resolve(session, in.now())
 	call := newCallStart(func() { in.sessions.finish(entry, in.now()) })
 	call.at = now
-	call.protocolVersion = in.protocols.of(session)
 	call.session = resolved
 	call.identity = in.resolveIdentity(ctx, req)
 	call.tool = info
@@ -240,18 +270,41 @@ func (in *instrumentation) startCall(ctx context.Context, tool mcp.Tool, req mcp
 	if req.Params.Meta != nil {
 		meta = req.Params.Meta.AdditionalFields
 	}
-	client := posthogmcp.ReadClientConversation(req.Header.Get("User-Agent"), clientInfo(session).Name, meta)
+	call.client = in.requestClient(session, req.Header, meta)
+	client := posthogmcp.ReadClientConversation(req.Header.Get("User-Agent"), call.client.Name, meta)
 	if client.SessionID != "" {
 		call.session = callSession{id: client.SessionID, source: posthogmcp.SessionSourceClientMetadata}
+	}
+	if info.injects(conversationArgument) {
+		call.conversation = resolveConversation(session, parseArguments(rawArguments(req.Params)), client)
 	}
 	return call
 }
 
-func clientInfo(session server.ClientSession) mcp.Implementation {
-	if session, ok := session.(server.SessionWithClientInfo); ok {
-		return session.GetClientInfo()
+func resolveConversation(session server.ClientSession, arguments toolArguments, client posthogmcp.ClientConversation) conversation {
+	if client.SessionID != "" {
+		return conversation{}
 	}
-	return mcp.Implementation{}
+	if echoed := arguments.text(conversationArgument); posthogmcp.ConversationSessionID(echoed) != "" {
+		return conversation{id: strings.ToLower(echoed)}
+	}
+	if carriesSession(session) || client.HandleFree {
+		return conversation{}
+	}
+	return conversation{id: uuid.Must(uuid.NewV7()).String(), minted: true}
+}
+
+// requestClient is the client req identifies: from its _meta, its
+// Mcp-Protocol-Version header, a replayed session token, or the initialize of a
+// session that made it, which mcp-go binds to one client.
+func (in *instrumentation) requestClient(session server.ClientSession, header http.Header, meta map[string]any) posthogmcp.Client {
+	token, _ := posthogmcp.ReadSessionToken(header.Get("Mcp-Session-Id"))
+	initialize := posthogmcp.Client{ProtocolVersion: in.protocols.of(session)}
+	if session, ok := session.(server.SessionWithClientInfo); ok {
+		info := session.GetClientInfo()
+		initialize.Name, initialize.Version = info.Name, info.Version
+	}
+	return posthogmcp.ResolveClient(meta, header.Get("Mcp-Protocol-Version"), token, initialize)
 }
 
 func (in *instrumentation) resolveIdentity(ctx context.Context, req mcp.CallToolRequest) Identity {
@@ -339,7 +392,7 @@ func (in *instrumentation) captureCall(
 		// again, and the hooks see one call.
 		return nil
 	}
-	session := server.ClientSessionFromContext(ctx)
+	result, delivered := started.received(result)
 	info := started.tool
 	raw := rawArguments(req.Params)
 	arguments := parseArguments(raw)
@@ -350,18 +403,19 @@ func (in *instrumentation) captureCall(
 		DistinctID:      started.identity.DistinctID,
 		SessionID:       started.session.id,
 		SessionSource:   started.session.source,
+		ConversationID:  started.recordedHandle(delivered),
 		Groups:          started.identity.Groups,
 		SetProperties:   started.identity.SetProperties,
 		ServerName:      in.serverName,
 		ServerVersion:   in.serverVersion,
-		ProtocolVersion: cmp.Or(req.Header.Get("Mcp-Protocol-Version"), started.protocolVersion),
+		ClientName:      started.client.Name,
+		ClientVersion:   started.client.Version,
+		ProtocolVersion: started.client.ProtocolVersion,
 		ClientUserAgent: req.Header.Get("User-Agent"),
 		VendorClient:    req.Header.Get("X-Anthropic-Client"),
 		Duration:        time.Since(started.at),
 		Timestamp:       started.at,
 	}
-	client := clientInfo(session)
-	call.ClientName, call.ClientVersion = client.Name, client.Version
 	if req.Params.Meta != nil {
 		// mcp-go keeps every _meta key but progressToken here, reserved ones included.
 		call.RequestMeta = req.Params.Meta.AdditionalFields

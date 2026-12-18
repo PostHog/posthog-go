@@ -174,7 +174,10 @@ func TestPanicFallbackStackTraceCarriesDebugImages(t *testing.T) {
 
 	// Unparseable panic stack: falls back to the default extractor, which
 	// emits native frames, so the images must come along.
-	stacktrace, images := stackTraceFromDebugStack([]byte("not a panic stack"))
+	stacktrace, images, synthetic := stackTraceFromDebugStack([]byte("not a panic stack"))
+	if !synthetic {
+		t.Error("expected the fallback stack to be reported as synthetic")
+	}
 	if stacktrace == nil || len(stacktrace.Frames) == 0 {
 		t.Fatal("expected fallback frames")
 	}
@@ -185,7 +188,10 @@ func TestPanicFallbackStackTraceCarriesDebugImages(t *testing.T) {
 	// Parseable stack: frames come from the panic text with no addresses, so
 	// no images are attached.
 	goroutineStack := []byte("goroutine 1 [running]:\npanic({0x0, 0x0})\n\t/goroot/src/runtime/panic.go:770 +0x1\nmain.crash(...)\n\t/app/main.go:10 +0x1\nmain.main()\n\t/app/main.go:5 +0x2\n")
-	stacktrace, images = stackTraceFromDebugStack(goroutineStack)
+	stacktrace, images, synthetic = stackTraceFromDebugStack(goroutineStack)
+	if synthetic {
+		t.Error("expected the parsed panic stack not to be synthetic")
+	}
 	if stacktrace == nil || len(stacktrace.Frames) == 0 {
 		t.Fatal("expected parsed frames")
 	}

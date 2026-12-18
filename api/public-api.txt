@@ -20,7 +20,7 @@ const (
 
 	DefaultInterval = 5 * time.Second
 
-	DefaultFeatureFlagsPollingInterval = 5 * time.Minute
+	DefaultFeatureFlagsPollingInterval = 30 * time.Second
 
 	DefaultFeatureFlagRequestTimeout = 3 * time.Second
 
@@ -412,6 +412,8 @@ type Config struct {
 
 	DefaultFeatureFlagsPollingInterval time.Duration
 
+	DisableFeatureFlagsPolling bool
+
 	FeatureFlagRequestTimeout time.Duration
 
 	FeatureFlagRequestMaxRetries *int
@@ -726,8 +728,12 @@ type ExceptionItem struct {
 func (msg ExceptionItem) Validate() error
 
 type ExceptionMechanism struct {
+	Type string `json:"type,omitempty"`
 	Handled *bool `json:"handled,omitempty"`
+	Source string `json:"source,omitempty"`
 	Synthetic *bool `json:"synthetic,omitempty"`
+	ExceptionId *int `json:"exception_id,omitempty"`
+	ParentId *int `json:"parent_id,omitempty"`
 }
 
 type ExceptionStacktrace struct {
@@ -1855,6 +1861,10 @@ const (
 
 FUNCTIONS
 
+func ConversationSessionID(handle string) string
+
+func TransportSessionID(id string) string
+
 func WithCallContext(ctx context.Context, sessionID string, source SessionSource, distinctID string) context.Context
 
 
@@ -1874,6 +1884,14 @@ func (a *Analytics) CaptureToolCall(ctx context.Context, call ToolCall) error
 
 
 func (a *Analytics) CaptureUnknownTool(ctx context.Context, event UnknownTool) error
+
+type Client struct {
+	Name            string
+	Version         string
+	ProtocolVersion string
+}
+
+func ResolveClient(meta map[string]any, protocolHeader string, token SessionToken, initialize Client) Client
 
 type ClientConversation struct {
 	SessionID string
@@ -1950,6 +1968,15 @@ const (
 	SessionSourceTransport SessionSource = "transport"
 	SessionSourceGenerated SessionSource = "generated"
 )
+type SessionToken struct {
+	SessionID       string
+	ClientName      string
+	ClientVersion   string
+	ProtocolVersion string
+}
+
+func ReadSessionToken(value string) (SessionToken, bool)
+
 type ToolCall struct {
 	ToolName string
 	ToolDescription string

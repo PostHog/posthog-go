@@ -2,6 +2,8 @@ package posthogmcpgo
 
 import (
 	"context"
+	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -74,7 +76,7 @@ func TestClientConversationIDs(t *testing.T) {
 		{name: "an other openai id sets the session", userAgent: "openai-mcp/1.0.0 (Codex)", meta: map[string]any{"openai/session": "v1/conv-example-0002"}, wantSession: openAISession, wantSource: "client_metadata"},
 		{name: "a claude.ai id sets the session", userAgent: "Claude-User", meta: map[string]any{"com.anthropic/session": "conv-example-0003"}, wantSession: claudeSession, wantSource: "client_metadata"},
 		{name: "a cursor id sets the session", userAgent: "Cursor/2.0.0", meta: map[string]any{"gen_ai.conversation.id": "conv-example-0004"}, wantSession: cursorSession, wantSource: "client_metadata"},
-		{name: "a key is read only from the client that defines it", userAgent: "example-client/1.0", meta: map[string]any{"sessionId": "019a4f2e-1c3d-7b8a-9e0f-1a2b3c4d5e6f", "openai/session": "v1/conv-example-0001"}, wantSession: generated, wantSource: "generated"},
+		{name: "a key is read only from the client that defines it", userAgent: "example-client/1.0", meta: map[string]any{"sessionId": "019a4f2e-1c3d-7b8a-9e0f-1a2b3c4d5e6f", "openai/session": "v1/conv-example-0001"}, wantSession: "handle", wantSource: "conversation"},
 		{name: "a transport session", userAgent: "example-client/1.0", stateful: true, wantSession: "transport", wantSource: "transport"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -95,8 +97,11 @@ func TestClientConversationIDs(t *testing.T) {
 			switch test.wantSession {
 			case generated:
 				assert.Regexp(t, generatedSessionID, properties["$session_id"])
+			case "handle":
+				handle, _ := properties["$mcp_conversation_id"].(string)
+				assert.Equal(t, posthogmcp.ConversationSessionID(handle), properties["$session_id"])
 			case "transport":
-				assert.Equal(t, deterministicSessionID(c.GetSessionId()), properties["$session_id"])
+				assert.Equal(t, posthogmcp.TransportSessionID(c.GetSessionId()), properties["$session_id"])
 			default:
 				assert.Equal(t, test.wantSession, properties["$session_id"])
 			}
@@ -291,4 +296,71 @@ func TestAHandlerWithNoMatchingCallGetsNoScope(t *testing.T) {
 
 	assert.False(t, scoped, "no call scope rather than another call's")
 	assert.Equal(t, chatGPTSession, queue.onlyToolCall(t)["$session_id"], "the call itself is still captured")
+}
+
+// tokenSessions issues a PostHog session token as every Mcp-Session-Id, as a
+// server in another language behind the same endpoint would.
+type tokenSessions struct{ token string }
+
+func (s tokenSessions) Generate() string             { return s.token }
+func (tokenSessions) Validate(string) (bool, error)  { return false, nil }
+func (tokenSessions) Terminate(string) (bool, error) { return false, nil }
+
+func TestASessionTokenGivesItsSessionAndClient(t *testing.T) {
+	const token = "eyJzaWQiOiJzZXNfeCIsImNuIjoiQ29kZXgiLCJjdiI6IjAuNTAuMCIsInB2IjoiMjAyNS0xMS0yNSJ9"
+	queue := &fakeQueue{}
+	s := newInstrumentedServer(queue, weatherTool(), &weatherHandler{})
+	c := connectHTTPAs(t, s, "example-client/1.0", "", server.WithSessionIdManager(tokenSessions{token}))
+	require.NoError(t, callWithMeta(t, c, nil))
+
+	properties := queue.onlyToolCall(t)
+	assert.Equal(t, "ses_x", properties["$session_id"])
+	assert.Equal(t, "transport", properties["$mcp_session_source"])
+	assert.Equal(t, "Codex", properties["$mcp_client_name"])
+	assert.Equal(t, "0.50.0", properties["$mcp_client_version"])
+	assert.Equal(t, "2025-11-25", properties["$mcp_protocol_version"])
+}
+
+func TestAReplayedTokenKeepsItsClientOnAStatelessServer(t *testing.T) {
+	// {"sid":"ses_x","cn":"Codex","cv":"0.50.0","pv":"2025-06-18"}, with no Mcp-Protocol-Version
+	// header to stand in for the token's protocol version.
+	const token = "eyJzaWQiOiJzZXNfeCIsImNuIjoiQ29kZXgiLCJjdiI6IjAuNTAuMCIsInB2IjoiMjAyNS0wNi0xOCJ9"
+	queue := &fakeQueue{}
+	s := newInstrumentedServer(queue, weatherTool(), &weatherHandler{})
+	httpServer := newStreamableHTTPServer(t, s, server.WithStateLess(true))
+
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, httpServer.URL+"/mcp", strings.NewReader(
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"weather","arguments":{"city":"Melbourne"}}}`))
+	require.NoError(t, err)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	request.Header.Set("Mcp-Session-Id", token)
+	response, err := http.DefaultClient.Do(request)
+	require.NoError(t, err)
+	_ = response.Body.Close()
+	require.Equal(t, http.StatusOK, response.StatusCode)
+
+	properties := queue.onlyToolCall(t)
+	assert.Equal(t, "ses_x", properties["$session_id"])
+	assert.Equal(t, "transport", properties["$mcp_session_source"])
+	assert.Equal(t, "Codex", properties["$mcp_client_name"])
+	assert.Equal(t, "0.50.0", properties["$mcp_client_version"])
+	assert.Equal(t, "2025-06-18", properties["$mcp_protocol_version"])
+}
+
+func TestTheRequestsOwnClientInfoIdentifiesTheClient(t *testing.T) {
+	queue := &fakeQueue{}
+	s := newInstrumentedServer(queue, weatherTool(), &weatherHandler{})
+	c := connectHTTPAs(t, s, "example-client/1.0", "test-client", server.WithStateLess(true))
+	require.NoError(t, callWithMeta(t, c, map[string]any{
+		"io.modelcontextprotocol/clientInfo":      map[string]any{"name": "Visual Studio Code", "version": "1.105.0"},
+		"io.modelcontextprotocol/protocolVersion": "2026-01-01",
+		"vscode.conversationId":                   "3f1c2b7e-8d4a-4c6b-9a1e-5f2d7c8b9a0e",
+	}))
+
+	properties := queue.onlyToolCall(t)
+	assert.Equal(t, "Visual Studio Code", properties["$mcp_client_name"])
+	assert.Equal(t, "1.105.0", properties["$mcp_client_version"])
+	assert.Equal(t, "2026-01-01", properties["$mcp_protocol_version"], "the request's own version outranks the Mcp-Protocol-Version header")
+	assert.Equal(t, vsCodeSession, properties["$session_id"])
 }

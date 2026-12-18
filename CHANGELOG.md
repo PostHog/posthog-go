@@ -1,5 +1,53 @@
 ## Unreleased
 
+## 2.23.0
+
+### Minor Changes
+
+- c166aa2: Local evaluation now reloads flag definitions every 30 seconds by default, and `DefaultFeatureFlagsPollingInterval` is now `30 * time.Second`. Any other interval below 5 seconds, including a negative one, is raised to 5 seconds with a warning, as is a delay below 5 seconds returned by `NextFeatureFlagsPollingTick` (warned once). Set the new `Config.DisableFeatureFlagsPolling` to turn automatic polling off. Definitions still load once at startup and on `ReloadFeatureFlags`, and no polling timer runs, even after a failed load. Zero still means the default. With polling disabled, the client logs a warning at startup saying definitions refresh only through `ReloadFeatureFlags`, and if the initial load fails, flag reads retry it in the background, waiting 5 seconds after the first failure and doubling up to 60 seconds, until a load succeeds.
+  
+  **Breaking changes:**
+  
+  - The default polling interval drops from 5 minutes to 30 seconds, so clients that don't set `Config.DefaultFeatureFlagsPollingInterval` fetch definitions 10 times as often. Definition requests are billed, so this raises billed requests from about 8,640 to about 86,400 per instance per month. To keep the old interval, set it to `5 * time.Minute`.
+  - A negative `Config.DefaultFeatureFlagsPollingInterval` used to fetch definitions continuously. It now polls every 5 seconds and logs a warning. Use `Config.DisableFeatureFlagsPolling` to turn polling off.
+  - A positive interval below 5 seconds, or a `NextFeatureFlagsPollingTick` result below 5 seconds, used to poll at that rate. It now polls every 5 seconds and logs a warning.
+
+## 2.22.0
+
+### Minor Changes
+
+- 4c2ab6a: Exception events carry the metadata PostHog uses to link and label them. `ExceptionMechanism` gains `Type`, `Source`, `ExceptionId` and `ParentId`. `Enqueue` gives every `$exception_list` entry a mechanism with `exception_id`, and every later entry a `parent_id` and the type `chained`, reading an unlinked list as a chain, outermost first. A list whose own IDs form a valid tree keeps them and is sent depth first. An event sends at most 50 entries, the first ones in that order. `NewDefaultException` sends `$exception_level` `error` and a `generic`, handled, synthetic mechanism. The slog handler sends `$exception_source` `go.slog`, `$exception_level` from the record's level (`warning` for `slog.LevelWarn`) and a `logger`, handled mechanism; these two properties win over the ones `WithPropertiesFn` returns. The panic middleware's `$exception_source` changes from `panic` to `go.http_recover_middleware`, so update any insight or alert that filters on `panic`; it also sends `$exception_level` `error` and a `middleware`, unhandled mechanism.
+
+## 2.21.3
+
+### Patch Changes
+
+- 3a2d582: `posthogmcp` no longer keeps a credential that a long `$mcp_intent` ran past both bounded scan cuts. A credential's JSON array (`{"token":["hunter2",true,...]}`) whose cuts land inside a later `true`, `false`, `null` or negative number is redacted again, as it was before the bounded scan. A JWT crossing the cut is dropped from the kept text, like a URL whose user info runs past it. In an input_required message, a card number glued to such a word is no longer kept in part, and a URL whose user info the message limit cuts is dropped.
+
+## 2.21.2
+
+### Patch Changes
+
+- 2e8c0ae: Read dates without an offset, and relative date lookbacks, in the project's timezone during local feature flag evaluation. The definitions feed names the project's timezone in its top-level `timezone` field, which the SDK keeps with the definitions and through the external definition cache. A missing, malformed, or unresolvable timezone leaves dates read in UTC as before, and a wall-clock time skipped by a daylight saving transition is left to the flags service.
+
+## 2.21.1
+
+### Patch Changes
+
+- 10feb9b: Fix `posthogmcpgo` never rotating a stdio or in-process session's `$session_id` after tool handler middleware registered before `Instrument` panics. The call now ends when its request returns, so the session expires after 30 minutes of inactivity as usual.
+
+## 2.21.0
+
+### Minor Changes
+
+- ffa5888: posthogmcpgo: anchor stateless conversations with a `conversation_id` handle, as posthogmcpsdk does, so one agent conversation over stateless streamable HTTP stays in one `$session_id`. With default options, every tool's `tools/list` entry gains an optional `conversation_id` argument on every transport (ChatGPT's listing omits it), and a stateless call that has no client conversation id, handle or transport session gets a final `{"conversation_id":"<handle>"}` text block in its result. This changes your published tool definitions; if your server is listed in the Claude directory, it may be re-reviewed. Turn it off with `WithConversationID(false)`. ChatGPT, which names its conversation in `_meta`, is advertised no `conversation_id` and minted no handle. Core `posthogmcp` also adds `ConversationSessionID`, which derives the canonical `$session_id` from a UUIDv7 handle.
+
+## 2.20.0
+
+### Minor Changes
+
+- e89a367: posthogmcp: `ReadSessionToken`, `TransportSessionID` and `ResolveClient` read PostHog session tokens and a request's own client identity. Both MCP adapters now give a replayed PostHog session token's session unchanged, and identify the client from the request's `_meta`, then the `MCP-Protocol-Version` header and a replayed session token, before `initialize`. posthogmcpsdk no longer reports go-sdk's synthesized `2025-03-26` protocol version for a stateless call with no handshake, and on go-sdk v1.8 stateless servers a replayed `Mcp-Session-Id` now gives a transport session. posthogmcpgo starts a new one-client session when a call arrives 30 minutes or more after the last one ended (was: more than).
+
 ## 2.19.0
 
 ### Minor Changes

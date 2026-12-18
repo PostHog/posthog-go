@@ -240,10 +240,11 @@ func TestDisablePausesFlagDefinitionPolling(t *testing.T) {
 	defer server.Close()
 
 	client, err := NewWithConfig("test-api-key", Config{
-		Endpoint:                    server.URL,
-		SecretKey:                   "phs_test",
-		Logger:                      testLogger{},
-		NextFeatureFlagsPollingTick: func() time.Duration { return 5 * time.Millisecond },
+		Endpoint:                       server.URL,
+		SecretKey:                      "phs_test",
+		Logger:                         testLogger{},
+		NextFeatureFlagsPollingTick:    func() time.Duration { return 5 * time.Millisecond },
+		minFeatureFlagsPollingInterval: time.Millisecond,
 	})
 	require.NoError(t, err)
 	defer client.Close()
@@ -310,10 +311,11 @@ func TestEnableReloadsFlagDefinitionsWhenAPollWasSkipped(t *testing.T) {
 	var tick atomic.Int64
 	tick.Store(int64(5 * time.Millisecond))
 	client, err := NewWithConfig("test-api-key", Config{
-		Endpoint:                    server.URL,
-		SecretKey:                   "phs_test",
-		Logger:                      testLogger{},
-		NextFeatureFlagsPollingTick: func() time.Duration { return time.Duration(tick.Load()) },
+		Endpoint:                       server.URL,
+		SecretKey:                      "phs_test",
+		Logger:                         testLogger{},
+		NextFeatureFlagsPollingTick:    func() time.Duration { return time.Duration(tick.Load()) },
+		minFeatureFlagsPollingInterval: time.Millisecond,
 	})
 	require.NoError(t, err)
 	defer client.Close()

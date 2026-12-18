@@ -85,6 +85,7 @@ func TestFlagDefinitionCacheWithoutSecretKeyRefresh(t *testing.T) {
 			config := Config{}
 			if mode == "poll" {
 				config.NextFeatureFlagsPollingTick = func() time.Duration { return 10 * time.Millisecond }
+				config.minFeatureFlagsPollingInterval = time.Millisecond
 			}
 			cli, requests := newProviderOnlyTestClient(t, provider, config)
 			payload := FeatureFlagPayload{Key: "cached-flag", DistinctId: "user-1", OnlyEvaluateLocally: true, SendFeatureFlagEvents: Ptr(false)}

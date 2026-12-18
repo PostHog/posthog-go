@@ -188,6 +188,21 @@ func TestCaptureInputRequiredRedactsRequests(t *testing.T) {
 			absent: []string{"ada.l"},
 		},
 		{
+			name:    "a card glued to a url whose end is out of reach",
+			request: elicitation(map[string]any{"message": "4111 1111 1111 1111.https://u:" + strings.Repeat("x", 3_100) + "@h/"}),
+			absent:  []string{"4111 1111 1111"},
+		},
+		{
+			name:    "a card glued to a jwt whose end is out of reach",
+			request: elicitation(map[string]any{"message": "4111 1111 1111 1111.eyJhbGciOiJIUzI1NiJ9.0" + strings.Repeat("A", 3_100) + ".signature1"}),
+			absent:  []string{"4111 1111 1111"},
+		},
+		{
+			name:    "a quoted encoded url cut inside its host",
+			request: elicitation(map[string]any{"message": `see "https%3A%2F%2Fada%3Ahunter2%40` + strings.Repeat("h", 2_100) + `%2F" then ` + strings.Repeat("prose ", 300)}),
+			absent:  []string{"hunter2"},
+		},
+		{
 			name:    "a method longer than the limit",
 			request: map[string]any{"method": strings.Repeat("m", 300)},
 			want:    map[string]any{"method": strings.Repeat("m", 253) + "..."},

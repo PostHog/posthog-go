@@ -582,8 +582,10 @@ func TestBeforeSendDoesNotMutateOriginalExceptionData(t *testing.T) {
 		Type:  "RuntimeError",
 		Value: "boom",
 		Mechanism: &ExceptionMechanism{
-			Handled:   &handled,
-			Synthetic: &synthetic,
+			Handled:     &handled,
+			Synthetic:   &synthetic,
+			ExceptionId: Ptr(0),
+			ParentId:    Ptr(0),
 		},
 		Stacktrace: &ExceptionStacktrace{
 			Type: "raw",
@@ -608,6 +610,8 @@ func TestBeforeSendDoesNotMutateOriginalExceptionData(t *testing.T) {
 			exception.ExceptionList[0].Value = "changed"
 			*exception.ExceptionList[0].Mechanism.Handled = false
 			*exception.ExceptionList[0].Mechanism.Synthetic = true
+			*exception.ExceptionList[0].Mechanism.ExceptionId = 7
+			*exception.ExceptionList[0].Mechanism.ParentId = 7
 			exception.ExceptionList[0].Stacktrace.Type = "hook"
 			exception.ExceptionList[0].Stacktrace.Frames[0].Filename = "hook.go"
 			exception.ExceptionList[0].Stacktrace.Frames[0].LineNo = 2
@@ -636,6 +640,8 @@ func TestBeforeSendDoesNotMutateOriginalExceptionData(t *testing.T) {
 	require.Equal(t, "boom", originalList[0].Value)
 	require.True(t, *originalList[0].Mechanism.Handled)
 	require.False(t, *originalList[0].Mechanism.Synthetic)
+	require.Equal(t, 0, *originalList[0].Mechanism.ExceptionId)
+	require.Equal(t, 0, *originalList[0].Mechanism.ParentId)
 	require.Equal(t, "raw", originalList[0].Stacktrace.Type)
 	require.Equal(t, "original.go", originalList[0].Stacktrace.Frames[0].Filename)
 	require.Equal(t, 1, originalList[0].Stacktrace.Frames[0].LineNo)

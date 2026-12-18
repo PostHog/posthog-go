@@ -62,10 +62,7 @@ func redactKnownSecrets(value string) string {
 }
 
 // boundedRunes is sanitize over no more of value than limit and a margin, cut to
-// limit. A match split by the cut at limit is whole in the longer scan, and one
-// split by the cut at the margin lies past the shorter scan, so what the two have
-// in common holds neither. A credential that only its own end would show, and
-// whose end no scan reaches, is dropped with the rest of its word.
+// limit, as keptByBothScans says.
 func boundedRunes(value string, limit int, sanitize func(string) string) string {
 	if isBinaryBlob(value) {
 		return binaryRedactedValue
@@ -74,11 +71,26 @@ func boundedRunes(value string, limit int, sanitize func(string) string) string 
 	if len(head) == len(value) {
 		return truncateRunes(sanitize(value), limit)
 	}
-	if start, open := unfinishedCredential(value, len(head)); open && start < len(prefixRunes(value, limit)) {
-		return truncateRunes(sanitize(head[:start])+redactedValue+truncationSuffix, limit)
+	return truncateRunes(keptByBothScans(value, head, prefixRunes(value, limit), sanitize)+truncationSuffix, limit)
+}
+
+// keptByBothScans is what sanitize keeps of value when head and atLimit, two
+// prefixes of it, are scanned instead of the whole. A match split by the cut at
+// atLimit is whole in the longer scan, and one split by the cut at head lies past
+// the shorter scan, so what the two have in common holds neither. That holds only
+// for a match no longer than the margin between the cuts. A credential that only
+// its own end shows, and whose word starts inside atLimit and runs past head, is
+// dropped with the rest of its word. The text before that word is compared
+// with both scans too, so a match crossing into the word, or one that only
+// the cut at atLimit ends, drops as well.
+// What is kept can still end inside a URL authority that only the shorter scan
+// shows open, so withoutOpenURLAuthority reads the kept text too.
+func keptByBothScans(value, head, atLimit string, sanitize func(string) string) string {
+	kept := commonPrefix(sanitize(head), sanitize(atLimit))
+	if start, open := unfinishedCredential(value, len(head)); open && start < len(atLimit) {
+		return withoutOpenURLAuthority(commonPrefix(kept, sanitize(head[:start]))) + redactedValue
 	}
-	kept := commonPrefix(sanitize(head), sanitize(prefixRunes(value, limit)))
-	return truncateRunes(kept+truncationSuffix, limit)
+	return withoutOpenURLAuthority(kept)
 }
 
 // unfinishedCredential reports where the word running past end starts, and

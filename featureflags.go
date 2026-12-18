@@ -266,6 +266,10 @@ type flagsState struct {
 	// minimalFlagCalledEvents is the server-controlled gate for minimal
 	// $feature_flag_called events, cached from the local-evaluation payload.
 	minimalFlagCalledEvents bool
+	// projectLocation is the project's timezone for reading dates without an
+	// offset. It is UTC when the definitions feed has no timezone this runtime
+	// can resolve.
+	projectLocation *time.Location
 	// definitions is the payload these fields were decoded from, republished to the
 	// cache provider on 304 responses.
 	definitions json.RawMessage
@@ -273,6 +277,15 @@ type flagsState struct {
 	// JSON null aggregation_group_type_index, which target the person even on a flag
 	// aggregated by a group.
 	personConditions map[string]map[int]struct{}
+}
+
+// dateContext returns the effective timezone and clock for reading dates in this
+// definitions snapshot.
+func (state *flagsState) dateContext() dateContext {
+	if state == nil {
+		return dateContext{location: time.UTC}
+	}
+	return dateContext{location: state.projectLocation}
 }
 
 // conditionAggregation returns the group type index a flag's condition aggregates on, nil
@@ -302,6 +315,14 @@ type FeatureFlagsPoller struct {
 	paused      atomic.Bool
 	skippedPoll atomic.Bool
 	resume      chan struct{}
+	// While polling is disabled and no definitions have loaded, reads send on
+	// loadRetry to retry the load on the polling goroutine once nextLoadRetryAt
+	// has passed. It keeps time.Now's monotonic reading, so wall clock steps
+	// do not delay retries.
+	loadRetry         chan struct{}
+	nextLoadRetryAt   atomic.Pointer[time.Time]
+	definitionsLoaded atomic.Bool
+	now               func() time.Time
 	// startOnce runs either the polling goroutine or, when shutdown comes
 	// first, the shutdown that goroutine would have done.
 	startOnce sync.Once
@@ -325,8 +346,9 @@ type FeatureFlagsPoller struct {
 	// Logger receives poller warnings and errors.
 	Logger Logger
 	// Endpoint is the PostHog API host used by the poller.
-	Endpoint      string
-	http          http.Client
+	Endpoint string
+	http     http.Client
+	// nextPollTick is nil when automatic polling is disabled.
 	nextPollTick  func() time.Duration
 	flagTimeout   time.Duration
 	decider       decider
@@ -908,7 +930,7 @@ func newFeatureFlagsPoller(
 	logger Logger,
 	endpoint string,
 	httpClient http.Client,
-	pollingInterval time.Duration,
+	// nextPollTick returns the delay before each automatic poll; nil disables polling.
 	nextPollTick func() time.Duration,
 	flagTimeout time.Duration,
 	decider decider,
@@ -916,7 +938,7 @@ func newFeatureFlagsPoller(
 	cacheProvider FlagDefinitionCacheProvider,
 ) (*FeatureFlagsPoller, error) {
 	poller, err := newStoppedFeatureFlagsPoller(projectApiKey, personalApiKey, logger, endpoint, httpClient,
-		pollingInterval, nextPollTick, flagTimeout, decider, disableGeoIP, cacheProvider)
+		nextPollTick, flagTimeout, decider, disableGeoIP, cacheProvider)
 	if err != nil {
 		return nil, err
 	}
@@ -931,7 +953,6 @@ func newStoppedFeatureFlagsPoller(
 	logger Logger,
 	endpoint string,
 	httpClient http.Client,
-	pollingInterval time.Duration,
 	nextPollTick func() time.Duration,
 	flagTimeout time.Duration,
 	decider decider,
@@ -944,10 +965,6 @@ func newStoppedFeatureFlagsPoller(
 		return nil, fmt.Errorf("creating local evaluation URL - %w", err)
 	}
 
-	if nextPollTick == nil {
-		nextPollTick = func() time.Duration { return pollingInterval }
-	}
-
 	ctx, cancel := context.WithCancel(context.Background())
 	poller := FeatureFlagsPoller{
 		firstFeatureFlagRequestFinished: make(chan bool),
@@ -955,6 +972,7 @@ func newStoppedFeatureFlagsPoller(
 		shutdownDone:                    make(chan bool),
 		forceReload:                     make(chan reloadRequest),
 		resume:                          make(chan struct{}, 1),
+		loadRetry:                       make(chan struct{}, 1),
 		ctx:                             ctx,
 		cancel:                          cancel,
 		personalApiKey:                  personalApiKey,
@@ -983,32 +1001,58 @@ func (poller *FeatureFlagsPoller) start() {
 func (poller *FeatureFlagsPoller) run() {
 	defer close(poller.shutdownDone)
 
-	_ = poller.fetchNewFeatureFlags()
+	failedLoads := 0
+	// fetch loads definitions and, while polling is disabled, schedules the
+	// next read-triggered retry after a failed load.
+	fetch := func() error {
+		err := poller.fetchNewFeatureFlags()
+		if poller.nextPollTick == nil && !poller.definitionsLoaded.Load() {
+			failedLoads++
+			next := poller.clock().Add(loadRetryBackoff(failedLoads))
+			poller.nextLoadRetryAt.Store(&next)
+		}
+		return err
+	}
+
+	_ = fetch()
 	close(poller.firstFeatureFlagRequestFinished)
 
 	var timer *time.Timer
+	stopTimer := func() {
+		if timer != nil {
+			timer.Stop()
+			timer = nil
+		}
+	}
 	for {
-		if timer == nil {
-			timer = time.NewTimer(poller.nextPollTick())
+		var tick <-chan time.Time
+		if poller.nextPollTick != nil {
+			if timer == nil {
+				timer = time.NewTimer(poller.nextPollTick())
+			}
+			tick = timer.C
 		}
 		select {
 		case <-poller.shutdown:
-			timer.Stop()
+			stopTimer()
 			poller.shutdownCacheProvider(poller.shutdownCtx)
 			return
 		case req := <-poller.forceReload:
-			timer.Stop()
-			timer = nil
-			req.finish(poller.fetchNewFeatureFlags())
+			stopTimer()
+			req.finish(fetch())
+		case <-poller.loadRetry:
+			// Rechecked because a read may queue a signal while a load is running.
+			if poller.loadRetryDue() && !poller.paused.Load() {
+				_ = fetch()
+			}
 		case <-poller.resume:
 			// Keep the running timer unless a poll was skipped, so frequent
 			// Disable/Enable calls cannot keep postponing the next poll.
 			if !poller.paused.Load() && poller.skippedPoll.Swap(false) {
-				timer.Stop()
-				timer = nil
+				stopTimer()
 				_ = poller.fetchNewFeatureFlags()
 			}
-		case <-timer.C:
+		case <-tick:
 			timer = nil
 			if poller.paused.Load() {
 				poller.skippedPoll.Store(true)
@@ -1016,6 +1060,52 @@ func (poller *FeatureFlagsPoller) run() {
 				_ = poller.fetchNewFeatureFlags()
 			}
 		}
+	}
+}
+
+// loadRetryBackoff is the wait after the given number of failed loads before
+// a read retries: 5s, doubling, at most 60s.
+func loadRetryBackoff(failedLoads int) time.Duration {
+	const maxBackoff = 60 * time.Second
+	backoff := 5 * time.Second
+	for i := 1; i < failedLoads && backoff < maxBackoff; i++ {
+		backoff *= 2
+	}
+	return min(backoff, maxBackoff)
+}
+
+// loadRetryDue reports whether polling is disabled, no definitions have loaded
+// yet, and the retry backoff has passed.
+func (poller *FeatureFlagsPoller) loadRetryDue() bool {
+	if poller.nextPollTick != nil || poller.definitionsLoaded.Load() {
+		return false
+	}
+	next := poller.nextLoadRetryAt.Load()
+	return next == nil || !poller.clock().Before(*next)
+}
+
+// clock returns the current time; pollers built without a clock use time.Now.
+func (poller *FeatureFlagsPoller) clock() time.Time {
+	if poller.now == nil {
+		return time.Now()
+	}
+	return poller.now()
+}
+
+// retryFailedLoad asks the polling goroutine to retry a failed load when one is
+// due, without waiting for it. Reads call it while polling is disabled.
+func (poller *FeatureFlagsPoller) retryFailedLoad() {
+	select {
+	case <-poller.firstFeatureFlagRequestFinished:
+	default:
+		return
+	}
+	if !poller.loadRetryDue() {
+		return
+	}
+	select {
+	case poller.loadRetry <- struct{}{}:
+	default:
 	}
 }
 
@@ -1112,6 +1202,9 @@ type flagDefinitions struct {
 	FeatureFlagsResponse
 	// Only 2 enables explicit matching; missing and unknown versions stay legacy.
 	PropertyMatchingVersion int `json:"property_matching_version"`
+	// Timezone is the raw top-level project timezone. Decoding it separately keeps
+	// non-string values from failing the load.
+	Timezone json.RawMessage `json:"timezone"`
 	// personConditions is flagsState.personConditions.
 	personConditions map[string]map[int]struct{}
 }
@@ -1207,10 +1300,12 @@ func (poller *FeatureFlagsPoller) applyFlagDefinitions(data json.RawMessage, dec
 		flagsEtag:               etag,
 		minimalFlagCalledEvents: decoded.MinimalFlagCalledEvents,
 		propertyMatchingVersion: decoded.PropertyMatchingVersion,
+		projectLocation:         parseProjectTimezone(decoded.Timezone),
 		definitions:             data,
 		personConditions:        decoded.personConditions,
 	}
 	poller.state.Store(state)
+	poller.definitionsLoaded.Store(true)
 	poller.warnAboutUnresolvableFlags(state)
 }
 
@@ -1901,6 +1996,7 @@ func (poller *FeatureFlagsPoller) getFeatureFlag(flagConfig FeatureFlagPayload) 
 // Select the flag and its matching context from one immutable definitions snapshot.
 func (poller *FeatureFlagsPoller) getFeatureFlagWithState(flagConfig FeatureFlagPayload) (FeatureFlag, *flagsState, error) {
 	<-poller.firstFeatureFlagRequestFinished
+	poller.retryFailedLoad()
 	state := poller.state.Load()
 	if state == nil || state.flagsByKey == nil {
 		return FeatureFlag{}, state, errors.New("flags were not successfully fetched yet")
@@ -2432,7 +2528,7 @@ func (poller *FeatureFlagsPoller) isConditionMatch(
 				if !conditionFilterUsesKnownAbsent(prop.Type, aggregationGroupTypeIndex) {
 					filterKnownAbsent = nil
 				}
-				isMatch, err = matchPropertyWithKnownAbsent(prop, properties, filterKnownAbsent, state.propertyMatchingVersion)
+				isMatch, err = matchPropertyWithKnownAbsentInContext(prop, properties, filterKnownAbsent, state.dateContext(), state.propertyMatchingVersion)
 			}
 
 			if err != nil {
@@ -2536,7 +2632,7 @@ func isIndexlessGroupFilterInPersonCondition(property FlagProperty, aggregationG
 // known-absent keys whatever the condition aggregates on, as the flags service routes
 // it in PropertyContext::resolve_for_filter.
 func (inputs *flagEvaluationInputs) matchPersonFilter(property FlagProperty, state *flagsState) (bool, error) {
-	return matchPropertyWithKnownAbsent(property, inputs.personPropertiesWithDistinctId(), inputs.knownAbsent.personSet(), state.propertyMatchingVersion)
+	return matchPropertyWithKnownAbsentInContext(property, inputs.personPropertiesWithDistinctId(), inputs.knownAbsent.personSet(), state.dateContext(), state.propertyMatchingVersion)
 }
 
 // matchGroupFilterOfOtherGroupType matches a group filter against the properties and
@@ -2550,7 +2646,7 @@ func (inputs *flagEvaluationInputs) matchGroupFilterOfOtherGroupType(property Fl
 		if inputs.hasGroupContext() {
 			return false, nil
 		}
-		return matchPropertyWithKnownAbsent(property, nil, propertyKeySet{property.Key: {}}, state.propertyMatchingVersion)
+		return matchPropertyWithKnownAbsentInContext(property, nil, propertyKeySet{property.Key: {}}, state.dateContext(), state.propertyMatchingVersion)
 	}
 	properties := inputs.groupProperties[groupType]
 	knownAbsent := inputs.knownAbsent.groupSet(groupType)
@@ -2568,7 +2664,7 @@ func (inputs *flagEvaluationInputs) matchGroupFilterOfOtherGroupType(property Fl
 			knownAbsent = propertyKeySet{property.Key: {}}
 		}
 	}
-	return matchPropertyWithKnownAbsent(property, properties, knownAbsent, state.propertyMatchingVersion)
+	return matchPropertyWithKnownAbsentInContext(property, properties, knownAbsent, state.dateContext(), state.propertyMatchingVersion)
 }
 
 // hasGroupContext reports a usable group key, or a group property other than an
@@ -2608,6 +2704,12 @@ func matchProperty(property FlagProperty, properties Properties, matchingVersion
 // matchPropertyWithKnownAbsent matches property like matchProperty, except that a key in
 // knownAbsent is absent even when properties has a value for it.
 func matchPropertyWithKnownAbsent(property FlagProperty, properties Properties, knownAbsent propertyKeySet, matchingVersions ...int) (bool, error) {
+	return matchPropertyWithKnownAbsentInContext(property, properties, knownAbsent, dateContext{location: time.UTC}, matchingVersions...)
+}
+
+// matchPropertyWithKnownAbsentInContext matches property like
+// matchPropertyWithKnownAbsent, reading dates in the effective timezone of ctx.
+func matchPropertyWithKnownAbsentInContext(property FlagProperty, properties Properties, knownAbsent propertyKeySet, ctx dateContext, matchingVersions ...int) (bool, error) {
 	if typeErr := propertyFilterTypeError(property); typeErr != nil {
 		return false, typeErr
 	}
@@ -2625,14 +2727,29 @@ func matchPropertyWithKnownAbsent(property FlagProperty, properties Properties, 
 		// compiling or validating a present condition value.
 		return knownAbsentPropertyMatch(property.Operator), nil
 	}
-	matched, err := matchPropertyValue(property, properties, matchingVersions...)
+	matched, err := matchPropertyValueInContext(property, properties, ctx, matchingVersions...)
 	// An unusable filter outranks missing context, so check the filter before blaming the context.
 	if inconclusiveErr, ok := err.(*InconclusiveMatchError); ok && inconclusiveErr.Reason == UnresolvedFlagReasonMissingContext {
 		if filterErr := filterDefinitionError(property, matchingVersions...); filterErr != nil {
 			return false, filterErr
 		}
+		if dateErr := dateConditionDefinitionError(property, ctx); dateErr != nil {
+			return false, dateErr
+		}
 	}
 	return matched, err
+}
+
+// dateConditionDefinitionError reports a date condition that cannot be read in the
+// effective timezone, so it outranks missing context from a property value.
+func dateConditionDefinitionError(property FlagProperty, ctx dateContext) *InconclusiveMatchError {
+	if property.Operator != "is_date_before" && property.Operator != "is_date_after" {
+		return nil
+	}
+	if _, err := validateDatesInContext(property.Value, ctx); err != nil {
+		return &InconclusiveMatchError{msg: "Can't read date condition locally: " + err.Error(), Reason: UnresolvedFlagReasonUnsupportedDefinition}
+	}
+	return nil
 }
 
 // propertyOperators lists the operators matchPropertyValue handles. An operator missing
@@ -2707,6 +2824,10 @@ func exactFilterAlwaysAmbiguous(value interface{}, matchingVersions ...int) bool
 }
 
 func matchPropertyValue(property FlagProperty, properties Properties, matchingVersions ...int) (bool, error) {
+	return matchPropertyValueInContext(property, properties, dateContext{location: time.UTC}, matchingVersions...)
+}
+
+func matchPropertyValueInContext(property FlagProperty, properties Properties, ctx dateContext, matchingVersions ...int) (bool, error) {
 	key := property.Key
 	operator := property.Operator
 	value := property.Value
@@ -2827,14 +2948,14 @@ func matchPropertyValue(property FlagProperty, properties Properties, matchingVe
 	}
 
 	if operator == "is_date_before" || operator == "is_date_after" {
-		overrideTime, err := validateDates(override_value)
+		valueTime, err := validateDatesInContext(value, ctx)
 		if err != nil {
-			return false, err
+			return false, &InconclusiveMatchError{msg: "Can't read date condition locally: " + err.Error(), Reason: UnresolvedFlagReasonUnsupportedDefinition}
 		}
 
-		valueTime, err := validateDates(value)
+		overrideTime, err := validateDatesInContext(override_value, ctx)
 		if err != nil {
-			return false, err
+			return false, &InconclusiveMatchError{msg: "Can't read date property locally: " + err.Error(), Reason: UnresolvedFlagReasonMissingContext}
 		}
 
 		if operator == "is_date_before" {
@@ -2982,13 +3103,13 @@ func validateOrderable(firstValue interface{}, secondValue interface{}) (float64
 	return convertedFirstValue, convertedSecondValue, nil
 }
 
-func validateDates(value interface{}) (time.Time, error) {
+func validateDatesInContext(value interface{}, ctx dateContext) (time.Time, error) {
 	dateStr, ok := value.(string)
 	if !ok {
 		return time.Time{}, errors.New("date comparison requires string values")
 	}
 
-	parsedTime, err := parseDate(dateStr)
+	parsedTime, err := parseDateInContext(dateStr, ctx)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -2996,72 +3117,15 @@ func validateDates(value interface{}) (time.Time, error) {
 	return parsedTime, nil
 }
 
-// parseDate parses a date string which can be in various ISO 8601 formats or relative format (e.g., "-7d")
-// Supported formats:
-// - RFC3339 with fractional seconds and timezone offsets: "2020-01-01T10:00:00.123Z", "2020-01-01T10:00:00.123+05:30"
-// - RFC3339: "2020-01-01T10:00:00Z" or "2020-01-01T10:00:00+00:00"
-// - Date only: "2020-01-01"
-// - DateTime without timezone: "2020-01-01T10:00:00"
-// - Relative: "-7d", "1h", etc.
+// parseDate parses a date in UTC. Local evaluation uses parseDateInContext with
+// the project's timezone.
 func parseDate(dateStr string) (time.Time, error) {
-	formats := []string{
-		time.RFC3339Nano,      // Handles: fractional seconds, timezone offsets, and Z (e.g., 2024-01-15T10:30:00.123Z, 2024-01-15T10:30:00+05:30)
-		time.RFC3339,          // Handles: basic RFC3339 without fractional seconds (e.g., 2024-01-15T10:30:00Z)
-		time.DateOnly,         // Handles: date-only format (e.g., 2024-01-15)
-		time.DateTime,         // Handles: datetime with space separator (e.g., 2024-01-15 10:30:00)
-		"2006-01-02T15:04:05", // Handles: datetime without timezone (e.g., 2024-01-15T10:30:05)
-	}
-
-	for _, format := range formats {
-		t, err := time.Parse(format, dateStr)
-		if err == nil {
-			return t, nil
-		}
-	}
-
-	relativeTime, relErr := parseRelativeDate(dateStr)
-	if relErr == nil {
-		return relativeTime, nil
-	}
-
-	return time.Time{}, errors.New("invalid date format, must be ISO 8601 or relative format (e.g., '-7d')")
+	return parseDateInContext(dateStr, dateContext{location: time.UTC})
 }
 
-// parseRelativeDate parses relative date format (e.g., "-1d" or "1d" for 1 day ago).
-// Always produces a date in the past.
+// parseRelativeDate parses a relative date lookback in UTC.
 func parseRelativeDate(dateStr string) (time.Time, error) {
-	matches := relativeDateRegex.FindStringSubmatch(dateStr)
-	if matches == nil {
-		return time.Time{}, errors.New("invalid relative date format")
-	}
-
-	number, err := strconv.Atoi(matches[1])
-	if err != nil {
-		return time.Time{}, errors.New("invalid number in relative date")
-	}
-
-	// Avoid overflow or overly large date ranges
-	if number >= 10000 {
-		return time.Time{}, errors.New("relative date number too large (must be < 10000)")
-	}
-
-	interval := matches[2]
-	now := time.Now()
-
-	switch interval {
-	case "h":
-		return now.Add(-time.Duration(number) * time.Hour), nil
-	case "d":
-		return now.AddDate(0, 0, -number), nil
-	case "w":
-		return now.AddDate(0, 0, -number*7), nil
-	case "m":
-		return subtractMonths(now, number), nil
-	case "y":
-		return subtractYears(now, number), nil
-	default:
-		return time.Time{}, errors.New("invalid interval in relative date")
-	}
+	return parseRelativeDateInContext(dateStr, dateContext{location: time.UTC})
 }
 
 // subtractMonths steps back one month at a time and clamps the day after every
@@ -3894,6 +3958,7 @@ func (poller *FeatureFlagsPoller) GetFeatureFlags() ([]FeatureFlag, error) {
 func (poller *FeatureFlagsPoller) getLoadedState() (*flagsState, error) {
 	// When channel is open this will block. When channel is closed it will immediately exit.
 	<-poller.firstFeatureFlagRequestFinished
+	poller.retryFailedLoad()
 
 	// Lock-free read of state
 	state := poller.state.Load()
@@ -4197,6 +4262,7 @@ func (poller *FeatureFlagsPoller) getFeatureFlagVariantsWithFallback(distinctId 
 		}
 	} else {
 		// Capture's default path must not block on the initial definitions request.
+		poller.retryFailedLoad()
 		state = poller.getState()
 	}
 	var flags []FeatureFlag

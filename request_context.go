@@ -162,8 +162,10 @@ func WithCaptureTracingHeaders(enabled bool) RequestContextOption {
 
 // WithCapturePanics configures request context middleware to capture downstream panics as
 // PostHog exception events using client, then re-panic with the original value.
-// Captured panic events set $exception_source to "panic" and $response_status_code to the
-// written 4xx/5xx status, or 500 when no error status was written yet.
+// Captured panic events set $exception_source to "go.http_recover_middleware",
+// $exception_level to "error", a "middleware" mechanism with handled false, and
+// $response_status_code to the written 4xx/5xx status, or 500 when no error status was
+// written yet.
 func WithCapturePanics(client EnqueueClient) RequestContextOption {
 	return func(options *RequestContextOptions) {
 		options.CapturePanics = client != nil
@@ -591,14 +593,18 @@ func capturePanic(ctx context.Context, client EnqueueClient, panicValue interfac
 		statusCode = http.StatusInternalServerError
 	}
 
-	stacktrace, debugImages := stackTraceFromDebugStack(panicStack)
+	stacktrace, debugImages, synthetic := stackTraceFromDebugStack(panicStack)
+	// The panic escapes the handler and the middleware re-panics it, so it is
+	// unhandled at the request boundary. The server keeps running: level error.
 	exception := Exception{
 		Properties: NewProperties().
 			Set(propertyResponseStatusCode, statusCode).
-			Set(propertyExceptionSource, "panic"),
+			Set(propertyExceptionLevel, exceptionLevelError).
+			Set(propertyExceptionSource, exceptionSourceHTTPRecoverMiddle),
 		ExceptionList: []ExceptionItem{{
 			Type:       "panic",
 			Value:      fmt.Sprint(panicValue),
+			Mechanism:  boundaryMechanism(exceptionMechanismMiddleware, false, synthetic),
 			Stacktrace: stacktrace,
 		}},
 		DebugImages: debugImages,
@@ -607,19 +613,22 @@ func capturePanic(ctx context.Context, client EnqueueClient, panicValue interfac
 	_ = enqueueWithContext(ctx, client, exception)
 }
 
-func stackTraceFromDebugStack(stack []byte) (*ExceptionStacktrace, []DebugImage) {
+// stackTraceFromDebugStack returns the panicking goroutine's stack. When the
+// stack can't be parsed it takes the current stack instead and reports it as
+// synthetic.
+func stackTraceFromDebugStack(stack []byte) (*ExceptionStacktrace, []DebugImage, bool) {
 	frames := parseDebugStackFrames(stack)
 	if len(frames) == 0 {
 		// The extractor fallback can emit "native" frames, which need the
 		// referenced debug images alongside them.
 		extractor := DefaultStackTraceExtractor{InAppDecider: SimpleInAppDecider}
-		return extractor.GetStackTrace(4), extractor.GetDebugImages()
+		return extractor.GetStackTrace(4), extractor.GetDebugImages(), true
 	}
 
 	return &ExceptionStacktrace{
 		Type:   "raw",
 		Frames: frames,
-	}, nil
+	}, nil, false
 }
 
 func parseDebugStackFrames(stack []byte) []StackFrame {

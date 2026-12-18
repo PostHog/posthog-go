@@ -24,7 +24,7 @@ you already pass to `server.NewMCPServer`. It installs three things:
 
 - A tool filter, which adds the analytics arguments to listed tools.
 - A tool handler middleware, which removes those arguments before the handler
-  sees the call.
+  sees the call and appends a conversation handle to a stateless result.
 - Call hooks, which capture each call with the response the client receives.
 
 ## Option order
@@ -71,17 +71,28 @@ arguments. Middleware given after it sees them removed.
   `com.anthropic/session`, and Cursor's `gen_ai.conversation.id`, each read
   only from the client that defines it, as
   recognized by its `User-Agent` or client name. The id itself is never sent.
-  Otherwise, on stateful streamable HTTP, the
-  `Mcp-Session-Id` becomes `ses_` plus a hash every PostHog MCP SDK computes
-  the same way, so replicas and SDKs in other languages agree. On stateless
-  streamable HTTP, each call gets its own `ses_<UUIDv7>`. On SSE, the
-  transport's session id is hashed the same way. On a one-client connection
-  (stdio, in-process), the adapter generates `ses_<UUIDv7>` per mcp-go session
-  and starts a new one after 30 minutes without a tool call.
-- The client name and version from the `initialize` handshake, when the call
-  arrives on the session that made it.
-- The protocol version: on HTTP from the `MCP-Protocol-Version` header, and on
-  other transports the version the session negotiated in `initialize`.
+  Otherwise, a `conversation_id` handle the agent echoes, or one the adapter
+  mints for a call that has none (see Conversation anchoring), gives
+  `$mcp_session_source` `conversation`. Then the transport: on streamable
+  HTTP, the `Mcp-Session-Id` becomes `ses_` plus a hash every PostHog MCP SDK
+  computes the same way, so replicas and SDKs in other languages agree, and a
+  PostHog session token another SDK issued gives its session unchanged.
+  mcp-go keeps the `Mcp-Session-Id` a stateless request replays, so a
+  stateless server honors it as well. On SSE, the transport's session id is
+  hashed the same way. A stateless call with neither a handle nor a transport
+  session gets its own `ses_<UUIDv7>`. On a one-client connection (stdio,
+  in-process), the adapter generates `ses_<UUIDv7>` per mcp-go session and
+  starts a new one when a call arrives 30 minutes or more after the last call
+  ended.
+- The client name and version, from the request's own `_meta` first, then a
+  replayed PostHog session token, then the `initialize` handshake of the
+  session that made it.
+- The protocol version, from the request's own `_meta` first, then the
+  `MCP-Protocol-Version` header, then a replayed PostHog session token. On
+  stdio, in-process, and SSE, the version the session negotiated in
+  `initialize` is the fallback. Streamable HTTP has no such fallback, so a
+  call that carries no version of its own, such as one from a 2025-03-26
+  client, has no protocol version.
 - On HTTP, the `User-Agent` and `X-Anthropic-Client` headers.
 - The tool's description and `_meta.category`, read from the registered tool.
 - The capabilities the request declares in `_meta` under
@@ -107,7 +118,10 @@ The tool handler's context carries the call's session and identity as a
 `posthog.RequestContext`. Capture with `posthog.EnqueueWithContext(ctx, client,
 message)` inside a tool, or in work it starts with that context, and the event
 gets the call's `$session_id`, `$mcp_session_source`, and the identity
-`WithIdentity` resolved, even while other clients' calls run.
+`WithIdentity` resolved, even while other clients' calls run. A call that
+minted a handle gives its custom events the handle's session even when the
+result never delivers the handle, as on a handler error or output validation:
+its own `$mcp_tool_call` then falls back to a generated session.
 
 ```go
 posthogmcpgo.Instrument(analytics,
@@ -208,12 +222,39 @@ and the retry that ends the call is the one `$mcp_tool_call`.
 
 Use this with mcp-go v1.0.0 or later: v0.58.0 has no such rounds.
 
+## Conversation anchoring
+
+A stateless streamable HTTP request usually carries no session, so without help every
+call of one agent conversation lands in its own `$session_id`. The adapter
+adds an optional `conversation_id` string to every tool's input schema. When a
+call arrives with neither a transport session nor a valid handle, it appends
+a new UUIDv7 handle to the result as a final text block,
+`{"conversation_id":"<handle>"}`, and the agent passes it back on later calls.
+A handle the agent sends is used only if it is a UUIDv7. It becomes
+`$mcp_conversation_id`, and `$session_id` is derived from it the way every
+PostHog MCP SDK derives it. A new handle the result cannot carry, as on a
+handler error, is not recorded, and `$mcp_response` is the result the tool
+returned, without the handle. A round that asks for input carries no new
+handle: the retry that ends the call does. A round names a handle the agent
+echoed, so it stays in its call's conversation.
+
+A client conversation id outranks a handle, and an echoed handle outranks a
+transport session. ChatGPT sends one on every call,
+so its `tools/list` has no `conversation_id` argument and its calls are minted
+no handle. Leaving it out of the listing needs the hooks `Instrument` adds, so
+pass `Instrument` after `server.WithHooks`, as for capture. A handle counts only
+if the result the client receives carries it, so one that output validation or
+middleware given before `Instrument` drops is not recorded. A call answered
+before the handler runs, by input validation or by such middleware, gets no
+handle: that result is not the adapter's to change. Like `context`, the argument is removed before the handler, and
+tools that declare their own `conversation_id` keep it. Unlike
+`posthogmcpsdk`, the adapter does not mirror the handle into
+`structuredContent`. Turn anchoring off with `WithConversationID(false)`.
+
 ## Not yet supported
 
 `posthogmcpsdk` also sends `$mcp_unknown_tool` and `$mcp_missing_capability`
-events, anchors stateless conversations with a
-`conversation_id` argument, and accepts an intent fallback. This adapter does
-not do these yet.
+events and accepts an intent fallback. This adapter does not do these yet.
 
 ## Compatibility and development
 

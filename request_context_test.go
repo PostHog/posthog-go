@@ -400,7 +400,7 @@ func TestRequestContextMiddleware_CapturesPanicsWithRequestContextAndRethrows(t 
 	require.Equal(t, "client-user", event["distinct_id"])
 	require.Equal(t, "client-session", event["session_id"])
 	require.Equal(t, float64(http.StatusServiceUnavailable), properties[propertyResponseStatusCode])
-	require.Equal(t, "panic", properties[propertyExceptionSource])
+	require.Equal(t, exceptionSourceHTTPRecoverMiddle, properties[propertyExceptionSource])
 	requireExceptionStackContainsFunction(t, properties, "TestRequestContextMiddleware_CapturesPanicsWithRequestContextAndRethrows")
 }
 
