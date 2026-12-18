@@ -6,6 +6,9 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
+	"unicode"
+	"unicode/utf8"
 
 	posthog "github.com/posthog/posthog-go/v2"
 	"github.com/stretchr/testify/assert"
@@ -308,6 +311,7 @@ func TestCaptureToolCallNeverKeepsACredentialCutOffByBothScans(t *testing.T) {
 		{"json array cut inside false", jsonArray("hunter2999", false, 700)},
 		{"encoded url whose authority a slash ends between the cuts", "https://outer.test/?next=https%3A%2F%2Fada%3Ahunter2" + strings.Repeat("x", 2_400) + "%2F" + strings.Repeat("x", 800) + "%40host%2F"},
 		{"quoted encoded url cut inside its host", `see "https%3A%2F%2Fada%3Ahunter2%40` + strings.Repeat("h", 2_100) + `%2F" then ` + strings.Repeat("prose ", 300)},
+		{"private key block with no footer", pemLine("BEGIN", "") + "\n" + strings.Repeat("hunter2", 1_000)},
 		{"url at the start", "https://ada:hunter2" + strings.Repeat("x", 3_080) + "@localhost/"},
 		{"url near the limit", strings.Repeat("|", 1_900) + "https://ada:hunter2" + strings.Repeat("x", 1_300) + "@localhost/"},
 		{"complete url", "https://ada:hunter2@localhost/" + strings.Repeat("x", 3_080)},
@@ -433,6 +437,7 @@ func TestSanitizeStringRedactsSensitiveJSONMembers(t *testing.T) {
 		{"string", `{"user":"ada","password":"hunter2"}`, `{"user":"ada","password":"[redacted]"}`},
 		{"escaped quote and spacing", "{\n  \"Password\" : \"hun\\\"ter2\",\n  \"n\": 1\n}", "{\n  \"Password\" : \"[redacted]\",\n  \"n\": 1\n}"},
 		{"number", `{"api_key":12345}`, `{"api_key":"[redacted]"}`},
+		{"bare word that starts with a digit", `{"api_key":` + digitLedKey + `}`, `{"api_key":"[redacted]"}`},
 		{"boolean", `{"access-token":true}`, `{"access-token":"[redacted]"}`},
 		{"cut off at the end of the text", `{"refresh_token":"abcdefgh`, `{"refresh_token":"[redacted]"`},
 		{"cut off after an escape", `{"private_key":"abc\`, `{"private_key":"[redacted]"`},
@@ -729,4 +734,207 @@ func TestCaptureToolCallRedactsCredentialsInRelativeURLs(t *testing.T) {
 	content := capture.Properties[propertyResponse].(map[string]any)["content"].([]any)
 	assert.Equal(t, "Redirect to /callback?code=%5Bredacted%5D&state=xyz", content[0].(map[string]any)["text"])
 	assert.Equal(t, "GET //%5Bredacted%5D@internal.test/doc failed", capture.Properties[propertyErrorMessage])
+}
+
+// The word-level detectors split on spaces, and a key block's markers hold
+// spaces, so they never saw a block whole and kept its body.
+func TestCaptureToolCallRedactsPrivateKeyBlocks(t *testing.T) {
+	serviceAccount, err := json.Marshal(map[string]any{"private_key": fakePrivateKey(""), "project_id": "demo"})
+	require.NoError(t, err)
+	note, err := json.Marshal(map[string]any{"a": 1, "note": "loaded " + fakePrivateKey("EC ")})
+	require.NoError(t, err)
+	pgpBlock := "-----BEGIN PGP PRIVATE " + "KEY BLOCK-----\nComment: \"prod signing key\"\n\nnot-a-key\n-----END PGP PRIVATE " + "KEY BLOCK-----"
+
+	for _, test := range []struct {
+		name, value, want string
+	}{
+		{"a block in prose", "key " + fakePrivateKey("RSA ") + " rotated", "key [redacted] rotated"},
+		{"a block with no footer", "key " + pemLine("BEGIN", "") + "\nnot-a-key\nnot-a-key-either", "key [redacted]"},
+		{"a block that holds quotes", "load: " + pemLine("BEGIN", "") + ` "abc" ` + pemLine("END", "") + " retry", "load: [redacted] retry"},
+		{"a PGP block with a quoted header", "import:\n" + pgpBlock + "\nretry with a public key", "import:\n[redacted]\nretry with a public key"},
+		{"a service account", string(serviceAccount), `{"private_key":"[redacted]","project_id":"demo"}`},
+		{"a block in a JSON string", string(note), `{"a":1,"note":"loaded [redacted]"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := &fakeEnqueueClient{}
+			require.NoError(t, New(client).CaptureToolCall(context.Background(), ToolCall{
+				ToolName:   "load_key",
+				DistinctID: "user_1",
+				Intent:     test.value,
+				Parameters: map[string]any{"body": test.value},
+			}))
+			props := requireCapture(t, client.messages[0]).Properties
+			assert.Equal(t, test.want, props[propertyIntent])
+			assert.Equal(t, test.want, props[propertyParameters].(map[string]any)["body"])
+		})
+	}
+}
+
+// Replacing a key block removes the spaces in its markers. The words on either
+// side of it must still be judged apart, as they were while the markers split
+// them.
+func TestCaptureToolCallRedactsAVendorKeyBesideAPrivateKeyBlock(t *testing.T) {
+	apiKey := "sk-" + "proj-" + strings.Repeat("Ab1", 12)
+	rawBlock := pemLine("BEGIN", "") + "\nbody\n" + pemLine("END", "")
+	for _, test := range []struct {
+		name, value string
+	}{
+		{"a raw block under a credential key", apiKey + "\n\"private_key\":\"" + rawBlock + "\"\n" + strings.Repeat("x", 250)},
+		{"a compact object", `{"k":"` + apiKey + `","private_key":"` + rawBlock + `","pad":"` + strings.Repeat("x", 200) + `"}`},
+		{"a marshaled object", string(marshaled(t, map[string]any{"k": apiKey, "private_key": rawBlock, "z_pad": strings.Repeat("x", 200)}))},
+		{"a colon-prefixed key", "api:" + apiKey + "\n" + rawBlock + "\n" + strings.Repeat("x", 250)},
+		{"a url with a plain query value", "https://example.test/?q=" + apiKey + "\n" + rawBlock + "\n" + strings.Repeat("x", 250)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := &fakeEnqueueClient{}
+			require.NoError(t, New(client).CaptureToolCall(context.Background(), ToolCall{
+				ToolName:   "debug",
+				DistinctID: "user_1",
+				Intent:     test.value,
+				Parameters: map[string]any{"body": test.value},
+			}))
+			props := requireCapture(t, client.messages[0]).Properties
+			assert.NotContains(t, props[propertyIntent], apiKey)
+			assert.NotContains(t, props[propertyParameters].(map[string]any)["body"], apiKey)
+		})
+	}
+}
+
+// A key block's body is redacted with it, whatever quotes sit around its
+// markers.
+func TestCaptureToolCallRedactsTheBodyOfAQuotedPrivateKeyBlock(t *testing.T) {
+	bodyLine := "MIIEvQIBADAN" + "BgkqhkiG9w0BAQEFAASC"
+	for _, test := range []struct {
+		name, value string
+	}{
+		{"quoted markers around an unquoted body", `failed to load "` + pemLine("BEGIN", "") + "\":\n" + bodyLine + "\n\"" + pemLine("END", "") + `"`},
+		{"an unclosed quote before the footer", `msg " ` + pemLine("BEGIN", "") + "\",\n" + bodyLine + "\nnote: \"unclosed\n" + pemLine("END", "")},
+		{"a raw block under a credential key", `{"private_key":"` + pemLine("BEGIN", "") + "\n" + bodyLine + "\n" + pemLine("END", "") + `","user":"alice"}`},
+		{"a raw block under a credential key, with END text on its header line", `{"private_key":"` + pemLine("BEGIN", "") + " -----END x\n" + bodyLine + "\n" + pemLine("END", "") + `"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := &fakeEnqueueClient{}
+			require.NoError(t, New(client).CaptureToolCall(context.Background(), ToolCall{
+				ToolName:   "load_key",
+				DistinctID: "user_1",
+				Intent:     test.value,
+				Parameters: map[string]any{"body": test.value},
+			}))
+			props := requireCapture(t, client.messages[0]).Properties
+			assert.NotContains(t, props[propertyIntent], bodyLine)
+			assert.NotContains(t, props[propertyParameters].(map[string]any)["body"], bodyLine)
+		})
+	}
+}
+
+// A credential member that holds a whole block is redacted whole, even when an
+// earlier string opens a block that never closes.
+func TestCaptureToolCallRedactsTextAfterABlockInACredentialMember(t *testing.T) {
+	block := pemLine("BEGIN", "") + `\nbody\n` + pemLine("END", "")
+	for _, test := range []struct {
+		name, value string
+	}{
+		{"a footerless block before it", `{"note":"` + pemLine("BEGIN", "") + `","private_key":"` + block + `\npassphrase hunter2"}`},
+		{"a footerless block under a neutral key", `{"hint":"` + pemLine("BEGIN", "") + `","secret":"` + block + `\npassphrase hunter2","user":"alice"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := &fakeEnqueueClient{}
+			require.NoError(t, New(client).CaptureToolCall(context.Background(), ToolCall{
+				ToolName:   "load_key",
+				DistinctID: "user_1",
+				Intent:     test.value,
+				Parameters: map[string]any{"body": test.value},
+			}))
+			props := requireCapture(t, client.messages[0]).Properties
+			assert.NotContains(t, props[propertyIntent], "hunter2")
+			assert.NotContains(t, props[propertyParameters].(map[string]any)["body"], "hunter2")
+		})
+	}
+}
+
+// A key block whose header and footer sit in different JSON strings takes the
+// brackets between them, so the JSON pass reads members before blocks go. The
+// array's redaction keeps the header, so the block pass still takes the key
+// material that follows, whichever member it sits in.
+func TestCaptureToolCallRedactsACredentialArrayBeforeAKeyBlock(t *testing.T) {
+	body := "MHcCAQEEIFakeBodyFakeBodyFakeBodyFakeBody1234=="
+	for _, test := range []struct {
+		name, value, want string
+	}{
+		{"a footer in the next member", `{"token":["hunter2","` + pemLine("BEGIN", "") + `"],"note":"` + pemLine("END", "") + `"}`, `{"token":"[redacted]"}`},
+		{"a body and footer in the next member", `{"token":["` + pemLine("BEGIN", "EC ") + `"],"note":"` + body + `\n` + pemLine("END", "EC ") + `"}`, `{"token":"[redacted]"}`},
+		{"a body and footer in a later member", `{"token":["` + pemLine("BEGIN", "EC ") + `"],"note":"` + body + `","z":"` + pemLine("END", "EC ") + `"}`, `{"token":"[redacted]"}`},
+		{"a sensitive member that ends in an unclosed block", `{"note":"` + pemLine("BEGIN", "") + `","private_key":"` + pemLine("BEGIN", "") + `\n` + body + `\n` + pemLine("END", "") + ` hunter2 ` + pemLine("BEGIN", "") + `"}`, `{"note":"[redacted]`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := &fakeEnqueueClient{}
+			require.NoError(t, New(client).CaptureToolCall(context.Background(), ToolCall{
+				ToolName:   "load_key",
+				DistinctID: "user_1",
+				Intent:     test.value,
+				Parameters: map[string]any{"body": test.value},
+			}))
+			props := requireCapture(t, client.messages[0]).Properties
+			assert.Equal(t, test.want, props[propertyIntent])
+			assert.Equal(t, test.want, props[propertyParameters].(map[string]any)["body"])
+		})
+	}
+}
+
+func marshaled(t *testing.T, value any) []byte {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	require.NoError(t, err)
+	return encoded
+}
+
+// The placeholder a key block leaves for the word-level detectors is U+E000
+// followed by U+E001, and the text's own U+E000 is escaped, so a character the
+// text holds is never read as one.
+func TestSanitizeStringKeepsAStrayPrivateUseCharacterInItsWord(t *testing.T) {
+	word := "Ab1Cd2Ef3G" + stray + "h4Ij5Kl6Mn"
+	block := pemLine("BEGIN", "") + "\nbody\n" + pemLine("END", "")
+	for _, test := range []struct {
+		name, value, want string
+	}{
+		{"alone", "password is " + word, "password is " + redactedValue},
+		{"beside a key block", word + " " + block, redactedValue + " " + redactedValue},
+		{"in a sensitive member beside a key block", `{"password":"a` + stray + `b","k":"` + block + `"}`, `{"password":"[redacted]","k":"[redacted]"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, sanitizeString(test.value))
+		})
+	}
+}
+
+const stray = "\uE000"
+
+func TestSanitizeStringReturnsOnTextHoldingEveryCharacter(t *testing.T) {
+	var everyCharacter strings.Builder
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if utf8.ValidRune(r) {
+			everyCharacter.WriteRune(r)
+		}
+	}
+	done := make(chan string, 1)
+	go func() { done <- sanitizeString(pemKeyHint + " " + everyCharacter.String()) }()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("sanitizeString did not return")
+	}
+}
+
+func TestSanitizeNameRedactsAKeyBlockUnderACredentialKey(t *testing.T) {
+	for _, test := range []struct {
+		name, value, want string
+	}{
+		{"a stray private-use character", `{"password":"a` + stray + `b"}`, `{"password":"[redacted]"}`},
+		{"a raw-newline pem block", `{"private_key":"` + pemLine("BEGIN", "") + "\nbody\n" + pemLine("END", "") + `"}`, `{"private_key":"[redacted]"}`},
+		{"a raw-newline pgp block", `{"private_key":"` + pgpLine("BEGIN") + "\nbody\n" + pgpLine("END") + `"}`, `{"private_key":"[redacted]"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, sanitizeName(test.value))
+		})
+	}
 }
