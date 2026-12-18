@@ -853,20 +853,31 @@ func TestCaptureToolCallRedactsTextAfterABlockInACredentialMember(t *testing.T) 
 }
 
 // A key block whose header and footer sit in different JSON strings takes the
-// brackets between them, so the JSON pass reads members before blocks go.
+// brackets between them, so the JSON pass reads members before blocks go. The
+// array's redaction keeps the header, so the block pass still takes the key
+// material that follows, whichever member it sits in.
 func TestCaptureToolCallRedactsACredentialArrayBeforeAKeyBlock(t *testing.T) {
-	value := `{"token":["hunter2","` + pemLine("BEGIN", "") + `"],"note":"` + pemLine("END", "") + `"}`
-	client := &fakeEnqueueClient{}
-	require.NoError(t, New(client).CaptureToolCall(context.Background(), ToolCall{
-		ToolName:   "load_key",
-		DistinctID: "user_1",
-		Intent:     value,
-		Parameters: map[string]any{"body": value},
-	}))
-	props := requireCapture(t, client.messages[0]).Properties
-	want := `{"token":"[redacted]","note":"` + pemLine("END", "") + `"}`
-	assert.Equal(t, want, props[propertyIntent])
-	assert.Equal(t, want, props[propertyParameters].(map[string]any)["body"])
+	body := "MHcCAQEEIFakeBodyFakeBodyFakeBodyFakeBody1234=="
+	for _, test := range []struct {
+		name, value, want string
+	}{
+		{"a footer in the next member", `{"token":["hunter2","` + pemLine("BEGIN", "") + `"],"note":"` + pemLine("END", "") + `"}`, `{"token":"[redacted]"}`},
+		{"a body and footer in the next member", `{"token":["` + pemLine("BEGIN", "EC ") + `"],"note":"` + body + `\n` + pemLine("END", "EC ") + `"}`, `{"token":"[redacted]"}`},
+		{"a body and footer in a later member", `{"token":["` + pemLine("BEGIN", "EC ") + `"],"note":"` + body + `","z":"` + pemLine("END", "EC ") + `"}`, `{"token":"[redacted]"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := &fakeEnqueueClient{}
+			require.NoError(t, New(client).CaptureToolCall(context.Background(), ToolCall{
+				ToolName:   "load_key",
+				DistinctID: "user_1",
+				Intent:     test.value,
+				Parameters: map[string]any{"body": test.value},
+			}))
+			props := requireCapture(t, client.messages[0]).Properties
+			assert.Equal(t, test.want, props[propertyIntent])
+			assert.Equal(t, test.want, props[propertyParameters].(map[string]any)["body"])
+		})
+	}
 }
 
 func marshaled(t *testing.T, value any) []byte {
