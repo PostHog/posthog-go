@@ -1926,7 +1926,7 @@ const (
 ```
 
 ```go
-const Version = "2.23.0"
+const Version = "2.23.1"
 ```
 
 Version of the client.
@@ -3286,6 +3286,7 @@ type FlagProperty struct {
 	// Value is the comparison value for Operator.
 	Value interface{} `json:"value"`
 	// Type is the property source. Supported values include "person", "group", "cohort", and "flag".
+	// An omitted, null, or empty type is unsupported.
 	Type string `json:"type"`
 	// Negation inverts the property match when true.
 	Negation bool `json:"negation"`
