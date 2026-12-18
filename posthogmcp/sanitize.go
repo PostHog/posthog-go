@@ -21,7 +21,9 @@ const (
 	// the spec's pre-scan cut ends at the line or the text instead of
 	// swallowing prose up to the next quote.
 	jsonStringValue = `"(?:[^"\\\n]|\\.)*(?:"|\\?(?m:$))`
-	jsonScalarValue = jsonStringValue + `|-?\d[\d.eE+-]*|true|false`
+	// A number runs to the end of its word, so a credential that starts with a
+	// digit, as a Mailchimp key can, goes whole.
+	jsonScalarValue = jsonStringValue + `|-?\d[\w.+-]*|true|false`
 	// What a cut can leave of a bare array item: a sign, or the start of a
 	// literal. An array cut there still runs to the end of the text.
 	jsonCutArrayItem = `(?:t(?:ru?)?|f(?:a(?:ls?)?)?|n(?:ul?)?|-)`

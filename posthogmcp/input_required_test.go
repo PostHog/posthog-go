@@ -40,6 +40,9 @@ func serialized(t *testing.T, capture posthog.Capture) string {
 // Built from pieces so no key literal lives in source.
 var vendorKey = "sk-" + "proj-" + strings.Repeat("Ab1", 12)
 
+// A Mailchimp key, which starts with a digit.
+var digitLedKey = "1234567890abcdef0123456789abcdef" + "-" + "us12"
+
 func pgpLine(edge string) string {
 	return "-----" + edge + " PGP PRIVATE " + "KEY BLOCK-----"
 }
@@ -249,6 +252,11 @@ func TestCaptureInputRequiredRedactsRequests(t *testing.T) {
 			name:    "a PostHog token glued to a SendGrid key in the message",
 			request: elicitation(map[string]any{"message": "Use the key (phx_" + strings.Repeat("Ab1", 8) + "SG." + strings.Repeat("nB4", 7) + "k." + strings.Repeat("Jf3", 14) + "K) to continue"}),
 			absent:  []string{"nB4nB4", "Jf3Jf3"},
+		},
+		{
+			name:    "a bare credential that starts with a digit in the message",
+			request: elicitation(map[string]any{"message": `{"api_key":` + digitLedKey + `}`}),
+			absent:  []string{"abcdef-us"},
 		},
 		{
 			name:    "a credential array before a PGP block that crosses strings in the message",

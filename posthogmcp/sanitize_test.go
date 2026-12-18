@@ -437,6 +437,7 @@ func TestSanitizeStringRedactsSensitiveJSONMembers(t *testing.T) {
 		{"string", `{"user":"ada","password":"hunter2"}`, `{"user":"ada","password":"[redacted]"}`},
 		{"escaped quote and spacing", "{\n  \"Password\" : \"hun\\\"ter2\",\n  \"n\": 1\n}", "{\n  \"Password\" : \"[redacted]\",\n  \"n\": 1\n}"},
 		{"number", `{"api_key":12345}`, `{"api_key":"[redacted]"}`},
+		{"bare word that starts with a digit", `{"api_key":` + digitLedKey + `}`, `{"api_key":"[redacted]"}`},
 		{"boolean", `{"access-token":true}`, `{"access-token":"[redacted]"}`},
 		{"cut off at the end of the text", `{"refresh_token":"abcdefgh`, `{"refresh_token":"[redacted]"`},
 		{"cut off after an escape", `{"private_key":"abc\`, `{"private_key":"[redacted]"`},
