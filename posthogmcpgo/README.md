@@ -24,7 +24,7 @@ you already pass to `server.NewMCPServer`. It installs three things:
 
 - A tool filter, which adds the analytics arguments to listed tools.
 - A tool handler middleware, which removes those arguments before the handler
-  sees the call and appends a conversation handle to a stateless result.
+  sees the call and gives a stateless result a conversation handle.
 - Call hooks, which capture each call with the response the client receives.
 
 ## Option order
@@ -227,9 +227,13 @@ Use this with mcp-go v1.0.0 or later: v0.58.0 has no such rounds.
 A stateless streamable HTTP request usually carries no session, so without help every
 call of one agent conversation lands in its own `$session_id`. The adapter
 adds an optional `conversation_id` string to every tool's input schema. When a
-call arrives with neither a transport session nor a valid handle, it appends
-a new UUIDv7 handle to the result as a final text block,
-`{"conversation_id":"<handle>"}`, and the agent passes it back on later calls.
+call arrives with neither a transport session nor a valid handle, it gives the
+result a new UUIDv7 handle, and the agent passes it back on later calls. When
+the result is one text block holding a JSON object, the handle is added to that
+object as a `"conversation_id"` key, and the rest of the text stays byte for
+byte: some clients, such as Gemini, read only one text block. Any other result,
+including an object with its own `conversation_id`, gets the handle as a final
+text block, `{"conversation_id":"<handle>"}`.
 A handle the agent sends is used only if it is a UUIDv7. It becomes
 `$mcp_conversation_id`, and `$session_id` is derived from it the way every
 PostHog MCP SDK derives it. A new handle the result cannot carry, as on a

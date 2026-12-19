@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -386,6 +387,96 @@ func TestAResultMadeBeforeTheHandlerGetsNoHandle(t *testing.T) {
 			assert.Len(t, shared.Content, 1, "a shared result is never changed")
 			for _, capture := range queue.toolCalls() {
 				assert.NotContains(t, capture.Properties, "$mcp_conversation_id")
+			}
+		})
+	}
+}
+
+func TestTheHandleFoldsOnlyIntoOneJSONObjectBlock(t *testing.T) {
+	footer := server.WithToolHandlerMiddleware(func(next server.ToolHandlerFunc) server.ToolHandlerFunc {
+		return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			result, err := next(ctx, req)
+			if result != nil {
+				result.Content = append(result.Content, mcp.NewTextContent("footer"))
+			}
+			return result, err
+		}
+	})
+	texts := func(values ...string) []mcp.Content {
+		content := make([]mcp.Content, len(values))
+		for i, value := range values {
+			content[i] = mcp.NewTextContent(value)
+		}
+		return content
+	}
+	for _, test := range []struct {
+		name       string
+		before     []server.ServerOption
+		content    []mcp.Content
+		wantFolded bool
+	}{
+		{name: "one JSON object folds, its large integer intact", content: texts(`{"id":12345678901234567890,"status":"open"}`), wantFolded: true},
+		{name: "an empty object folds", content: texts(`{}`), wantFolded: true},
+		{name: "a fold still counts behind an outer footer", before: []server.ServerOption{footer}, content: texts(`{"status":"open"}`), wantFolded: true},
+		{name: "an object with its own conversation_id keeps it", content: texts(`{"conversation_id":"crm-42"}`)},
+		{name: "several blocks keep the appended block", content: texts(`{"count":3}`, "done")},
+		{name: "a JSON array keeps the appended block", content: texts(`[1,2]`)},
+		{name: "plain text keeps the appended block", content: texts("Found 3 results")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			queue := &fakeQueue{}
+			s := server.NewMCPServer("lookup-server", "1.0.0", append(test.before, Instrument(posthogmcp.New(queue)))...)
+			s.AddTool(mcp.NewTool("lookup"), func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return &mcp.CallToolResult{Content: slices.Clone(test.content)}, nil
+			})
+			c := connectHTTPAs(t, s, "example-client/1.0", "test-client", server.WithStateLess(true))
+			call := func(arguments map[string]any) *mcp.CallToolResult {
+				req := mcp.CallToolRequest{}
+				req.Params.Name = "lookup"
+				req.Params.Arguments = arguments
+				result, err := c.CallTool(t.Context(), req)
+				require.NoError(t, err)
+				return result
+			}
+			footers := len(test.before)
+
+			first := call(map[string]any{})
+			var handle string
+			if test.wantFolded {
+				require.Len(t, first.Content, 1+footers)
+				folded := first.Content[0].(mcp.TextContent).Text
+				var object map[string]json.RawMessage
+				require.NoError(t, json.Unmarshal([]byte(folded), &object))
+				require.NoError(t, json.Unmarshal(object["conversation_id"], &handle))
+				original, ok := unfoldHandle(folded, handle)
+				require.True(t, ok)
+				assert.Equal(t, test.content[0].(mcp.TextContent).Text, original, "the tool's text stays byte for byte")
+			} else {
+				require.Len(t, first.Content, len(test.content)+1+footers)
+				for i, content := range test.content {
+					assert.Equal(t, content, first.Content[i], "the tool's blocks are unchanged")
+				}
+				handle = handleIn(first.Content[len(test.content)].(mcp.TextContent).Text)
+			}
+			require.Regexp(t, conversationHandle, handle)
+
+			second := call(map[string]any{"conversation_id": handle})
+			require.Len(t, second.Content, len(test.content)+footers, "an echoed handle is not delivered again")
+			for i, content := range test.content {
+				assert.Equal(t, content, second.Content[i])
+			}
+
+			returned := slices.Clone(test.content)
+			if footers > 0 {
+				returned = append(returned, mcp.NewTextContent("footer"))
+			}
+			captures := queue.toolCalls()
+			require.Len(t, captures, 2)
+			for _, capture := range captures {
+				assert.Equal(t, posthogmcp.ConversationSessionID(handle), capture.Properties["$session_id"])
+				assert.Equal(t, handle, capture.Properties["$mcp_conversation_id"])
+				require.Contains(t, capture.Properties, "$mcp_response")
+				assert.JSONEq(t, jsonString(t, returned), jsonString(t, capture.Properties["$mcp_response"].(map[string]any)["content"]), "the response is what the tool returned")
 			}
 		})
 	}

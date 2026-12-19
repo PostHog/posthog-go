@@ -335,7 +335,8 @@ func (m *middleware) prepare(ctx context.Context, next mcpsdk.MethodHandler, req
 
 // deliverConversation returns result carrying the call's conversation handle:
 // mirrored into structuredContent when the tool's output schema declares
-// _mcp_instructions, and appended as a text block when the handle is new. A
+// _mcp_instructions, and, when the handle is new, in the result's content as
+// withHandle delivers it. A
 // new handle the result cannot carry, or that never reaches the agent because
 // go-sdk sends only handlerErr, is forgotten, so no event names a
 // conversation the agent never received.
@@ -363,11 +364,28 @@ func (m *middleware) deliverConversation(ctx context.Context, call *preparedCall
 		copied.StructuredContent = withConversationInstructions(copied.StructuredContent, handle.id)
 	}
 	if handle.minted {
-		block, _ := json.Marshal(map[string]string{conversationArgument: handle.id})
-		copied.Content = append(slices.Clip(copied.Content), &mcpsdk.TextContent{Text: string(block)})
+		copied.Content = withHandle(copied.Content, handle.id)
 	}
 	call.conversation = handle
 	return &copied
+}
+
+// withHandle gives the agent a minted handle: folded into the text of content
+// that is exactly one text block holding a JSON object, else in a text block
+// appended to content. It copies what it changes: the capture reads the
+// tool's own result.
+func withHandle(content []mcpsdk.Content, id string) []mcpsdk.Content {
+	if len(content) == 1 {
+		if text, ok := content[0].(*mcpsdk.TextContent); ok && text != nil {
+			if folded, ok := foldHandle(text.Text, id); ok {
+				copied := *text
+				copied.Text = folded
+				return []mcpsdk.Content{&copied}
+			}
+		}
+	}
+	block, _ := json.Marshal(map[string]string{conversationArgument: id})
+	return append(slices.Clip(content), &mcpsdk.TextContent{Text: string(block)})
 }
 
 // withConversationInstructions returns structured with the conversation

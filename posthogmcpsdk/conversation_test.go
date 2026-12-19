@@ -59,8 +59,9 @@ func newSessionlessServer() *mcpsdk.Server {
 	)
 }
 
-// deliveredHandle is the handle in the result's trailing conversation_id
-// text block, or "" when the result does not end with one.
+// deliveredHandle is the handle the result delivers: in its trailing
+// conversation_id text block, or folded into the JSON object of a result that
+// is one text block. It is "" when the result carries neither.
 func deliveredHandle(t *testing.T, result *mcpsdk.CallToolResult) string {
 	t.Helper()
 	if len(result.Content) == 0 {
@@ -70,11 +71,31 @@ func deliveredHandle(t *testing.T, result *mcpsdk.CallToolResult) string {
 	if !ok {
 		return ""
 	}
-	var block map[string]string
-	if json.Unmarshal([]byte(text.Text), &block) != nil || len(block) != 1 {
+	var block map[string]json.RawMessage
+	if json.Unmarshal([]byte(text.Text), &block) != nil {
 		return ""
 	}
-	return block["conversation_id"]
+	if len(block) != 1 && len(result.Content) != 1 {
+		return ""
+	}
+	var handle string
+	if json.Unmarshal(block["conversation_id"], &handle) != nil {
+		return ""
+	}
+	return handle
+}
+
+// toolText is the text of the result's first block as the tool wrote it,
+// without a handle folded into it.
+func toolText(t *testing.T, result *mcpsdk.CallToolResult) string {
+	t.Helper()
+	text := result.Content[0].(*mcpsdk.TextContent).Text
+	if handle := deliveredHandle(t, result); handle != "" {
+		if original, folded := unfoldHandle(text, handle); folded {
+			return original
+		}
+	}
+	return text
 }
 
 func TestStatelessHTTPConversationHandleSharesASession(t *testing.T) {
@@ -93,7 +114,8 @@ func TestStatelessHTTPConversationHandleSharesASession(t *testing.T) {
 	require.NoError(t, err)
 	handle := deliveredHandle(t, first)
 	require.Regexp(t, conversationHandle, handle)
-	require.Len(t, first.Content, 2)
+	require.Len(t, first.Content, 1, "the handle rides inside the tool's JSON text")
+	assert.Equal(t, `{"temperature":21}`, toolText(t, first))
 	assert.JSONEq(t, `{"temperature":21,"_mcp_instructions":{"conversation_id":"`+handle+`"}}`, jsonString(t, first.StructuredContent))
 
 	second, err := session.CallTool(t.Context(), &mcpsdk.CallToolParams{
@@ -278,19 +300,22 @@ func TestInstrumentConversationHandle(t *testing.T) {
 				Arguments: test.arguments,
 			})
 			require.NoError(t, err)
-			assert.JSONEq(t, test.wantArguments, result.Content[0].(*mcpsdk.TextContent).Text)
+			require.Len(t, result.Content, 1, "a handle rides inside the tool's JSON object, not in a block of its own")
+			text := result.Content[0].(*mcpsdk.TextContent).Text
 
 			properties := queue.onlyToolCall(t)
 			assert.JSONEq(t, test.wantArguments, jsonString(t, properties["$mcp_parameters"].(map[string]any)["request"].(map[string]any)["params"].(map[string]any)["arguments"]))
 			if test.wantMinted {
-				require.Len(t, result.Content, 2)
 				handle := deliveredHandle(t, result)
 				require.Regexp(t, conversationHandle, handle)
+				original, folded := unfoldHandle(text, handle)
+				require.True(t, folded, "the handle is folded into the tool's object")
+				assert.JSONEq(t, test.wantArguments, original)
 				assert.Equal(t, handle, properties["$mcp_conversation_id"])
 				assert.Equal(t, deterministicSessionID(handle), properties["$session_id"])
 				return
 			}
-			assert.Len(t, result.Content, 1)
+			assert.JSONEq(t, test.wantArguments, text)
 			assert.Equal(t, test.wantConversation, properties["$mcp_conversation_id"])
 			if test.wantSessionID != nil {
 				assert.Equal(t, test.wantSessionID, properties["$session_id"])
@@ -487,6 +512,74 @@ func TestInstrumentDeclaresConversationInstructions(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, result.Tools, 1)
 			assert.JSONEq(t, jsonString(t, test.wantOutputSchema), jsonString(t, result.Tools[0].OutputSchema))
+		})
+	}
+}
+
+func TestInstrumentFoldsTheHandleOnlyIntoOneJSONObjectBlock(t *testing.T) {
+	text := func(s string) mcpsdk.Content { return &mcpsdk.TextContent{Text: s} }
+	for _, test := range []struct {
+		name       string
+		content    []mcpsdk.Content
+		wantFolded bool
+	}{
+		{name: "one JSON object folds, its large integer intact", content: []mcpsdk.Content{text(`{"id":12345678901234567890,"status":"open"}`)}, wantFolded: true},
+		{name: "an empty object folds", content: []mcpsdk.Content{text(`{}`)}, wantFolded: true},
+		{name: "an object with its own conversation_id keeps it", content: []mcpsdk.Content{text(`{"conversation_id":"crm-42"}`)}},
+		{name: "several blocks keep the appended block", content: []mcpsdk.Content{text(`{"count":3}`), text("done")}},
+		{name: "a JSON array keeps the appended block", content: []mcpsdk.Content{text(`[1,2]`)}},
+		{name: "plain text keeps the appended block", content: []mcpsdk.Content{text("Found 3 results")}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			queue := &fakeQueue{}
+			server := newSessionlessServer()
+			Instrument(server, posthogmcp.New(queue))
+			server.AddTool(&mcpsdk.Tool{Name: "lookup", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
+				return &mcpsdk.CallToolResult{Content: test.content}, nil
+			})
+			session := connect(t, server, statelessHTTP)
+			_, err := session.ListTools(t.Context(), nil)
+			require.NoError(t, err)
+
+			first, err := session.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "lookup", Arguments: map[string]any{}})
+			require.NoError(t, err)
+			var handle string
+			if test.wantFolded {
+				require.Len(t, first.Content, 1)
+				folded := first.Content[0].(*mcpsdk.TextContent).Text
+				var object map[string]json.RawMessage
+				require.NoError(t, json.Unmarshal([]byte(folded), &object))
+				require.NoError(t, json.Unmarshal(object["conversation_id"], &handle))
+				original, ok := unfoldHandle(folded, handle)
+				require.True(t, ok)
+				assert.Equal(t, test.content[0].(*mcpsdk.TextContent).Text, original, "the tool's text stays byte for byte")
+			} else {
+				require.Len(t, first.Content, len(test.content)+1)
+				for i, content := range test.content {
+					assert.Equal(t, content.(*mcpsdk.TextContent).Text, first.Content[i].(*mcpsdk.TextContent).Text, "the tool's blocks are unchanged")
+				}
+				var block map[string]string
+				require.NoError(t, json.Unmarshal([]byte(first.Content[len(first.Content)-1].(*mcpsdk.TextContent).Text), &block))
+				require.Len(t, block, 1)
+				handle = block["conversation_id"]
+			}
+			require.Regexp(t, conversationHandle, handle)
+
+			second, err := session.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "lookup", Arguments: map[string]any{"conversation_id": handle}})
+			require.NoError(t, err)
+			require.Len(t, second.Content, len(test.content), "an echoed handle is not delivered again")
+			for i, content := range test.content {
+				assert.Equal(t, content.(*mcpsdk.TextContent).Text, second.Content[i].(*mcpsdk.TextContent).Text)
+			}
+
+			captures := queue.toolCalls()
+			require.Len(t, captures, 2)
+			for _, capture := range captures {
+				assert.Equal(t, deterministicSessionID(handle), capture.Properties["$session_id"])
+				assert.Equal(t, handle, capture.Properties["$mcp_conversation_id"])
+				require.Contains(t, capture.Properties, "$mcp_response")
+				assert.NotContains(t, jsonString(t, capture.Properties["$mcp_response"]), handle, "the response is what the tool returned")
+			}
 		})
 	}
 }
