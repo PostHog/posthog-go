@@ -38,6 +38,7 @@ type FlagDefinitionCacheProvider interface {
 	// SDK stopped waiting for is still running 10 seconds after shutdown starts,
 	// Close doesn't wait for it: Shutdown runs once that call returns, and never
 	// if it doesn't. If client shutdown times out, cleanup may complete after
-	// Close or CloseWithContext returns.
+	// Close or CloseWithContext returns; Shutdown then gets its own 10-second
+	// context instead of the expired one.
 	Shutdown(ctx context.Context) error
 }

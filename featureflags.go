@@ -1540,7 +1540,8 @@ func (poller *FeatureFlagsPoller) publishFlagDefinitions(data json.RawMessage) {
 // shutdownCacheProvider releases the cache provider. Within one
 // cacheProviderTimeout it waits for an abandoned provider call to return and then
 // runs Shutdown; if that call is still running, Shutdown runs once it returns,
-// so the two never overlap and the provider still gets its cleanup.
+// so the two never overlap and the provider still gets its cleanup. Shutdown gets
+// ctx while it is live; once ctx is done, it gets its own cacheProviderTimeout.
 func (poller *FeatureFlagsPoller) shutdownCacheProvider(ctx context.Context) {
 	if poller.cacheProvider == nil {
 		return
@@ -1712,6 +1713,11 @@ func callCacheProviderAs[T any](poller *FeatureFlagsPoller, parent context.Conte
 		return zero, errCacheProviderClosed
 	}
 
+	if isShutdown && parent.Err() != nil {
+		// The caller stopped waiting, so cleanup runs in the background under
+		// its own bound instead of failing on an expired context.
+		parent = context.WithoutCancel(parent)
+	}
 	ctx, cancel := context.WithTimeout(parent, poller.cacheProviderTimeout)
 	defer cancel()
 
@@ -4308,8 +4314,10 @@ func (poller *FeatureFlagsPoller) shutdownPoller(ctx context.Context) {
 	close(poller.shutdown)
 	poller.startOnce.Do(func() {
 		close(poller.firstFeatureFlagRequestFinished)
-		poller.shutdownCacheProvider(ctx)
-		close(poller.shutdownDone)
+		go func() {
+			defer close(poller.shutdownDone)
+			poller.shutdownCacheProvider(ctx)
+		}()
 	})
 
 	select {
