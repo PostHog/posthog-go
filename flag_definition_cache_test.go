@@ -806,6 +806,111 @@ func TestFlagDefinitionCacheCloseDeadlineWithActiveProviderCallStaysOrdered(t *t
 	require.Equal(t, 1, shutdownCalls)
 }
 
+func TestFlagDefinitionCachePostTimeoutShutdownDoesNotLogFalseError(t *testing.T) {
+	timeline := &providerTimeline{}
+	fetching := make(chan struct{}, 1)
+	provider := blockingContextAwareProvider(timeline, fetching)
+	logger := &cacheProviderErrorLogger{}
+	server, _ := definitionsServer(t, serveDefinitions(cachedFlagDefinitions))
+
+	cli, err := NewWithConfig("phc_test", Config{
+		Endpoint:                           server.URL,
+		SecretKey:                          "phs_test",
+		Interval:                           time.Millisecond,
+		DefaultFeatureFlagsPollingInterval: time.Hour,
+		FlagDefinitionCacheProvider:        provider,
+		Logger:                             logger,
+	})
+	require.NoError(t, err)
+	defer cli.Close()
+	awaitTestValue(t, fetching)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+
+	require.ErrorContains(t, cli.CloseWithContext(ctx), "shutdown timeout")
+	require.Eventually(t, func() bool { return len(timeline.snapshot()) == 2 }, 5*time.Second, time.Millisecond)
+	select {
+	case <-cli.(*client).featureFlagsPoller.shutdownDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("poller did not finish shutting down")
+	}
+	require.False(t, logger.contains("Cache provider Shutdown failed"))
+}
+
+func TestFlagDefinitionCachePostTimeoutShutdownDoneWaitsForShutdown(t *testing.T) {
+	timeline := &providerTimeline{}
+	fetching := make(chan struct{}, 1)
+	provider := blockingContextAwareProvider(timeline, fetching)
+	shutdownCtxErr := make(chan error, 1)
+	provider.onShutdown = func(ctx context.Context) error {
+		shutdownCtxErr <- ctx.Err()
+		time.Sleep(100 * time.Millisecond)
+		timeline.record("shutdown finished")
+		return nil
+	}
+	server, _ := definitionsServer(t, serveDefinitions(cachedFlagDefinitions))
+
+	cli, err := NewWithConfig("phc_test", Config{
+		Endpoint:                           server.URL,
+		SecretKey:                          "phs_test",
+		Interval:                           time.Millisecond,
+		DefaultFeatureFlagsPollingInterval: time.Hour,
+		FlagDefinitionCacheProvider:        provider,
+	})
+	require.NoError(t, err)
+	defer cli.Close()
+	awaitTestValue(t, fetching)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+
+	require.ErrorContains(t, cli.CloseWithContext(ctx), "shutdown timeout")
+	require.NoError(t, awaitTestValue(t, shutdownCtxErr), "cleanup after the caller's deadline gets a live context")
+	select {
+	case <-cli.(*client).featureFlagsPoller.shutdownDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("poller did not finish shutting down")
+	}
+	require.Equal(t, []string{"should-fetch returned", "shutdown finished"}, timeline.snapshot(),
+		"poller.shutdownDone closed before provider.Shutdown finished")
+}
+
+func TestFlagDefinitionCacheExpiredCloseOfAnUnstartedPollerReturnsImmediately(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	shutdownCtxErr := make(chan error, 1)
+	provider := &fakeFlagDefinitionCache{
+		onShutdown: func(ctx context.Context) error {
+			shutdownCtxErr <- ctx.Err()
+			<-release
+			return nil
+		},
+	}
+	server, _ := definitionsServer(t, serveDefinitions(cachedFlagDefinitions))
+
+	cli, err := NewWithConfig("phc_test", Config{
+		Endpoint:                           server.URL,
+		SecretKey:                          "phs_test",
+		DefaultFeatureFlagsPollingInterval: time.Hour,
+		FlagDefinitionCacheProvider:        provider,
+		Disabled:                           true,
+	})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	closed := make(chan error, 1)
+	go func() { closed <- cli.CloseWithContext(ctx) }()
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("CloseWithContext with an expired context waited for the provider's Shutdown")
+	}
+	require.NoError(t, awaitTestValue(t, shutdownCtxErr), "cleanup after the caller's deadline gets a live context")
+}
+
 func TestFlagDefinitionCacheProviderThroughClient(t *testing.T) {
 	provider := &fakeFlagDefinitionCache{shouldFetch: false, cached: json.RawMessage(cachedFlagDefinitions)}
 	server, requests := definitionsServer(t, serveDefinitions(cachedFlagDefinitions))
