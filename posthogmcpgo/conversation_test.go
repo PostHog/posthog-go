@@ -392,6 +392,17 @@ func TestAResultMadeBeforeTheHandlerGetsNoHandle(t *testing.T) {
 	}
 }
 
+// withHandleKey is compact JSON object text with the handle spliced in before
+// its closing brace, as the agent must receive it. It is built by hand so the
+// tests do not check the fold against its own inverse.
+func withHandleKey(object, handle string) string {
+	entry := `"conversation_id":"` + handle + `"`
+	if object == "{}" {
+		return "{" + entry + "}"
+	}
+	return strings.TrimSuffix(object, "}") + "," + entry + "}"
+}
+
 func TestTheHandleFoldsOnlyIntoOneJSONObjectBlock(t *testing.T) {
 	footer := server.WithToolHandlerMiddleware(func(next server.ToolHandlerFunc) server.ToolHandlerFunc {
 		return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -448,9 +459,7 @@ func TestTheHandleFoldsOnlyIntoOneJSONObjectBlock(t *testing.T) {
 				var object map[string]json.RawMessage
 				require.NoError(t, json.Unmarshal([]byte(folded), &object))
 				require.NoError(t, json.Unmarshal(object["conversation_id"], &handle))
-				original, ok := unfoldHandle(folded, handle)
-				require.True(t, ok)
-				assert.Equal(t, test.content[0].(mcp.TextContent).Text, original, "the tool's text stays byte for byte")
+				assert.Equal(t, withHandleKey(test.content[0].(mcp.TextContent).Text, handle), folded, "the tool's text stays byte for byte")
 			} else {
 				require.Len(t, first.Content, len(test.content)+1+footers)
 				for i, content := range test.content {

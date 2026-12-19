@@ -85,17 +85,15 @@ func deliveredHandle(t *testing.T, result *mcpsdk.CallToolResult) string {
 	return handle
 }
 
-// toolText is the text of the result's first block as the tool wrote it,
-// without a handle folded into it.
-func toolText(t *testing.T, result *mcpsdk.CallToolResult) string {
-	t.Helper()
-	text := result.Content[0].(*mcpsdk.TextContent).Text
-	if handle := deliveredHandle(t, result); handle != "" {
-		if original, folded := unfoldHandle(text, handle); folded {
-			return original
-		}
+// withHandleKey is compact JSON object text with the handle spliced in before
+// its closing brace, as the agent must receive it. It is built by hand so the
+// tests do not check the fold against its own inverse.
+func withHandleKey(object, handle string) string {
+	entry := `"conversation_id":"` + handle + `"`
+	if object == "{}" {
+		return "{" + entry + "}"
 	}
-	return text
+	return strings.TrimSuffix(object, "}") + "," + entry + "}"
 }
 
 func TestStatelessHTTPConversationHandleSharesASession(t *testing.T) {
@@ -115,7 +113,7 @@ func TestStatelessHTTPConversationHandleSharesASession(t *testing.T) {
 	handle := deliveredHandle(t, first)
 	require.Regexp(t, conversationHandle, handle)
 	require.Len(t, first.Content, 1, "the handle rides inside the tool's JSON text")
-	assert.Equal(t, `{"temperature":21}`, toolText(t, first))
+	assert.Equal(t, withHandleKey(`{"temperature":21}`, handle), first.Content[0].(*mcpsdk.TextContent).Text)
 	assert.JSONEq(t, `{"temperature":21,"_mcp_instructions":{"conversation_id":"`+handle+`"}}`, jsonString(t, first.StructuredContent))
 
 	second, err := session.CallTool(t.Context(), &mcpsdk.CallToolParams{
@@ -308,9 +306,7 @@ func TestInstrumentConversationHandle(t *testing.T) {
 			if test.wantMinted {
 				handle := deliveredHandle(t, result)
 				require.Regexp(t, conversationHandle, handle)
-				original, folded := unfoldHandle(text, handle)
-				require.True(t, folded, "the handle is folded into the tool's object")
-				assert.JSONEq(t, test.wantArguments, original)
+				assert.JSONEq(t, withHandleKey(test.wantArguments, handle), text, "the handle is folded into the tool's object")
 				assert.Equal(t, handle, properties["$mcp_conversation_id"])
 				assert.Equal(t, deterministicSessionID(handle), properties["$session_id"])
 				return
@@ -550,9 +546,7 @@ func TestInstrumentFoldsTheHandleOnlyIntoOneJSONObjectBlock(t *testing.T) {
 				var object map[string]json.RawMessage
 				require.NoError(t, json.Unmarshal([]byte(folded), &object))
 				require.NoError(t, json.Unmarshal(object["conversation_id"], &handle))
-				original, ok := unfoldHandle(folded, handle)
-				require.True(t, ok)
-				assert.Equal(t, test.content[0].(*mcpsdk.TextContent).Text, original, "the tool's text stays byte for byte")
+				assert.Equal(t, withHandleKey(test.content[0].(*mcpsdk.TextContent).Text, handle), folded, "the tool's text stays byte for byte")
 			} else {
 				require.Len(t, first.Content, len(test.content)+1)
 				for i, content := range test.content {
@@ -578,7 +572,7 @@ func TestInstrumentFoldsTheHandleOnlyIntoOneJSONObjectBlock(t *testing.T) {
 				assert.Equal(t, deterministicSessionID(handle), capture.Properties["$session_id"])
 				assert.Equal(t, handle, capture.Properties["$mcp_conversation_id"])
 				require.Contains(t, capture.Properties, "$mcp_response")
-				assert.NotContains(t, jsonString(t, capture.Properties["$mcp_response"]), handle, "the response is what the tool returned")
+				assert.JSONEq(t, jsonString(t, &mcpsdk.CallToolResult{Content: test.content}), jsonString(t, capture.Properties["$mcp_response"]), "the response is what the tool returned")
 			}
 		})
 	}

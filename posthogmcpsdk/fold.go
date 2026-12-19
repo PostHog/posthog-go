@@ -35,26 +35,6 @@ func foldHandle(text, handle string) (string, bool) {
 	return text[:last] + separator + handleEntry(handle) + text[last:], true
 }
 
-// unfoldHandle returns the tool's text from one that foldHandle folded handle
-// into, and false for any other text.
-func unfoldHandle(text, handle string) (string, bool) {
-	closing := strings.LastIndexByte(text, '}')
-	if closing < 0 {
-		return "", false
-	}
-	last := len(strings.TrimRight(text[:closing], jsonSpace))
-	head, found := strings.CutSuffix(text[:last], handleEntry(handle))
-	if !found {
-		return "", false
-	}
-	head = strings.TrimSuffix(head, ",")
-	original := head + text[last:]
-	if folded, ok := foldHandle(original, handle); !ok || folded != text {
-		return "", false
-	}
-	return original, true
-}
-
 const jsonSpace = " \t\r\n"
 
 func handleEntry(handle string) string {

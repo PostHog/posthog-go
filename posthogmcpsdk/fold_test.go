@@ -1,6 +1,7 @@
 package posthogmcpsdk
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -53,4 +54,26 @@ func TestUnfoldHandleOnlyUndoesItsOwnFold(t *testing.T) {
 		_, ok := unfoldHandle(text, foldID)
 		assert.False(t, ok, text)
 	}
+}
+
+// unfoldHandle returns the tool's text from one that foldHandle folded handle
+// into, and false for any other text. The middleware never needs it, since it
+// captures the tool's own result; the round trip checks that a fold keeps the
+// tool's bytes.
+func unfoldHandle(text, handle string) (string, bool) {
+	closing := strings.LastIndexByte(text, '}')
+	if closing < 0 {
+		return "", false
+	}
+	last := len(strings.TrimRight(text[:closing], jsonSpace))
+	head, found := strings.CutSuffix(text[:last], handleEntry(handle))
+	if !found {
+		return "", false
+	}
+	head = strings.TrimSuffix(head, ",")
+	original := head + text[last:]
+	if folded, ok := foldHandle(original, handle); !ok || folded != text {
+		return "", false
+	}
+	return original, true
 }
