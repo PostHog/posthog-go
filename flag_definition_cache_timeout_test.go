@@ -363,6 +363,39 @@ func TestFlagDefinitionCacheShutdownDeferredWhileAnAbandonedCallRuns(t *testing.
 	require.Equal(t, 1, afterShutdown)
 }
 
+func TestFlagDefinitionCacheCloseWithoutTimeoutSkipsTheFetchAfterAStuckShouldFetch(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	defer close(release)
+	provider := &fakeFlagDefinitionCache{
+		shouldFetch: true,
+		onShouldFetch: func(context.Context) {
+			entered <- struct{}{}
+			<-release
+		},
+	}
+	server, requests := definitionsServer(t, serveDefinitions(cachedFlagDefinitions))
+	poller, err := newStoppedFeatureFlagsPoller("test-api-key", "test-personal-key", newDefaultLogger(false),
+		server.URL, http.Client{}, func() time.Duration { return time.Hour }, 10*time.Second, nil, false, provider)
+	require.NoError(t, err)
+	poller.cacheProviderTimeout = 200 * time.Millisecond
+	poller.start()
+	awaitTestValue(t, entered)
+
+	done := make(chan struct{})
+	go func() {
+		poller.shutdownPoller(context.Background())
+		close(done)
+	}()
+	awaitTestValue(t, poller.shutdown)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdownPoller hung behind a stuck ShouldFetchFlagDefinitions")
+	}
+	require.Zero(t, requests(), "no flag definitions fetch after Close")
+}
+
 func TestFlagDefinitionCacheClientCloseWithoutTimeoutIsBounded(t *testing.T) {
 	provider := newStuckFlagDefinitionCache(t)
 	provider.shouldFetch = false

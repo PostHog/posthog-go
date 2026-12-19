@@ -1156,10 +1156,16 @@ func (poller *FeatureFlagsPoller) fetchNewFeatureFlags() error {
 	return poller.fetchFlagDefinitions(shouldFetch)
 }
 
-// shuttingDown reports whether polling work was cancelled by a shutdown that
-// outlived its deadline. No provider call may start after that.
+// shuttingDown reports whether shutdown has started or polling work was
+// cancelled by a shutdown that outlived its deadline. No fetch or provider call
+// may start after that.
 func (poller *FeatureFlagsPoller) shuttingDown() bool {
-	return poller.ctx.Err() != nil
+	select {
+	case <-poller.shutdown:
+		return true
+	default:
+		return poller.ctx.Err() != nil
+	}
 }
 
 // loadFlagDefinitionsFromCache applies cached definitions and reports whether any
