@@ -304,6 +304,37 @@ func TestUntypedCohortLeafIsNotInverted(t *testing.T) {
 	}
 }
 
+func TestUntypedDependencyDoesNotOverrideInactiveOrContinuity(t *testing.T) {
+	untyped := flagDefinition("untyped", flagCondition(100, untypedPlanFilter("")))
+	t.Run("inactive dependent resolves false", func(t *testing.T) {
+		inactiveDependent := `{"key": "dependent", "active": false, "filters": {"groups": [` +
+			flagCondition(100, flagDependencyFilter("untyped", false, "untyped")) + `]}}`
+		definitions := localDefinitions(untyped, inactiveDependent)
+
+		got, err := computeDefinedFlag(t, definitions, "dependent", Properties{"plan": "pro"})
+		require.NoError(t, err)
+		require.Equal(t, false, got)
+
+		client, _, remoteCalls := newUnresolvedFlagsClient(t, definitions, remoteNoFlags)
+		snapshot, err := client.EvaluateFlags(EvaluateFlagsPayload{
+			DistinctId:          "user-123",
+			PersonProperties:    Properties{"plan": "pro"},
+			OnlyEvaluateLocally: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, false, snapshot.GetFlag("dependent"))
+		require.NotContains(t, snapshot.UnresolvedFlags(), "dependent")
+		require.Zero(t, remoteCalls.Load())
+	})
+	t.Run("experience continuity takes precedence", func(t *testing.T) {
+		continuityDependent := `{"key": "dependent", "active": true, "ensure_experience_continuity": true, "filters": {"groups": [` +
+			flagCondition(100, flagDependencyFilter("untyped", false, "untyped")) + `]}}`
+
+		_, err := computeDefinedFlag(t, localDefinitions(untyped, continuityDependent), "dependent", Properties{"plan": "pro"})
+		requireUnresolvedReason(t, err, UnresolvedFlagReasonExperienceContinuity)
+	})
+}
+
 func TestUntypedDependencyDefersWholeFlag(t *testing.T) {
 	untyped := flagDefinition("untyped", flagCondition(100, untypedPlanFilter("")))
 	t.Run("later condition matches", func(t *testing.T) {
