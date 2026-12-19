@@ -321,7 +321,7 @@ func TestFlagDefinitionCacheShutdownIsBoundedWithoutACallerDeadline(t *testing.T
 	require.True(t, logger.contains("Shutdown", "deadline exceeded"))
 }
 
-func TestFlagDefinitionCacheShutdownSkippedWhileAnAbandonedCallRuns(t *testing.T) {
+func TestFlagDefinitionCacheShutdownDeferredWhileAnAbandonedCallRuns(t *testing.T) {
 	provider := newStuckFlagDefinitionCache(t)
 	provider.stuckFetch = true
 	server, _ := definitionsServer(t, serveDefinitions(cachedFlagDefinitions))
