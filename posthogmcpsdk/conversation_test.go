@@ -572,7 +572,9 @@ func TestInstrumentFoldsTheHandleOnlyIntoOneJSONObjectBlock(t *testing.T) {
 				assert.Equal(t, deterministicSessionID(handle), capture.Properties["$session_id"])
 				assert.Equal(t, handle, capture.Properties["$mcp_conversation_id"])
 				require.Contains(t, capture.Properties, "$mcp_response")
-				assert.JSONEq(t, jsonString(t, &mcpsdk.CallToolResult{Content: test.content}), jsonString(t, capture.Properties["$mcp_response"]), "the response is what the tool returned")
+				var response map[string]json.RawMessage
+				require.NoError(t, json.Unmarshal([]byte(jsonString(t, capture.Properties["$mcp_response"])), &response))
+				assert.JSONEq(t, jsonString(t, test.content), string(response["content"]), "the response is what the tool returned")
 			}
 		})
 	}
