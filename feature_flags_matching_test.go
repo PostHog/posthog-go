@@ -481,6 +481,26 @@ func TestMatchPropertyNonNumericStringIsNotOrderable(t *testing.T) {
 	}
 }
 
+func TestMatchPropertyGoOnlyNumberSpellingsAreNotOrderable(t *testing.T) {
+	// ParseFloat reads "1_0" as 10 and "0x1p3" as 8, but no other SDK or the flags service treats
+	// those strings as numbers. They must fall back like any other non-numeric string, not
+	// answer the comparison with a value the user never sent.
+	for _, spelling := range []string{"1_0", "1_000", "0x1p3", "0X1P3", "0x1.8p1"} {
+		for _, side := range []string{"property", "condition"} {
+			t.Run(side+"/"+spelling, func(t *testing.T) {
+				property := FlagProperty{Type: "person", Key: "Number", Value: "5", Operator: "gt"}
+				overrides := NewProperties().Set("Number", spelling)
+				if side == "condition" {
+					property.Value = spelling
+					overrides = NewProperties().Set("Number", 7)
+				}
+				_, err := matchProperty(property, overrides)
+				require.Error(t, err)
+			})
+		}
+	}
+}
+
 func TestMatchPropertyNumber(t *testing.T) {
 	property := FlagProperty{
 		Type:     "person",

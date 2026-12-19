@@ -3351,6 +3351,17 @@ func computeWildcardBounds(value string) (lower, upper semverTuple, err error) {
 	return lower, upper, nil
 }
 
+// parseDecimalFloat parses a decimal number like strconv.ParseFloat, but rejects the Go-only
+// spellings ParseFloat also accepts: digit separators ("1_000") and hexadecimal floats
+// ("0x1p3"). Other SDKs and the flags service don't read those as numbers, so a property
+// value such as "1_0" must not compare as 10.
+func parseDecimalFloat(s string) (float64, error) {
+	if strings.ContainsAny(s, "_xX") {
+		return 0, errors.New("not a decimal number")
+	}
+	return strconv.ParseFloat(s, 64)
+}
+
 func interfaceToFloat(val interface{}) (float64, error) {
 	var i float64
 	switch t := val.(type) {
@@ -3382,7 +3393,7 @@ func interfaceToFloat(val interface{}) (float64, error) {
 		// The flags API stores a numeric comparison operand as a string, and every other SDK
 		// parses that form. Without this the value is not orderable and the caller falls back
 		// to the API for a flag it could evaluate locally.
-		parsed, err := strconv.ParseFloat(t, 64)
+		parsed, err := parseDecimalFloat(t)
 		// ParseFloat accepts "NaN" and "Inf". A NaN comparison is false whichever way it is
 		// asked, so accepting one would answer the condition instead of falling back.
 		if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
@@ -3391,7 +3402,7 @@ func interfaceToFloat(val interface{}) (float64, error) {
 		i = parsed
 	case json.Number:
 		// A number decoded with UseNumber. Same NaN and Inf rule as the string form.
-		parsed, err := strconv.ParseFloat(string(t), 64)
+		parsed, err := parseDecimalFloat(string(t))
 		if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
 			return 0.0, errors.New("argument not orderable")
 		}
