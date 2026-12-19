@@ -143,9 +143,10 @@ func WithCaptureModel(enabled bool) Option {
 // of one agent conversation in one $session_id where the transport carries no
 // session, as on stateless HTTP. Tools are advertised with an optional
 // conversation_id argument. A call that arrives with neither a transport
-// session nor a valid handle gets a new UUIDv7 handle, appended to its result
-// as a {"conversation_id": ...} text block, and the agent echoes it on later
-// calls. A valid handle sets $mcp_conversation_id and the $session_id derived
+// session nor a valid handle gets a new UUIDv7 handle: added as a
+// "conversation_id" key to a result that is one text block holding a JSON
+// object, else appended to its result as a {"conversation_id": ...} text block.
+// The agent echoes it on later calls. A valid handle sets $mcp_conversation_id and the $session_id derived
 // from it, also over a transport session. A client conversation id, such as
 // ChatGPT's openai/session, outranks the handle, and ChatGPT, which sends one on
 // every call, is advertised no conversation_id and minted no handle. The handle is mirrored into
