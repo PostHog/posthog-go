@@ -3208,9 +3208,12 @@ type FlagDefinitionCacheProvider interface {
 
 	// Shutdown releases any resources held by the provider, such as a lock
 	// acquired by ShouldFetchFlagDefinitions. It runs after active provider calls
-	// finish. If a call the SDK stopped waiting for is still running 10 seconds
-	// after shutdown starts, Shutdown is skipped. If client shutdown times out,
-	// cleanup may complete after Close or CloseWithContext returns.
+	// finish, at most once, and no other method is called after it. If a call the
+	// SDK stopped waiting for is still running 10 seconds after shutdown starts,
+	// Close doesn't wait for it: Shutdown runs once that call returns, and never
+	// if it doesn't. If client shutdown times out, cleanup may complete after
+	// Close or CloseWithContext returns; Shutdown then gets its own 10-second
+	// context instead of the expired one.
 	Shutdown(ctx context.Context) error
 }
 ```
