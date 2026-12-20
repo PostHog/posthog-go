@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -207,8 +209,7 @@ func TestFlagDefinitionCacheResultAfterDeadlineIsIgnored(t *testing.T) {
 		})
 		require.ErrorIs(t, err, context.DeadlineExceeded, "attempt %d", i)
 		require.False(t, fetch)
-		require.True(t, poller.cacheProviderCalls.acquire(time.Now().Add(5*time.Second)))
-		poller.cacheProviderCalls.release()
+		poller.cacheProviderCalls.waitIdle()
 	}
 }
 
@@ -262,9 +263,7 @@ func TestFlagDefinitionCacheAbandonedCallBlocksOverlappingCalls(t *testing.T) {
 	require.True(t, logger.contains("ShouldFetchFlagDefinitions", "earlier call"))
 
 	provider.unblock()
-	require.True(t, poller.cacheProviderCalls.acquire(time.Now().Add(5*time.Second)),
-		"the stuck call releases the provider once it returns")
-	poller.cacheProviderCalls.release()
+	poller.cacheProviderCalls.waitIdle()
 
 	fetchWithin(t, poller)
 	_, _, _, published = provider.calls()
@@ -383,6 +382,7 @@ func TestFlagDefinitionCacheCloseWithoutTimeoutSkipsTheFetchAfterAStuckShouldFet
 	awaitTestValue(t, entered)
 
 	done := make(chan struct{})
+	started := time.Now()
 	go func() {
 		poller.shutdownPoller(context.Background())
 		close(done)
@@ -393,6 +393,8 @@ func TestFlagDefinitionCacheCloseWithoutTimeoutSkipsTheFetchAfterAStuckShouldFet
 	case <-time.After(5 * time.Second):
 		t.Fatal("shutdownPoller hung behind a stuck ShouldFetchFlagDefinitions")
 	}
+	require.Less(t, time.Since(started), 350*time.Millisecond,
+		"Close waited longer than one cacheProviderTimeout for the stuck call")
 	require.Zero(t, requests(), "no flag definitions fetch after Close")
 }
 
@@ -431,7 +433,8 @@ func TestFlagDefinitionCacheProviderPanicsAreRecovered(t *testing.T) {
 
 		require.Equal(t, 1, requests())
 		require.Len(t, poller.state.Load().featureFlags, 2)
-		require.True(t, logger.contains("ShouldFetchFlagDefinitions", "should fetch boom"))
+		require.True(t, logger.contains("ShouldFetchFlagDefinitions", "panic (string)"))
+		require.False(t, logger.contains("should fetch boom"), "the panic value can hold secrets, so only its type is logged")
 	})
 
 	t.Run("GetFlagDefinitions is a miss that keeps loaded definitions", func(t *testing.T) {
@@ -449,7 +452,8 @@ func TestFlagDefinitionCacheProviderPanicsAreRecovered(t *testing.T) {
 
 		require.Equal(t, 1, requests())
 		require.Len(t, poller.state.Load().featureFlags, 2)
-		require.True(t, logger.contains("GetFlagDefinitions", "get boom"))
+		require.True(t, logger.contains("GetFlagDefinitions", "panic (string)"))
+		require.False(t, logger.contains("get boom"), "the panic value can hold secrets, so only its type is logged")
 	})
 
 	t.Run("OnFlagDefinitionsReceived keeps fetched definitions", func(t *testing.T) {
@@ -461,7 +465,8 @@ func TestFlagDefinitionCacheProviderPanicsAreRecovered(t *testing.T) {
 		fetchWithin(t, poller)
 
 		require.Len(t, poller.state.Load().featureFlags, 2)
-		require.True(t, logger.contains("OnFlagDefinitionsReceived", "store boom"))
+		require.True(t, logger.contains("OnFlagDefinitionsReceived", "panic (string)"))
+		require.False(t, logger.contains("store boom"), "the panic value can hold secrets, so only its type is logged")
 	})
 
 	t.Run("Shutdown does not stop the rest of shutdown", func(t *testing.T) {
@@ -471,7 +476,8 @@ func TestFlagDefinitionCacheProviderPanicsAreRecovered(t *testing.T) {
 
 		poller.shutdownCacheProvider(context.Background())
 
-		require.True(t, logger.contains("Shutdown", "shutdown boom"))
+		require.True(t, logger.contains("Shutdown", "panic (string)"))
+		require.False(t, logger.contains("shutdown boom"), "the panic value can hold secrets, so only its type is logged")
 	})
 
 	t.Run("the polling goroutine survives", func(t *testing.T) {
@@ -492,4 +498,140 @@ func TestFlagDefinitionCacheProviderPanicsAreRecovered(t *testing.T) {
 		require.NoError(t, client.ReloadFeatureFlags())
 		require.NoError(t, client.Close())
 	})
+}
+
+func TestFlagDefinitionCacheCloseDoesNotWaitAgainForACallThatAlreadyTimedOut(t *testing.T) {
+	provider := newStuckFlagDefinitionCache(t)
+	provider.stuckFetch = true
+	server, _ := definitionsServer(t, serveDefinitions(cachedFlagDefinitions))
+	poller, err := newStoppedFeatureFlagsPoller("test-api-key", "test-personal-key", newDefaultLogger(false),
+		server.URL, http.Client{}, func() time.Duration { return time.Hour }, 10*time.Second, nil, false, provider)
+	require.NoError(t, err)
+	poller.cacheProviderTimeout = 500 * time.Millisecond
+	poller.start()
+	// The first load gives up on the stuck ShouldFetchFlagDefinitions after one timeout.
+	awaitTestValue(t, poller.firstFeatureFlagRequestFinished)
+
+	started := time.Now()
+	poller.shutdownPoller(context.Background())
+	elapsed := time.Since(started)
+
+	require.Less(t, elapsed, 250*time.Millisecond, "Close waited again for a call it had already given up on")
+	_, _, shutdownCalls, _ := provider.calls()
+	require.Zero(t, shutdownCalls)
+	provider.unblock()
+	require.Eventually(t, func() bool {
+		_, _, shutdownCalls, _ := provider.calls()
+		return shutdownCalls == 1
+	}, 5*time.Second, time.Millisecond, "Shutdown runs once the stuck call returns")
+}
+
+func TestFlagDefinitionCacheShutdownGetsItsOwnTimeoutAfterAStuckCallReturns(t *testing.T) {
+	provider := newStuckFlagDefinitionCache(t)
+	provider.stuckFetch = true
+	shutdownTimeLeft := make(chan time.Duration, 1)
+	provider.onShutdown = func(ctx context.Context) error {
+		deadline, _ := ctx.Deadline()
+		shutdownTimeLeft <- time.Until(deadline)
+		return nil
+	}
+	server, _ := definitionsServer(t, serveDefinitions(cachedFlagDefinitions))
+	poller, err := newStoppedFeatureFlagsPoller("test-api-key", "test-personal-key", newDefaultLogger(false),
+		server.URL, http.Client{}, func() time.Duration { return time.Hour }, 10*time.Second, nil, false, provider)
+	require.NoError(t, err)
+	poller.cacheProviderTimeout = 400 * time.Millisecond
+	poller.start()
+	awaitTestValue(t, poller.firstFeatureFlagRequestFinished)
+
+	// The stuck call returns shortly before a shutdown wait for it would end.
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		provider.unblock()
+	}()
+	poller.shutdownPoller(context.Background())
+
+	require.Greater(t, awaitTestValue(t, shutdownTimeLeft), 200*time.Millisecond,
+		"Shutdown shared its budget with the wait for the earlier call")
+}
+
+type shutdownContextKey struct{}
+
+func TestFlagDefinitionCacheDeferredShutdownKeepsTheCallerContextValues(t *testing.T) {
+	provider := newStuckFlagDefinitionCache(t)
+	provider.stuckFetch = true
+	shutdownValue := make(chan any, 1)
+	provider.onShutdown = func(ctx context.Context) error {
+		shutdownValue <- ctx.Value(shutdownContextKey{})
+		return nil
+	}
+	server, _ := definitionsServer(t, serveDefinitions(cachedFlagDefinitions))
+	poller, _ := newTimedCachingTestPoller(t, server.URL, provider)
+	fetchWithin(t, poller)
+
+	poller.shutdownCacheProvider(context.WithValue(context.Background(), shutdownContextKey{}, "trace-1"))
+	provider.unblock()
+
+	require.Equal(t, "trace-1", awaitTestValue(t, shutdownValue))
+}
+
+func TestFlagDefinitionCacheNoFetchWhileCaptureLanesDrainOnClose(t *testing.T) {
+	fetching := make(chan struct{}, 1)
+	releaseFetch := make(chan struct{})
+	var releaseFetchOnce sync.Once
+	unblockFetch := func() { releaseFetchOnce.Do(func() { close(releaseFetch) }) }
+	provider := &fakeFlagDefinitionCache{
+		shouldFetch: true,
+		onShouldFetch: func(context.Context) {
+			fetching <- struct{}{}
+			<-releaseFetch
+		},
+	}
+
+	capturing := make(chan struct{}, 1)
+	releaseCapture := make(chan struct{})
+	var releaseCaptureOnce sync.Once
+	unblockCapture := func() { releaseCaptureOnce.Do(func() { close(releaseCapture) }) }
+	var definitionsRequests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/flags/definitions"):
+			definitionsRequests.Add(1)
+			_, _ = w.Write([]byte(cachedFlagDefinitions))
+		case r.URL.Path == capturePath:
+			select {
+			case capturing <- struct{}{}:
+			default:
+			}
+			<-releaseCapture
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(unblockCapture)
+	t.Cleanup(unblockFetch)
+
+	cli, err := NewWithConfig("phc_test", Config{
+		Endpoint:                           server.URL,
+		SecretKey:                          "phs_test",
+		Interval:                           time.Hour,
+		DefaultFeatureFlagsPollingInterval: time.Hour,
+		FlagDefinitionCacheProvider:        provider,
+	})
+	require.NoError(t, err)
+	awaitTestValue(t, fetching)
+	require.NoError(t, cli.Enqueue(Capture{DistinctId: "user-1", Event: "event"}))
+
+	closed := make(chan error, 1)
+	go func() { closed <- cli.Close() }()
+	// Close is now draining the analytics lane.
+	awaitTestValue(t, capturing)
+
+	unblockFetch()
+	awaitTestValue(t, cli.(*client).featureFlagsPoller.firstFeatureFlagRequestFinished)
+	require.Zero(t, definitionsRequests.Load(), "a flag definitions fetch started after Close began")
+
+	unblockCapture()
+	require.NoError(t, awaitTestValue(t, closed))
 }

@@ -1785,6 +1785,9 @@ func (c *client) CloseWithContext(ctx context.Context) error {
 
 	c.closeOnce.Do(func() {
 		alreadyClosed = false
+		if c.featureFlagsPoller != nil {
+			c.featureFlagsPoller.beginShutdown()
+		}
 		// Mark as closed to fast-fail new Enqueue calls. Under the write lock so
 		// every in-flight send finishes first and every later one sees it.
 		c.sendMu.Lock()
