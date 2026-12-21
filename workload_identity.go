@@ -28,8 +28,8 @@ type SubjectTokenFunc func(ctx context.Context, audience string) (string, error)
 // WorkloadIdentity configures local evaluation to fetch flag definitions with
 // a short-lived PostHog token instead of a long-lived SecretKey. The SDK
 // exchanges the platform's OIDC token for a PostHog token at the exchange host
-// and refreshes it before it expires. A project admin must add a workload
-// trust policy that matches the workload. Event capture and remote flag
+// and refreshes it before it expires. An organization admin must add a
+// trusted workload that matches the workload. Event capture and remote flag
 // evaluation keep using the project API key.
 type WorkloadIdentity struct {
 	// ProjectID is the ID of the PostHog project the token is for.
@@ -106,7 +106,7 @@ type WorkloadIdentityError struct {
 
 	// Terminal reports that PostHog refused the exchange with a status other
 	// than 200, 429 or 5xx, so retrying soon will not help until something
-	// changes, such as a trust policy or the platform's token configuration.
+	// changes, such as a trusted workload or the platform's token configuration.
 	// The SDK retries a terminal failure every 5 minutes, a 429 after its
 	// Retry-After, and any other failure with exponential backoff.
 	Terminal bool
@@ -120,8 +120,8 @@ type WorkloadIdentityError struct {
 	StatusCode int
 
 	// Details holds the other fields of PostHog's error response as sent,
-	// such as the project ID or the link to approve a pending trust policy
-	// request.
+	// such as the project ID or the link to approve a pending request for a
+	// trusted workload.
 	Details map[string]any
 
 	// Err is the underlying error, such as the error SubjectToken returned.
@@ -383,13 +383,14 @@ func (s *workloadTokenSource) accessToken(ctx context.Context) (string, error) {
 // logsAsError reports whether a failure is logged at error level, once until
 // its code changes or an exchange succeeds, rather than as a warning on every
 // failure. Terminal failures and a failing token source need an operator to
-// change something, such as a trust policy or a token volume mount.
+// change something, such as a trusted workload or a token volume mount.
 func logsAsError(err *WorkloadIdentityError) bool {
 	return err.Terminal || err.Code == WorkloadSubjectTokenUnavailable
 }
 
 // describeWorkloadError formats a failure for the logs with the server's
-// details, such as the link that approves a pending trust policy request.
+// details, such as the link that approves a pending request for a trusted
+// workload.
 func describeWorkloadError(err *WorkloadIdentityError) string {
 	if len(err.Details) == 0 {
 		return err.Error()

@@ -8,8 +8,8 @@ import (
 
 // Local evaluation on Kubernetes without a long-lived key. The pod mounts a
 // projected service account token issued for the audience
-// https://us.posthog.com, and a workload trust policy in project 12345 matches
-// the pod's service account.
+// https://us.posthog.com, and a trusted workload in project 12345 matches the
+// pod's service account.
 func ExampleWorkloadIdentity() {
 	client, err := posthog.NewWithConfig("phc_...", posthog.Config{
 		Endpoint: "https://us.i.posthog.com",

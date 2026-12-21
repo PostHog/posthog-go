@@ -130,9 +130,9 @@ type Client interface {
 	// Use this instead of calling GetFeatureFlag and GetFeatureFlagPayload separately.
 	// An existing flag that evaluates to false returns &FeatureFlagResult{Enabled: false}
 	// with a nil error. It returns ErrFlagNotFound when the flag doesn't exist or is omitted
-	// from the response, ErrNoSecretKey when OnlyEvaluateLocally is true without SecretKey or
-	// a FlagDefinitionCacheProvider, and the underlying evaluation error when definition
-	// loading, local matching, or the remote /flags request fails.
+	// from the response, ErrNoSecretKey when OnlyEvaluateLocally is true without SecretKey,
+	// WorkloadIdentity, or a FlagDefinitionCacheProvider, and the underlying evaluation
+	// error when definition loading, local matching, or the remote /flags request fails.
 	GetFeatureFlagResult(FeatureFlagPayload) (*FeatureFlagResult, error)
 
 	// GetFeatureFlagPayload returns the payload for the matching flag value, or an
@@ -152,7 +152,8 @@ type Client interface {
 
 	// GetAllFlags evaluates all flags for a user. Returned values are booleans for
 	// boolean flags and strings for multivariate variants. It returns ErrNoSecretKey
-	// when OnlyEvaluateLocally is true without SecretKey or a FlagDefinitionCacheProvider.
+	// when OnlyEvaluateLocally is true without SecretKey, WorkloadIdentity, or a
+	// FlagDefinitionCacheProvider.
 	GetAllFlags(FeatureFlagPayloadNoKey) (map[string]interface{}, error)
 
 	// EvaluateFlags returns a snapshot of feature-flag evaluations for the
@@ -182,14 +183,14 @@ type Client interface {
 	// were resolved locally, EvaluateFlags returns a non-nil snapshot containing
 	// the locally-evaluated flags alongside the error so the caller can still
 	// branch on what was resolved.
-	// If OnlyEvaluateLocally is true and neither SecretKey nor a
+	// If OnlyEvaluateLocally is true and none of SecretKey, WorkloadIdentity, or a
 	// FlagDefinitionCacheProvider is configured, returns ErrNoSecretKey.
 	EvaluateFlags(EvaluateFlagsPayload) (*FeatureFlagEvaluations, error)
 
 	// ReloadFeatureFlags schedules an asynchronous reload of local feature flag
 	// definitions and returns immediately without waiting for the fetch.
-	// If neither SecretKey nor a FlagDefinitionCacheProvider is configured,
-	// returns ErrNoSecretKey. Returns ErrClosed after Close when flags are
+	// If none of SecretKey, WorkloadIdentity, or a FlagDefinitionCacheProvider is
+	// configured, returns ErrNoSecretKey. Returns ErrClosed after Close when flags are
 	// configured.
 	//
 	// To wait for the reload and inspect fetch errors such as
@@ -1071,8 +1072,8 @@ var _ FlagReloader = (*client)(nil)
 
 // ReloadFeatureFlagsWithContext fetches local feature flag definitions and waits
 // until they are in use. It returns ctx.Err() if ctx ends first; the fetch then
-// still completes in the background. It needs a SecretKey or a
-// FlagDefinitionCacheProvider, like ReloadFeatureFlags.
+// still completes in the background. It needs a SecretKey, WorkloadIdentity, or
+// a FlagDefinitionCacheProvider, like ReloadFeatureFlags.
 func (c *client) ReloadFeatureFlagsWithContext(ctx context.Context) error {
 	if c.disabled.Load() {
 		return ErrSDKDisabled

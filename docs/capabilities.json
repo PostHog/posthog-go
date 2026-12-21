@@ -32,6 +32,11 @@
   "Exception": "capture-exception",
   "GroupIdentify": "group-identify",
   "Identify": "identify",
+  "SubjectTokenFunc": "workload-identity",
+  "WorkloadExchangeEvent": "workload-identity",
+  "WorkloadIdentity": "workload-identity",
+  "WorkloadIdentityError": "workload-identity",
+  "WorkloadIdentityErrorCode": "workload-identity",
   "next": {
     "Client.EnqueueAI": "capture-ai",
     "posthog.EnqueueAIWithContext": "capture-ai"

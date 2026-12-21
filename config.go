@@ -64,9 +64,10 @@ type Config struct {
 	// SecretKey is the credential used to fetch local feature flag definitions,
 	// remote config payloads, and lower-latency flag APIs. It accepts either a Personal
 	// API Key (phx_...) or a Project Secret API Key (phs_...). Local evaluation can
-	// also use definitions from FlagDefinitionCacheProvider without this key.
-	// Without either, feature flag methods fall back to the /flags endpoint unless
-	// the method requires local-only behavior. When both SecretKey and PersonalApiKey
+	// also fetch definitions with WorkloadIdentity, or use definitions from
+	// FlagDefinitionCacheProvider, without this key. Without any of them, feature
+	// flag methods fall back to the /flags endpoint unless the method requires
+	// local-only behavior. When both SecretKey and PersonalApiKey
 	// are set, SecretKey takes precedence. Client.Emails uses it too, which needs
 	// a Project Secret API Key with the transactional_email:write scope to send,
 	// and transactional_email:read or transactional_email:write for Get.
@@ -127,7 +128,8 @@ type Config struct {
 	Interval time.Duration
 
 	// DefaultFeatureFlagsPollingInterval is the interval for reloading local feature
-	// flag definitions when SecretKey or FlagDefinitionCacheProvider is configured.
+	// flag definitions when SecretKey, WorkloadIdentity, or
+	// FlagDefinitionCacheProvider is configured.
 	// If zero, it defaults to DefaultFeatureFlagsPollingInterval (30s). Any other
 	// value below 5s, including a negative one, is raised to 5s with a warning.
 	// Use DisableFeatureFlagsPolling to turn automatic polling off.
@@ -160,10 +162,10 @@ type Config struct {
 	NextFeatureFlagsPollingTick func() time.Duration
 
 	// FlagDefinitionCacheProvider shares local evaluation flag definitions with other
-	// SDK instances through an external cache. Without SecretKey, instances read
-	// cached definitions for local evaluation without consulting the provider's
-	// fetch decision or publishing. Fetching definitions from PostHog requires
-	// SecretKey.
+	// SDK instances through an external cache. Without SecretKey or
+	// WorkloadIdentity, instances read cached definitions for local evaluation
+	// without consulting the provider's fetch decision or publishing. Fetching
+	// definitions from PostHog requires SecretKey or WorkloadIdentity.
 	// See https://posthog.com/docs/feature-flags/local-evaluation/distributed-environments
 	// for guidance.
 	//
