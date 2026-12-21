@@ -1547,7 +1547,8 @@ func (poller *FeatureFlagsPoller) publishFlagDefinitions(data json.RawMessage) {
 // poller already stopped waiting for is still running, Shutdown runs once that
 // call returns instead, so the two never overlap, the provider still gets its
 // cleanup, and shutdown doesn't wait for that call a second time. Shutdown gets
-// its own cacheProviderTimeout, bounded by ctx while ctx is live.
+// its own cacheProviderTimeout; when it runs here, ctx's deadline also caps it,
+// while a deferred Shutdown keeps ctx's values but not its deadline.
 func (poller *FeatureFlagsPoller) shutdownCacheProvider(ctx context.Context) {
 	if poller.cacheProvider == nil {
 		return

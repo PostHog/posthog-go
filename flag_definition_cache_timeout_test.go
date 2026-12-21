@@ -541,9 +541,11 @@ func TestFlagDefinitionCacheShutdownGetsItsOwnTimeoutAfterAStuckCallReturns(t *t
 	require.NoError(t, err)
 	poller.cacheProviderTimeout = 400 * time.Millisecond
 	poller.start()
+	// The first load gives up on the stuck ShouldFetchFlagDefinitions, so Close
+	// doesn't wait for it again and defers Shutdown until it returns.
 	awaitTestValue(t, poller.firstFeatureFlagRequestFinished)
 
-	// The stuck call returns shortly before a shutdown wait for it would end.
+	// The deferred Shutdown starts once the stuck call returns.
 	go func() {
 		time.Sleep(300 * time.Millisecond)
 		provider.unblock()
@@ -552,6 +554,28 @@ func TestFlagDefinitionCacheShutdownGetsItsOwnTimeoutAfterAStuckCallReturns(t *t
 
 	require.Greater(t, awaitTestValue(t, shutdownTimeLeft), 200*time.Millisecond,
 		"Shutdown shared its budget with the wait for the earlier call")
+}
+
+func TestFlagDefinitionCacheShutdownWaitDoesNotShortenShutdownTimeout(t *testing.T) {
+	shutdownTimeLeft := make(chan time.Duration, 1)
+	provider := &fakeFlagDefinitionCache{onShutdown: func(ctx context.Context) error {
+		deadline, _ := ctx.Deadline()
+		shutdownTimeLeft <- time.Until(deadline)
+		return nil
+	}}
+	poller := newCachingTestPoller(t, "http://127.0.0.1", provider)
+	poller.cacheProviderTimeout = 400 * time.Millisecond
+
+	// A provider call that nobody abandoned returns before the shutdown wait ends.
+	require.True(t, poller.cacheProviderCalls.acquire(time.Time{}))
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		poller.cacheProviderCalls.release()
+	}()
+	poller.shutdownCacheProvider(context.Background())
+
+	require.Greater(t, awaitTestValue(t, shutdownTimeLeft), 200*time.Millisecond,
+		"Shutdown shared its timeout with the wait for the running call")
 }
 
 type shutdownContextKey struct{}
