@@ -66,7 +66,11 @@ type callStart struct {
 	tool     toolInfo
 	// asked is whether the handler's last run asked for input. mcp-go runs the
 	// handler again for a legacy client, whose input it gets itself.
-	asked        *atomic.Bool
+	asked *atomic.Bool
+	// folded is whether deliver folded the minted handle into the result's
+	// text rather than appending its block. An empty object folds into the
+	// very text of that block, so received cannot tell the two apart by text.
+	folded       *atomic.Bool
 	conversation conversation
 	// end finishes the call's session, once: from the handler middleware when
 	// the handler returns or panics, else from the hooks for a call the
@@ -80,7 +84,7 @@ type callStart struct {
 
 func newCallStart(end func()) callStart {
 	var once sync.Once
-	return callStart{asked: &atomic.Bool{}, end: func() { once.Do(end) }}
+	return callStart{asked: &atomic.Bool{}, folded: &atomic.Bool{}, end: func() { once.Do(end) }}
 }
 
 type conversation struct {
@@ -88,17 +92,29 @@ type conversation struct {
 	minted bool
 }
 
-// received is result without the handle block the instrumentation appended,
-// and whether the client received the handle minted for this call. Output
-// validation or middleware outside Instrument can still replace the result
-// after the instrumentation appends the block.
+// received is result without the handle the instrumentation appended or
+// folded into its text, and whether the client received the handle minted for
+// this call. Output validation or middleware outside Instrument can still
+// replace the result after the instrumentation delivers the handle.
 func (call callStart) received(result *mcp.CallToolResult) (*mcp.CallToolResult, bool) {
 	if !call.conversation.minted || result == nil {
 		return result, false
 	}
 	block := call.handleBlock()
 	for i, content := range result.Content {
-		if text, ok := content.(mcp.TextContent); ok && text.Text == block {
+		text, ok := content.(mcp.TextContent)
+		if !ok {
+			continue
+		}
+		if call.folded.Load() {
+			if original, ok := unfoldHandle(text.Text, call.conversation.id); ok {
+				text.Text = original
+				returned := *result
+				returned.Content = slices.Clone(result.Content)
+				returned.Content[i] = text
+				return &returned, true
+			}
+		} else if text.Text == block {
 			returned := *result
 			returned.Content = slices.Delete(slices.Clone(result.Content), i, i+1)
 			return &returned, true
@@ -116,14 +132,26 @@ func (call callStart) recordedHandle(delivered bool) string {
 	return call.conversation.id
 }
 
-// deliver appends a minted handle to the result the agent receives. A round
-// that asks for input carries none, as in posthogmcpsdk: the retry that ends
-// the call delivers it.
+// deliver gives the agent a minted handle: folded into the result's text when
+// that is exactly one text block holding a JSON object, else in a text block
+// appended to it. A round that asks for input carries none, as in
+// posthogmcpsdk: the retry that ends the call delivers it.
 func (call callStart) deliver(result *mcp.CallToolResult, err error) *mcp.CallToolResult {
 	if !call.conversation.minted || err != nil || result == nil || asksForInput(result) {
 		return result
 	}
 	delivered := *result
+	if len(delivered.Content) == 1 {
+		if text, ok := delivered.Content[0].(mcp.TextContent); ok {
+			if folded, ok := foldHandle(text.Text, call.conversation.id); ok {
+				text.Text = folded
+				delivered.Content = []mcp.Content{text}
+				call.folded.Store(true)
+				return &delivered
+			}
+		}
+	}
+	call.folded.Store(false)
 	delivered.Content = append(slices.Clip(delivered.Content), mcp.NewTextContent(call.handleBlock()))
 	return &delivered
 }

@@ -110,7 +110,11 @@ func TestClientConversationIDs(t *testing.T) {
 			} else {
 				assert.Empty(t, delivered, "the result carries no conversation_id block")
 			}
-			assert.JSONEq(t, `{"query":"flags"}`, result.Content[0].(*mcpsdk.TextContent).Text, "the handler never sees conversation_id")
+			wantText := `{"query":"flags"}`
+			if test.wantHandle {
+				wantText = withHandleKey(wantText, delivered)
+			}
+			assert.JSONEq(t, wantText, result.Content[0].(*mcpsdk.TextContent).Text, "the handler never sees conversation_id")
 
 			properties := queue.onlyToolCall(t)
 			assert.Equal(t, test.wantSource, properties["$mcp_session_source"])

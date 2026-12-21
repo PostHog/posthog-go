@@ -223,8 +223,13 @@ in its own `$session_id`. The session ID a stateless go-sdk server assigns a
 request that sends none is new on every request, so it does not count. The
 middleware adds an optional `conversation_id` string to every tool's input
 schema. When a call arrives with neither a transport session nor a valid
-handle, it appends a new UUIDv7 handle to the result as a final text block,
-`{"conversation_id":"<handle>"}`, and the agent passes it back on later calls.
+handle, it gives the result a new UUIDv7 handle, and the agent passes it back
+on later calls. When the result is one text block holding a JSON object, such
+as a typed tool's output, the handle is added to that object as a
+`"conversation_id"` key, and the rest of the text stays byte for byte: some
+clients, such as Gemini, read only one text block. Any other result, including
+an object with its own `conversation_id`, gets the handle as a final text
+block, `{"conversation_id":"<handle>"}`.
 Tools whose output schema is a plain object (`"type": "object"`, without
 `$ref`, `allOf`, `anyOf`, or `oneOf`) also get an optional `_mcp_instructions`
 property. When a call has a handle, new or echoed, their result carries it
