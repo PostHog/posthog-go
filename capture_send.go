@@ -271,12 +271,15 @@ func (c *client) partitionResults(l *lane, res *attemptResult, data []json.RawMe
 			retry.add(data[idx], msgs[idx], id)
 		case resultDrop:
 			if r.Details != nil && *r.Details == detailsAIEventTooBig {
-				var limit int64
+				// Zero logs the limit as not reported: only a cap the SDK would learn is named.
+				var limit int
 				if n, err := strconv.ParseInt(string(r.Limit), 10, 64); err == nil {
-					limit = n
 					c.observeEventCap(l, n)
+					if n >= aiLearnedCapFloor && n <= aiEventCapCeiling {
+						limit = int(n)
+					}
 				}
-				if stripped, ok := c.resendWithoutContent(l, sizeResent, id, msgs[idx], data[idx], int(limit)); ok {
+				if stripped, ok := c.resendWithoutContent(l, sizeResent, id, msgs[idx], data[idx], limit); ok {
 					resend.add(stripped, msgs[idx], id)
 					continue
 				}
