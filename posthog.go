@@ -233,6 +233,8 @@ type preparedMessage struct {
 	// uuid is the per-event UUID, used to correlate per-event results in the
 	// capture response.
 	uuid string
+	// removal is set when the event's AI content was removed to fit the limit.
+	removal *contentRemoval
 }
 
 // preparedBatch holds both raw data for efficient serialization and
@@ -244,6 +246,19 @@ type preparedBatch struct {
 	// uuids holds the per-event UUID aligned with data/msgs, used by the send
 	// path to correlate per-event results.
 	uuids []string
+	// removals is aligned with data, nil for an event sent with its content.
+	removals []*contentRemoval
+}
+
+func (b *preparedBatch) add(p preparedMessage) {
+	b.data = append(b.data, p.data)
+	b.msgs = append(b.msgs, p.msg)
+	b.uuids = append(b.uuids, p.uuid)
+	b.removals = append(b.removals, p.removal)
+}
+
+func (b preparedBatch) message(i int) preparedMessage {
+	return preparedMessage{data: b.data[i], msg: b.msgs[i], uuid: b.uuids[i], removal: b.removals[i]}
 }
 
 type client struct {
@@ -1971,25 +1986,18 @@ func (c *client) loop(l *lane) {
 	defer close(l.batches) // prevent any pending receives from blocking
 	defer close(l.shutdown)
 
-	var batchData []json.RawMessage
-	var batchMsgs []APIMessage
-	var batchUuids []string
+	var pending preparedBatch
 	var batchSize int
-	// strippedInBatch counts events that lost their AI content on the way into
-	// the batch, logged as one line when the batch is sent.
-	var strippedInBatch int
 
 	tick := time.NewTicker(c.Interval)
 	defer tick.Stop()
 
 	// Helper to create and send a batch
 	flushBatch := func() bool {
-		if len(batchData) == 0 {
+		if len(pending.data) == 0 {
 			return true
 		}
-		batch, refitStripped := c.refitBatch(l, preparedBatch{data: batchData, msgs: batchMsgs, uuids: batchUuids})
-		c.warnContentRemoved(l, strippedInBatch+refitStripped, "over the per-event limit")
-		strippedInBatch = 0
+		batch := c.refitBatch(l, pending)
 		if len(batch.data) == 0 {
 			return true
 		}
@@ -1998,41 +2006,42 @@ func (c *client) loop(l *lane) {
 			c.notifyLocalFailure(l, batch.msgs, ErrTooManyRequests)
 			return false
 		}
+		for _, r := range batch.removals {
+			if r != nil {
+				c.warnContentRemoved(l, r)
+			}
+		}
 		return true
 	}
 
 	// Helper to reset batch state
 	resetBatch := func() {
-		batchData, batchMsgs, batchUuids, batchSize = nil, nil, nil, 0
+		pending, batchSize = preparedBatch{}, 0
 	}
 
 	// Helper to process a single message: validate, batch, flush if needed.
 	// Returns false if message was rejected (oversized).
 	processMessage := func(prepared preparedMessage) bool {
-		size := len(prepared.data)
-		prepared, fits, stripped := c.shrinkToLimit(l, prepared)
+		prepared, fits := c.shrinkToLimit(l, prepared)
 		if !fits {
 			return false
 		}
 		msgSize := len(prepared.data)
-		if stripped {
-			strippedInBatch++
+		if prepared.removal != nil {
 			// The batch keeps the caller's message, content included, until
 			// its callback runs, so it counts toward the batch at full size.
-			msgSize = size
+			msgSize = prepared.removal.before
 		}
 
-		if batchSize+msgSize > l.cfg.maxBatchBytes && len(batchData) > 0 {
+		if batchSize+msgSize > l.cfg.maxBatchBytes && len(pending.data) > 0 {
 			flushBatch()
 			resetBatch()
 		}
 
-		batchData = append(batchData, prepared.data)
-		batchMsgs = append(batchMsgs, prepared.msg)
-		batchUuids = append(batchUuids, prepared.uuid)
+		pending.add(prepared)
 		batchSize += msgSize
 
-		if len(batchData) >= c.BatchSize {
+		if len(pending.data) >= c.BatchSize {
 			flushBatch()
 			resetBatch()
 		}
@@ -2045,7 +2054,7 @@ func (c *client) loop(l *lane) {
 			if !processMessage(prepared) {
 				continue
 			}
-			c.debugf("%s: buffer (%d/%d, %d bytes)", l.cfg.name, len(batchData), c.BatchSize, batchSize)
+			c.debugf("%s: buffer (%d/%d, %d bytes)", l.cfg.name, len(pending.data), c.BatchSize, batchSize)
 
 		case reply := <-l.flushRequests:
 			// Bound the drain to the queue observed at this barrier. Continual
@@ -2060,8 +2069,8 @@ func (c *client) loop(l *lane) {
 			reply <- l.pendingDeliveries()
 
 		case <-tick.C:
-			if len(batchData) > 0 {
-				c.debugf("interval flush – sending %d messages", len(batchData))
+			if len(pending.data) > 0 {
+				c.debugf("interval flush – sending %d messages", len(pending.data))
 				flushBatch()
 				resetBatch()
 			}
@@ -2078,8 +2087,8 @@ func (c *client) loop(l *lane) {
 			}
 
 			// Flush any remaining messages
-			if len(batchData) > 0 {
-				c.debugf("flushing final batch of %d messages", len(batchData))
+			if len(pending.data) > 0 {
+				c.debugf("flushing final batch of %d messages", len(pending.data))
 				flushBatch()
 			}
 

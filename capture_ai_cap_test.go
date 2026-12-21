@@ -143,13 +143,24 @@ func (o *capOutcome) counts() (int, []error) {
 }
 
 type warnLines struct {
-	mu    sync.Mutex
-	lines []string
+	mu     sync.Mutex
+	lines  []string
+	errors []string
 }
 
 func (l *warnLines) Debugf(string, ...interface{}) {}
 func (l *warnLines) Logf(string, ...interface{})   {}
-func (l *warnLines) Errorf(string, ...interface{}) {}
+func (l *warnLines) Errorf(format string, args ...interface{}) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.errors = append(l.errors, fmt.Sprintf(format, args...))
+}
+
+func (l *warnLines) errorSnapshot() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.errors...)
+}
 func (l *warnLines) Warnf(format string, args ...interface{}) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -726,4 +737,355 @@ func TestSizeRefusalLimitBelowTheFloorIsNotLearned(t *testing.T) {
 
 	require.Equal(t, 2, srv.sends(capUuidA), "the refusal itself is still answered with a stripped resend")
 	require.True(t, srv.last().hasContent(), "the starting cap stays in force")
+}
+
+func TestContentRemovedWarningsNameOnlyTheEventsSentWithoutContent(t *testing.T) {
+	t.Run("an intact batch before a stripped event logs nothing", func(t *testing.T) {
+		logs := &warnLines{}
+		srv := newScriptedAIServer(t, nil)
+		c, _ := capTestClient(t, srv.URL, func(cfg *Config) {
+			cfg.BatchSize = 10
+			cfg.Interval = time.Hour
+			cfg.Logger = logs
+		})
+
+		require.NoError(t, c.EnqueueAI(aiEvent(capUuidA, 100, true)))
+		require.NoError(t, c.EnqueueAI(aiEvent(capUuidB, 13_000_000, true)))
+
+		require.Eventually(t, func() bool { return len(srv.sent()) == 1 }, 5*time.Second, time.Millisecond)
+		require.Equal(t, capUuidA, srv.sent()[0][0].Uuid)
+		require.True(t, srv.sent()[0][0].hasContent())
+		earlyLogs := logs.snapshot()
+		require.NoError(t, c.Close())
+
+		require.Empty(t, earlyLogs)
+		require.Len(t, logs.snapshot(), 1, "the stripped event is named when its own batch is sent")
+	})
+
+	t.Run("each stripped event gets its own line", func(t *testing.T) {
+		logs := &warnLines{}
+		srv := newScriptedAIServer(t, nil)
+		c, _ := capTestClient(t, srv.URL, func(cfg *Config) {
+			cfg.BatchSize = 10
+			cfg.Interval = time.Hour
+			cfg.Logger = logs
+		})
+
+		require.NoError(t, c.EnqueueAI(aiEvent(capUuidA, 13_000_000, true)))
+		require.NoError(t, c.EnqueueAI(aiEvent(capUuidB, 13_000_000, true)))
+		require.NoError(t, c.Close())
+
+		require.Len(t, srv.sent(), 2)
+		require.Len(t, logs.snapshot(), 2)
+	})
+
+	t.Run("a stripped event dropped before sending logs nothing", func(t *testing.T) {
+		release := make(chan struct{})
+		srv := newScriptedAIServer(t, func(n int, _ []string) aiResponse {
+			if n == 0 {
+				<-release
+				return aiResponse{header: "1000000"}
+			}
+			return aiResponse{}
+		})
+		logs := &warnLines{}
+		c, out := capTestClient(t, srv.URL, func(cfg *Config) {
+			cfg.BatchSize = 10
+			cfg.Interval = time.Hour
+			cfg.Logger = logs
+		})
+
+		require.NoError(t, c.EnqueueAI(aiEvent(capUuidA, 100, false)))
+		flushed := make(chan error, 1)
+		go func() { flushed <- c.Flush() }()
+		require.Eventually(t, func() bool { return len(srv.sent()) == 1 }, 5*time.Second, time.Millisecond)
+
+		props := NewProperties().
+			Set("$ai_input", strings.Repeat("x", 11_000_000)).
+			Set("blob", strings.Repeat("y", 2_000_000))
+		require.NoError(t, c.EnqueueAI(Capture{Uuid: capUuidB, DistinctId: "d", Event: "$ai_generation", Properties: props}))
+		time.Sleep(100 * time.Millisecond)
+		close(release)
+		require.NoError(t, <-flushed)
+		require.NoError(t, c.Close())
+
+		require.Equal(t, 0, srv.sends(capUuidB))
+		_, failures := out.counts()
+		require.Len(t, failures, 1)
+		require.ErrorIs(t, failures[0], ErrMessageTooBig)
+		require.Empty(t, logs.snapshot())
+	})
+}
+
+func TestContentRemovedWarningNamesTheEventSizesAndLimit(t *testing.T) {
+	logs := &warnLines{}
+	srv := newScriptedAIServer(t, nil)
+	c, _ := capTestClient(t, srv.URL, func(cfg *Config) {
+		cfg.CaptureAIMaxEventBytes = 100_000
+		cfg.Logger = logs
+	})
+
+	props := NewProperties().
+		Set("$ai_model", "test-model").
+		Set("$ai_input", "SECRET-CONTENT-"+strings.Repeat("x", 200_000))
+	require.NoError(t, c.EnqueueAI(Capture{Uuid: capUuidA, DistinctId: "d", Event: "$ai_generation", Properties: props}))
+	require.NoError(t, c.Close())
+
+	lines := logs.snapshot()
+	require.Len(t, lines, 1)
+	require.Contains(t, lines[0], "$ai_generation")
+	require.Contains(t, lines[0], fmt.Sprint(100_000+aiEnvelopeHeadroom))
+	require.Regexp(t, `\(2\d{5} bytes\).*\(\d{2,4} bytes\)`, lines[0], "sizes before and after removal")
+	require.NotContains(t, lines[0], "SECRET-CONTENT")
+}
+
+func TestSizeResendWarningNamesTheEventSizesAndLimit(t *testing.T) {
+	cases := []struct {
+		name      string
+		response  func(ids []string) aiResponse
+		wantLimit string
+	}{
+		{"ai_event_too_big", func(ids []string) aiResponse {
+			return aiResponse{body: tooBigBody(ids[0], 5_000_000, 6_000_000)}
+		}, "5000000 bytes"},
+		{"bare 413", func([]string) aiResponse {
+			return aiResponse{status: http.StatusRequestEntityTooLarge}
+		}, "not reported"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := &warnLines{}
+			srv := newScriptedAIServer(t, func(n int, ids []string) aiResponse {
+				if n == 0 {
+					return tc.response(ids)
+				}
+				return aiResponse{}
+			})
+			c, _ := capTestClient(t, srv.URL, func(cfg *Config) { cfg.Logger = logs })
+
+			props := NewProperties().Set("$ai_input", "SECRET-CONTENT-"+strings.Repeat("x", 1000))
+			sendAndWait(t, c, Capture{Uuid: capUuidA, DistinctId: "d", Event: "$ai_generation", Properties: props})
+			require.NoError(t, c.Close())
+
+			lines := logs.snapshot()
+			require.Len(t, lines, 1)
+			require.Contains(t, lines[0], "$ai_generation")
+			require.Contains(t, lines[0], tc.wantLimit)
+			require.Regexp(t, `\(1\d{3} bytes\).*\(\d{2,3} bytes\)`, lines[0], "sizes before and after removal")
+			require.NotContains(t, lines[0], "SECRET-CONTENT")
+		})
+	}
+}
+
+func TestSizeResendOnTheLastAttemptLeavesItsRetryEventsExhausted(t *testing.T) {
+	srv := newScriptedAIServer(t, func(n int, ids []string) aiResponse {
+		if n == 0 {
+			return aiResponse{body: fmt.Sprintf(`{"results":{%q:{"result":"retry"},%q:{"result":"drop","details":"ai_event_too_big","limit":5000000,"size":6000000}}}`, ids[0], ids[1])}
+		}
+		return aiResponse{}
+	})
+	waits := &backoffWaits{}
+	c, out := capTestClient(t, srv.URL, func(cfg *Config) {
+		cfg.BatchSize = 2
+		cfg.MaxRetries = Ptr(0)
+		cfg.RetryAfter = waits.retryAfter
+	})
+
+	require.NoError(t, c.EnqueueAI(aiEvent(capUuidA, 100, false)))
+	require.NoError(t, c.EnqueueAI(aiEvent(capUuidB, 100, true)))
+	require.Eventually(t, func() bool { return len(srv.sent()) == 2 }, 5*time.Second, time.Millisecond)
+	require.NoError(t, c.Close())
+
+	reqs := srv.sent()
+	require.Len(t, reqs, 2)
+	require.Len(t, reqs[1], 1)
+	require.Equal(t, capUuidB, reqs[1][0].Uuid)
+	require.False(t, reqs[1][0].hasContent())
+	require.Empty(t, waits.snapshot(), "the size resend waits for no backoff")
+	successes, failures := out.counts()
+	require.Equal(t, 1, successes)
+	require.Len(t, failures, 1)
+	var eventErr *CaptureEventError
+	require.ErrorAs(t, failures[0], &eventErr)
+	require.Equal(t, capUuidA, eventErr.EventUUID)
+	require.True(t, eventErr.Exhausted)
+}
+
+func TestAnalyticsLaneNeverRemovesAIContent(t *testing.T) {
+	withContent := func(uuid string) Capture {
+		return Capture{Uuid: uuid, DistinctId: "d", Event: "$ai_generation", Properties: NewProperties().Set("$ai_input", strings.Repeat("x", 5000))}
+	}
+
+	t.Run("over the per-event limit", func(t *testing.T) {
+		srv := newScriptedAIServer(t, nil)
+		c, out := capTestClient(t, srv.URL, func(cfg *Config) {
+			cfg.MaxEventBytes = 2000
+			cfg.MaxBatchBytes = 2000
+		})
+
+		require.NoError(t, c.Enqueue(withContent(capUuidA)))
+		require.NoError(t, c.Close())
+
+		require.Empty(t, srv.sent())
+		_, failures := out.counts()
+		require.Len(t, failures, 1)
+		require.ErrorIs(t, failures[0], ErrMessageTooBig)
+	})
+
+	t.Run("refused for size", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			response func(ids []string) aiResponse
+		}{
+			{"ai_event_too_big", func(ids []string) aiResponse {
+				return aiResponse{body: tooBigBody(ids[0], 5_000_000, 6_000_000)}
+			}},
+			{"413", func([]string) aiResponse { return aiResponse{status: http.StatusRequestEntityTooLarge} }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := newScriptedAIServer(t, func(n int, ids []string) aiResponse {
+					if n == 0 {
+						return tc.response(ids)
+					}
+					return aiResponse{}
+				})
+				c, out := capTestClient(t, srv.URL, nil)
+
+				require.NoError(t, c.Enqueue(withContent(capUuidA)))
+				require.NoError(t, c.Close())
+
+				require.Equal(t, 1, srv.sends(capUuidA))
+				require.True(t, srv.last().hasContent())
+				_, failures := out.counts()
+				require.Len(t, failures, 1)
+			})
+		}
+	})
+}
+
+func TestStrippingRemovesEveryContentKeyAndOverwritesCallerMarkers(t *testing.T) {
+	srv := newScriptedAIServer(t, nil)
+	c, _ := capTestClient(t, srv.URL, func(cfg *Config) { cfg.CaptureAIMaxEventBytes = 100_000 })
+
+	props := NewProperties().
+		Set("$ai_model", "test-model").
+		Set("$ai_content_removal_reason", "caller").
+		Set("$ai_event_bytes_before_removal", 1)
+	for _, key := range aiContentKeys {
+		props = props.Set(key, strings.Repeat("x", 50_000))
+	}
+	require.NoError(t, c.EnqueueAI(Capture{Uuid: capUuidA, DistinctId: "d", Event: "$ai_generation", Properties: props}))
+	require.NoError(t, c.Close())
+
+	sent := srv.last()
+	for _, key := range aiContentKeys {
+		require.NotContains(t, sent.Properties, key)
+	}
+	require.Equal(t, "test-model", sent.stringProp(t, "$ai_model"))
+	require.Equal(t, "event_too_large", sent.stringProp(t, "$ai_content_removal_reason"))
+	var before int
+	require.NoError(t, json.Unmarshal(sent.Properties["$ai_event_bytes_before_removal"], &before))
+	require.Greater(t, before, 6*50_000)
+}
+
+func TestBare413KeepsTheLearnedCap(t *testing.T) {
+	srv := newScriptedAIServer(t, func(n int, _ []string) aiResponse {
+		switch n {
+		case 0:
+			return aiResponse{header: "5000000"}
+		case 1:
+			return aiResponse{status: http.StatusRequestEntityTooLarge}
+		}
+		return aiResponse{}
+	})
+	c, _ := capTestClient(t, srv.URL, nil)
+
+	sendAndWait(t, c, aiEvent(capUuidA, 100, false), aiEvent(capUuidB, 1000, true), aiEvent("0197a000-0000-7000-8000-0000000000aa", 6_000_000, true))
+	require.NoError(t, c.Close())
+
+	require.Equal(t, 2, srv.sends(capUuidB))
+	require.False(t, srv.last().hasContent(), "the 5000000 learned before the bare 413 stays in force")
+}
+
+func TestSingleEvent413IsResentWithRetriesDisabled(t *testing.T) {
+	srv := newScriptedAIServer(t, func(n int, _ []string) aiResponse {
+		if n == 0 {
+			return aiResponse{status: http.StatusRequestEntityTooLarge}
+		}
+		return aiResponse{}
+	})
+	c, out := capTestClient(t, srv.URL, func(cfg *Config) { cfg.MaxRetries = Ptr(0) })
+
+	sendAndWait(t, c, aiEvent(capUuidA, 1000, true))
+	require.NoError(t, c.Close())
+
+	require.Equal(t, 2, srv.sends(capUuidA))
+	require.False(t, srv.last().hasContent())
+	successes, failures := out.counts()
+	require.Equal(t, 1, successes)
+	require.Empty(t, failures)
+}
+
+func TestSingleEvent413StillOverTheStatedCapWithoutContentIsNotResent(t *testing.T) {
+	srv := newScriptedAIServer(t, func(n int, _ []string) aiResponse {
+		return aiResponse{status: http.StatusRequestEntityTooLarge, header: "1000000"}
+	})
+	c, out := capTestClient(t, srv.URL, nil)
+
+	props := NewProperties().Set("$ai_input", strings.Repeat("x", 1000)).Set("blob", strings.Repeat("y", 2_000_000))
+	sendAndWait(t, c, Capture{Uuid: capUuidA, DistinctId: "d", Event: "$ai_generation", Properties: props})
+	require.NoError(t, c.Close())
+
+	require.Equal(t, 1, srv.sends(capUuidA))
+	_, failures := out.counts()
+	require.Len(t, failures, 1)
+	var reqErr *CaptureRequestError
+	require.ErrorAs(t, failures[0], &reqErr)
+	require.Equal(t, http.StatusRequestEntityTooLarge, reqErr.StatusCode)
+}
+
+func TestExhaustedDropsCountTheSizeResentAttempt(t *testing.T) {
+	cases := []struct {
+		name  string
+		after func(ids []string) aiResponse
+	}{
+		{"retry results", func(ids []string) aiResponse {
+			return aiResponse{body: fmt.Sprintf(`{"results":{%q:{"result":"retry"}}}`, ids[0])}
+		}},
+		{"retryable status", func([]string) aiResponse { return aiResponse{status: http.StatusServiceUnavailable} }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newScriptedAIServer(t, func(n int, ids []string) aiResponse {
+				if n == 0 {
+					return aiResponse{body: tooBigBody(ids[0], 5_000_000, 6_000_000)}
+				}
+				return tc.after(ids)
+			})
+			logs := &warnLines{}
+			c, out := capTestClient(t, srv.URL, func(cfg *Config) {
+				cfg.MaxRetries = Ptr(1)
+				cfg.Logger = logs
+			})
+
+			sendAndWait(t, c, aiEvent(capUuidA, 1000, true))
+			require.Eventually(t, func() bool {
+				_, failures := out.counts()
+				return len(failures) == 1
+			}, 5*time.Second, time.Millisecond)
+			require.NoError(t, c.Close())
+
+			require.Equal(t, 3, srv.sends(capUuidA))
+			_, failures := out.counts()
+			require.Len(t, failures, 1)
+			var dropLines []string
+			for _, line := range logs.errorSnapshot() {
+				if strings.Contains(line, "dropped after") {
+					dropLines = append(dropLines, line)
+				}
+			}
+			require.Len(t, dropLines, 1)
+			require.Contains(t, dropLines[0], "after 3 attempts")
+		})
+	}
 }

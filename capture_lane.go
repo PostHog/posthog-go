@@ -63,7 +63,7 @@ const (
 	aiEnvelopeHeadroom = 64 << 10
 
 	// aiBatchBytesTarget closes an AI batch before appending an event that
-	// would exceed it. Well under the endpoint's 20 MiB compressed body limit,
+	// would exceed it. Well under capture's 52,800,000-byte AI body limit,
 	// and the same target posthog-python and posthog-node use.
 	aiBatchBytesTarget = 5 << 20
 )

@@ -1,6 +1,7 @@
 package posthog
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -82,11 +83,39 @@ func (c *client) observeEventCap(l *lane, n int64) {
 	}
 }
 
+// contentRemoval describes an event whose AI content was removed to fit the
+// limit, for the warning logged once it is sent.
+type contentRemoval struct {
+	event  string
+	before int
+	after  int
+	// limit is zero when capture refused the event without stating one.
+	limit int
+}
+
+// warnContentRemoved logs one line for an event sent without its AI content.
+// It names the event and its sizes, never its content, which may hold
+// unredacted prompts and media.
+func (c *client) warnContentRemoved(l *lane, r *contentRemoval) {
+	c.Warnf("%s: event %q (%d bytes) exceeds the %d byte limit, sending it without its AI content (%d bytes)", l.cfg.name, r.event, r.before, r.limit, r.after)
+}
+
+// warnResentWithoutContent is warnContentRemoved for an event capture refused
+// for size, which may not have stated its limit.
+func (c *client) warnResentWithoutContent(l *lane, r *contentRemoval) {
+	limit := "not reported"
+	if r.limit > 0 {
+		limit = fmt.Sprintf("%d bytes", r.limit)
+	}
+	c.Warnf("%s: capture refused event %q (%d bytes) as too large (limit: %s), resending it without its AI content (%d bytes)", l.cfg.name, r.event, r.before, limit, r.after)
+}
+
 // resendWithoutContent answers a size refusal: the event's content is removed
 // so it can be sent once more. It declines when the event was already resent
 // for size, has no content to remove, or is still over the limit without it,
-// leaving the refusal to stand.
-func resendWithoutContent(l *lane, resent map[string]bool, uuid string, data json.RawMessage) (json.RawMessage, bool) {
+// leaving the refusal to stand. statedLimit is the limit capture gave with the
+// refusal, zero when it gave none.
+func (c *client) resendWithoutContent(l *lane, resent map[string]bool, uuid string, msg APIMessage, data json.RawMessage, statedLimit int) (json.RawMessage, bool) {
 	if !l.cfg.learnsEventCap || resent[uuid] {
 		return nil, false
 	}
@@ -95,46 +124,39 @@ func resendWithoutContent(l *lane, resent map[string]bool, uuid string, data jso
 		return nil, false
 	}
 	resent[uuid] = true
+	c.warnResentWithoutContent(l, &contentRemoval{event: messageEventName(msg), before: len(data), after: len(stripped), limit: statedLimit})
 	return stripped, true
 }
 
 // shrinkToLimit removes the content of a prepared AI event that exceeds the
-// lane's limit. fits reports whether the result is within it; an event that
-// does not fit is reported as dropped. stripped reports that content was
-// removed from an event that fits, for the caller to log in aggregate.
-func (c *client) shrinkToLimit(l *lane, p preparedMessage) (_ preparedMessage, fits, stripped bool) {
+// lane's limit, recording the removal on the event. fits reports whether the
+// result is within the limit; an event that does not fit is reported as
+// dropped.
+func (c *client) shrinkToLimit(l *lane, p preparedMessage) (_ preparedMessage, fits bool) {
 	limit := l.eventLimit()
 	if limit == 0 || len(p.data) <= limit {
-		return p, true, false
+		return p, true
 	}
 	size := len(p.data)
 	if l.cfg.learnsEventCap {
 		if data, ok := removeAIContent(p.data); ok {
 			if len(data) <= limit {
 				p.data = data
-				return p, true, true
+				p.removal = &contentRemoval{event: messageEventName(p.msg), before: size, after: len(data), limit: limit}
+				return p, true
 			}
 		}
 	}
 	c.Errorf("%s: event %q exceeds maximum size (%d > %d)", l.cfg.name, messageEventName(p.msg), size, limit)
 	c.notifyLocalFailure(l, []APIMessage{p.msg}, ErrMessageTooBig)
-	return p, false, false
-}
-
-// warnContentRemoved is the one line per batch for events sent without their
-// AI content. It names the limit, never event content.
-func (c *client) warnContentRemoved(l *lane, count int, reason string) {
-	if count > 0 {
-		c.Warnf("%s: %d event(s) sent without their AI content: %s", l.cfg.name, count, reason)
-	}
+	return p, false
 }
 
 // refitBatch sizes the events waiting in a batch against the lane's current
-// limit, which a response may have lowered since they were queued. It returns
-// how many events lost their content.
-func (c *client) refitBatch(l *lane, b preparedBatch) (preparedBatch, int) {
+// limit, which a response may have lowered since they were queued.
+func (c *client) refitBatch(l *lane, b preparedBatch) preparedBatch {
 	if !l.cfg.learnsEventCap {
-		return b, 0
+		return b
 	}
 	limit := l.eventLimit()
 	over := false
@@ -142,21 +164,14 @@ func (c *client) refitBatch(l *lane, b preparedBatch) (preparedBatch, int) {
 		over = over || len(data) > limit
 	}
 	if !over {
-		return b, 0
+		return b
 	}
 	var kept preparedBatch
-	removed := 0
 	for i := range b.data {
-		p, fits, stripped := c.shrinkToLimit(l, preparedMessage{data: b.data[i], msg: b.msgs[i], uuid: b.uuids[i]})
-		if !fits {
-			continue
+		p, fits := c.shrinkToLimit(l, b.message(i))
+		if fits {
+			kept.add(p)
 		}
-		if stripped {
-			removed++
-		}
-		kept.data = append(kept.data, p.data)
-		kept.msgs = append(kept.msgs, p.msg)
-		kept.uuids = append(kept.uuids, p.uuid)
 	}
-	return kept, removed
+	return kept
 }

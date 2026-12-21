@@ -163,7 +163,7 @@ func (c *client) send(l *lane, pb preparedBatch) {
 				return
 			}
 			if lastAttempt {
-				c.dropMessages(l, pendingMsgs, reqErr)
+				c.dropMessages(l, pendingMsgs, attempt, reqErr)
 				return
 			}
 			l.deferDeliveryRetry(pb.done)
@@ -178,7 +178,7 @@ func (c *client) send(l *lane, pb preparedBatch) {
 			c.logResultSummary(requestId, attempt, res.results)
 			retry, resend := c.partitionResults(l, res, pendingData, pendingMsgs, pendingUuids, sizeResent)
 			if lastAttempt {
-				c.dropExhausted(l, res, retry)
+				c.dropExhausted(l, res, retry, attempt)
 				retry = pendingEvents{}
 			}
 			pendingData, pendingMsgs, pendingUuids = retry.data, retry.msgs, retry.uuids
@@ -203,7 +203,7 @@ func (c *client) send(l *lane, pb preparedBatch) {
 		if isRetryableStatus(res.statusCode) {
 			err := requestError(l, res)
 			if lastAttempt {
-				c.dropMessages(l, pendingMsgs, err)
+				c.dropMessages(l, pendingMsgs, attempt, err)
 				return
 			}
 			l.deferDeliveryRetry(pb.done)
@@ -217,9 +217,8 @@ func (c *client) send(l *lane, pb preparedBatch) {
 		// A 413 for a lone event is a size refusal, which the SDK answers once
 		// by removing the event's content.
 		if res.statusCode == http.StatusRequestEntityTooLarge && len(pendingUuids) == 1 {
-			if stripped, ok := resendWithoutContent(l, sizeResent, pendingUuids[0], pendingData[0]); ok {
+			if stripped, ok := c.resendWithoutContent(l, sizeResent, pendingUuids[0], pendingMsgs[0], pendingData[0], 0); ok {
 				pendingData = []json.RawMessage{stripped}
-				c.warnContentRemoved(l, 1, "capture refused the event for size")
 				budget++
 				continue
 			}
@@ -272,10 +271,12 @@ func (c *client) partitionResults(l *lane, res *attemptResult, data []json.RawMe
 			retry.add(data[idx], msgs[idx], id)
 		case resultDrop:
 			if r.Details != nil && *r.Details == detailsAIEventTooBig {
-				if limit, err := strconv.ParseInt(string(r.Limit), 10, 64); err == nil {
-					c.observeEventCap(l, limit)
+				var limit int64
+				if n, err := strconv.ParseInt(string(r.Limit), 10, 64); err == nil {
+					limit = n
+					c.observeEventCap(l, n)
 				}
-				if stripped, ok := resendWithoutContent(l, sizeResent, id, data[idx]); ok {
+				if stripped, ok := c.resendWithoutContent(l, sizeResent, id, msgs[idx], data[idx], int(limit)); ok {
 					resend.add(stripped, msgs[idx], id)
 					continue
 				}
@@ -288,7 +289,6 @@ func (c *client) partitionResults(l *lane, res *attemptResult, data []json.RawMe
 		}
 	}
 	c.warnSilentLoss(l, dropped, "rejected by the capture endpoint")
-	c.warnContentRemoved(l, len(resend.uuids), "capture refused them for size")
 	return retry, resend
 }
 
@@ -306,12 +306,12 @@ func (p *pendingEvents) add(data json.RawMessage, msg APIMessage, uuid string) {
 }
 
 // dropExhausted reports the "retry" events of a batch whose attempt budget is
-// spent as failed.
-func (c *client) dropExhausted(l *lane, res *attemptResult, retry pendingEvents) {
+// spent as failed. attempts counts the requests sent, size resends included.
+func (c *client) dropExhausted(l *lane, res *attemptResult, retry pendingEvents, attempts int) {
 	if len(retry.uuids) == 0 {
 		return
 	}
-	c.Errorf("%s: %d messages dropped after %d attempts", l.cfg.name, len(retry.uuids), c.maxAttempts)
+	c.Errorf("%s: %d messages dropped after %d attempts", l.cfg.name, len(retry.uuids), attempts)
 	for idx, id := range retry.uuids {
 		var details string
 		if r := res.results[id]; r.Details != nil {
@@ -382,9 +382,10 @@ func (c *client) waitBackoff(attemptIndex int, res *attemptResult) bool {
 
 // dropMessages logs and notifies failure for events that are abandoned after
 // exhausting all retry attempts. The log carries the last error, so a lasting
-// 404 or 429 is visible without a Callback.
-func (c *client) dropMessages(l *lane, msgs []APIMessage, err error) {
-	c.Errorf("%s: %d messages dropped after %d attempts: %v", l.cfg.name, len(msgs), c.maxAttempts, err)
+// 404 or 429 is visible without a Callback. attempts counts the requests
+// sent, size resends included.
+func (c *client) dropMessages(l *lane, msgs []APIMessage, attempts int, err error) {
+	c.Errorf("%s: %d messages dropped after %d attempts: %v", l.cfg.name, len(msgs), attempts, err)
 	c.notifyFailure(msgs, err)
 }
 
