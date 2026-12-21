@@ -33,9 +33,9 @@ type ToolCall struct {
 	// ToolName is required and not blank. It is captured as $mcp_tool_name and
 	// $mcp_resource_name.
 	ToolName string
-	// ToolDescription is captured as $mcp_tool_description.
+	// ToolDescription is captured as $mcp_tool_description, limited to 2,048 characters.
 	ToolDescription string
-	// ToolCategory is captured as $mcp_tool_category.
+	// ToolCategory is captured as $mcp_tool_category, limited to 2,048 characters.
 	ToolCategory string
 
 	// DistinctID is the event's distinct ID. When empty, the ID falls back to

@@ -326,8 +326,8 @@ func (p preparedToolCall) baseProperties() posthog.Properties {
 		Set(propertyDurationMS, float64(p.call.Duration)/float64(time.Millisecond)).
 		Set(propertyIsError, p.call.IsError)
 
-	setStringProperty(properties, propertyToolDescription, truncateUTF8(p.call.ToolDescription, maxStringBytes))
-	setStringProperty(properties, propertyToolCategory, truncateUTF8(p.call.ToolCategory, maxMetadataBytes))
+	setStringProperty(properties, propertyToolDescription, truncateRunes(p.call.ToolDescription, maxToolMetadataChars))
+	setStringProperty(properties, propertyToolCategory, truncateRunes(p.call.ToolCategory, maxToolMetadataChars))
 	p.setIdentityProperties(properties)
 	p.setModelAndIntentProperties(properties)
 	if p.parameters != nil {
