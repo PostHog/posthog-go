@@ -973,6 +973,38 @@ func TestWorkloadIdentity_ShutdownDuringExchangeReturnsErrClosed(t *testing.T) {
 	require.Zero(t, server.exchangeCount())
 }
 
+func TestWorkloadIdentity_CloseDuringExchangeSendsNoDefinitionsRequest(t *testing.T) {
+	server := newWorkloadServer(t)
+	var poller *FeatureFlagsPoller
+	source := newTestWorkloadSource(t, server, newFakeClock(), workloadSourceOptions{
+		subjectToken: func(context.Context, string) (string, error) {
+			poller.beginShutdown()
+			return "oidc-token", nil
+		},
+	})
+	poller = newWorkloadTestPoller(t, server, source)
+
+	require.ErrorIs(t, poller.fetchNewFeatureFlags(), ErrClosed)
+
+	require.Equal(t, 1, server.exchangeCount())
+	require.Empty(t, server.definitionAuthorizations())
+}
+
+func TestWorkloadIdentity_UnauthorizedAfterCloseStartsIsNotRetried(t *testing.T) {
+	server := newWorkloadServer(t)
+	var poller *FeatureFlagsPoller
+	server.definitions = func(_ int, _ string, w http.ResponseWriter) {
+		poller.beginShutdown()
+		w.WriteHeader(http.StatusUnauthorized)
+	}
+	poller = newWorkloadTestPoller(t, server, newTestWorkloadSource(t, server, newFakeClock(), workloadSourceOptions{}))
+
+	require.ErrorIs(t, poller.fetchNewFeatureFlags(), ErrClosed)
+
+	require.Equal(t, 1, server.exchangeCount())
+	require.Equal(t, []string{"Bearer access-1"}, server.definitionAuthorizations())
+}
+
 func TestWorkloadIdentity_CacheProvider(t *testing.T) {
 	t.Run("an instance that fetches exchanges and publishes the definitions", func(t *testing.T) {
 		server := newWorkloadServer(t)

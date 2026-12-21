@@ -33,6 +33,8 @@ func newTestPoller(t *testing.T, serverURL string) *FeatureFlagsPoller {
 		Endpoint:       serverURL,
 		http:           http.Client{},
 		flagTimeout:    10 * time.Second,
+
+		cacheProviderTimeout: defaultCacheProviderTimeout,
 	}
 }
 
