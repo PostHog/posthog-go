@@ -639,6 +639,46 @@ func TestSizeRefusalStillOverTheLimitWithoutContentIsNotResent(t *testing.T) {
 	require.Equal(t, "ai_event_too_big", eventErr.Details)
 }
 
+func TestMalformedSizeRefusalLimitIsIgnoredWithoutFailingTheResponse(t *testing.T) {
+	for _, limit := range []string{`"12MB"`, `1e7`, `-5`} {
+		t.Run(limit, func(t *testing.T) {
+			srv := newScriptedAIServer(t, func(n int, ids []string) aiResponse {
+				if n == 0 {
+					return aiResponse{body: fmt.Sprintf(`{"results":{%q:{"result":"drop","details":"ai_event_too_big","limit":%s},%q:{"result":"ok"}}}`, ids[0], limit, ids[1])}
+				}
+				return aiResponse{}
+			})
+			c, out := capTestClient(t, srv.URL, func(cfg *Config) { cfg.BatchSize = 2 })
+
+			require.NoError(t, c.EnqueueAI(aiEvent(capUuidA, 1000, true)))
+			require.NoError(t, c.EnqueueAI(aiEvent(capUuidB, 100, false)))
+			require.Eventually(t, func() bool { return len(srv.sent()) == 2 }, 5*time.Second, time.Millisecond)
+			require.NoError(t, c.Close())
+
+			require.False(t, srv.last().hasContent())
+			successes, failures := out.counts()
+			require.Equal(t, 2, successes)
+			require.Empty(t, failures)
+		})
+	}
+}
+
+func TestStrippedEventsCountTowardTheBatchAtTheirFullSize(t *testing.T) {
+	srv := newScriptedAIServer(t, nil)
+	c, _ := capTestClient(t, srv.URL, func(cfg *Config) { cfg.BatchSize = 10 })
+
+	require.NoError(t, c.EnqueueAI(aiEvent(capUuidA, 13_000_000, true)))
+	require.NoError(t, c.EnqueueAI(aiEvent(capUuidB, 13_000_000, true)))
+	require.NoError(t, c.Close())
+
+	reqs := srv.sent()
+	require.Len(t, reqs, 2, "each stripped event still holds its content until its callback, so it ships alone")
+	for _, req := range reqs {
+		require.Len(t, req, 1)
+		require.False(t, req[0].hasContent())
+	}
+}
+
 func TestCaptureAIMaxEventBytesIsValidated(t *testing.T) {
 	for _, value := range []int{-1, 48_000_001} {
 		cfg := Config{CaptureAIMaxEventBytes: value}

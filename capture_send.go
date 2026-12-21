@@ -272,7 +272,9 @@ func (c *client) partitionResults(l *lane, res *attemptResult, data []json.RawMe
 			retry.add(data[idx], msgs[idx], id)
 		case resultDrop:
 			if r.Details != nil && *r.Details == detailsAIEventTooBig {
-				c.observeEventCap(l, r.Limit)
+				if limit, err := strconv.ParseInt(string(r.Limit), 10, 64); err == nil {
+					c.observeEventCap(l, limit)
+				}
 				if stripped, ok := resendWithoutContent(l, sizeResent, id, data[idx]); ok {
 					resend.add(stripped, msgs[idx], id)
 					continue

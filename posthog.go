@@ -2009,14 +2009,18 @@ func (c *client) loop(l *lane) {
 	// Helper to process a single message: validate, batch, flush if needed.
 	// Returns false if message was rejected (oversized).
 	processMessage := func(prepared preparedMessage) bool {
+		size := len(prepared.data)
 		prepared, fits, stripped := c.shrinkToLimit(l, prepared)
 		if !fits {
 			return false
 		}
+		msgSize := len(prepared.data)
 		if stripped {
 			strippedInBatch++
+			// The batch keeps the caller's message, content included, until
+			// its callback runs, so it counts toward the batch at full size.
+			msgSize = size
 		}
-		msgSize := len(prepared.data)
 
 		if batchSize+msgSize > l.cfg.maxBatchBytes && len(batchData) > 0 {
 			flushBatch()
