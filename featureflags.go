@@ -1792,6 +1792,9 @@ func (poller *FeatureFlagsPoller) fetchFlagDefinitions(publish bool) error {
 	if err != nil {
 		return err
 	}
+	if poller.shuttingDown() {
+		return ErrClosed
+	}
 
 	// Read current ETag from state (lock-free)
 	currentState := poller.state.Load()
@@ -1805,8 +1808,14 @@ func (poller *FeatureFlagsPoller) fetchFlagDefinitions(publish bool) error {
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, maxWorkloadResponseBytes))
 		res.Body.Close()
 		cancel()
+		if poller.shuttingDown() {
+			return ErrClosed
+		}
 		if credential, err = poller.flagDefinitionsCredential(); err != nil {
 			return err
+		}
+		if poller.shuttingDown() {
+			return ErrClosed
 		}
 		res, cancel, err = poller.localEvaluationFlags(bearerHeader(credential), currentEtag)
 	}
