@@ -1975,6 +1975,9 @@ func (c *client) loop(l *lane) {
 	var batchMsgs []APIMessage
 	var batchUuids []string
 	var batchSize int
+	// strippedInBatch counts events that lost their AI content on the way into
+	// the batch, logged as one line when the batch is sent.
+	var strippedInBatch int
 
 	tick := time.NewTicker(c.Interval)
 	defer tick.Stop()
@@ -1984,10 +1987,15 @@ func (c *client) loop(l *lane) {
 		if len(batchData) == 0 {
 			return true
 		}
-		batch := preparedBatch{data: batchData, msgs: batchMsgs, uuids: batchUuids}
+		batch, refitStripped := c.refitBatch(l, preparedBatch{data: batchData, msgs: batchMsgs, uuids: batchUuids})
+		c.warnContentRemoved(l, strippedInBatch+refitStripped, "over the per-event limit")
+		strippedInBatch = 0
+		if len(batch.data) == 0 {
+			return true
+		}
 		if !c.sendBatch(l, batch) {
 			c.Errorf("%s: sending batch failed - %s", l.cfg.name, ErrTooManyRequests)
-			c.notifyLocalFailure(l, batchMsgs, ErrTooManyRequests)
+			c.notifyLocalFailure(l, batch.msgs, ErrTooManyRequests)
 			return false
 		}
 		return true
@@ -2001,13 +2009,14 @@ func (c *client) loop(l *lane) {
 	// Helper to process a single message: validate, batch, flush if needed.
 	// Returns false if message was rejected (oversized).
 	processMessage := func(prepared preparedMessage) bool {
-		msgSize := len(prepared.data)
-
-		if l.cfg.maxEventBytes > 0 && msgSize > l.cfg.maxEventBytes {
-			c.Errorf("%s: event %q exceeds maximum size (%d > %d)", l.cfg.name, messageEventName(prepared.msg), msgSize, l.cfg.maxEventBytes)
-			c.notifyLocalFailure(l, []APIMessage{prepared.msg}, ErrMessageTooBig)
+		prepared, fits, stripped := c.shrinkToLimit(l, prepared)
+		if !fits {
 			return false
 		}
+		if stripped {
+			strippedInBatch++
+		}
+		msgSize := len(prepared.data)
 
 		if batchSize+msgSize > l.cfg.maxBatchBytes && len(batchData) > 0 {
 			flushBatch()

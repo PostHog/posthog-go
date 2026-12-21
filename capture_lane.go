@@ -17,8 +17,14 @@ type laneConfig struct {
 	path string
 	// compression is the codec for this lane's request bodies.
 	compression CompressionMode
-	// maxEventBytes rejects a single serialized event larger than this.
+	// maxEventBytes rejects a single serialized event larger than this. Unused
+	// when learnsEventCap is set: see lane.eventLimit.
 	maxEventBytes int
+	// learnsEventCap makes the per-event limit follow the cap capture states,
+	// and makes an event over it lose its AI content instead of being refused.
+	learnsEventCap bool
+	// eventCapOption is Config.CaptureAIMaxEventBytes, 0 when unset.
+	eventCapOption int
 	// maxBatchBytes closes a batch before appending an event that would
 	// exceed it.
 	maxBatchBytes int
@@ -33,9 +39,21 @@ const (
 	// backend's wire-protocol version, not an internal marker.
 	aiCapturePath = "/i/v1/ai/events"
 
-	// aiMaxEventBytes is the endpoint's per-event ceiling, applied there to the
-	// serialized properties alone.
-	aiMaxEventBytes = 8 << 20
+	// aiStartingEventCap is the per-event limit until capture states one. The
+	// endpoint applies its cap to the serialized properties alone.
+	aiStartingEventCap = 12_000_000
+
+	// aiEventCapCeiling is the largest cap the SDK accepts, from the option or
+	// from capture.
+	aiEventCapCeiling = 48_000_000
+
+	// aiLearnedCapFloor is the smallest cap the SDK learns from capture; a
+	// smaller value is treated as malformed. The option keeps its range.
+	aiLearnedCapFloor = 1_000_000
+
+	// aiMaxEventBytesHeader carries the cap capture applies to the token, on
+	// every response from the AI endpoint.
+	aiMaxEventBytesHeader = "PostHog-Max-Event-Bytes"
 
 	// aiEnvelopeHeadroom is added to the local guard because it measures the
 	// whole serialized event, not just properties. Without it an event whose
@@ -63,19 +81,19 @@ func analyticsLaneConfig(c Config) laneConfig {
 	}
 }
 
-// aiLaneConfig is the AI lane. Its size limits are constants rather than
-// Config fields, matching posthog-rs and posthog-node: they track the backend's
-// limits rather than caller preference. posthog-python also lets a caller lower
-// its per-event cap.
+// aiLaneConfig is the AI lane. Its per-event limit is learned from capture;
+// Config.CaptureAIMaxEventBytes can only override it downward once learned. The
+// batch target is a constant: it tracks the backend's request limit.
 func aiLaneConfig(c Config) laneConfig {
 	return laneConfig{
-		name:          "capture-ai",
-		path:          aiCapturePath,
-		compression:   c.CaptureAICompression,
-		maxEventBytes: aiMaxEventBytes + aiEnvelopeHeadroom,
-		maxBatchBytes: aiBatchBytesTarget,
-		maxQueueSize:  c.CaptureAIMaxQueueSize,
-		uploadTimeout: c.CaptureAIBatchUploadTimeout,
+		name:           "capture-ai",
+		path:           aiCapturePath,
+		compression:    c.CaptureAICompression,
+		learnsEventCap: true,
+		eventCapOption: c.CaptureAIMaxEventBytes,
+		maxBatchBytes:  aiBatchBytesTarget,
+		maxQueueSize:   c.CaptureAIMaxQueueSize,
+		uploadTimeout:  c.CaptureAIBatchUploadTimeout,
 	}
 }
 
@@ -103,6 +121,11 @@ type lane struct {
 	flushRequests chan chan []<-chan struct{}
 	deliveryMu    sync.Mutex
 	deliveries    map[*delivery]struct{}
+
+	// learnedCap is the cap capture last stated, 0 until it does.
+	learnedCap atomic.Int64
+	// capWarned makes the option-above-cap warning fire once per client.
+	capWarned atomic.Bool
 }
 
 func newLane(cfg laneConfig, batchQueueSize int, transport http.RoundTripper) *lane {
@@ -116,6 +139,25 @@ func newLane(cfg laneConfig, batchQueueSize int, transport http.RoundTripper) *l
 		flushRequests: make(chan chan []<-chan struct{}),
 		deliveries:    make(map[*delivery]struct{}),
 	}
+}
+
+// eventLimit is the largest serialized event the lane sends whole. A lane that
+// does not learn its cap uses its fixed limit, 0 meaning none.
+func (l *lane) eventLimit() int {
+	if !l.cfg.learnsEventCap {
+		return l.cfg.maxEventBytes
+	}
+	option, learned := l.cfg.eventCapOption, int(l.learnedCap.Load())
+	limit := aiStartingEventCap
+	switch {
+	case learned > 0 && option > 0:
+		limit = min(option, learned)
+	case learned > 0:
+		limit = learned
+	case option > 0:
+		limit = option
+	}
+	return limit + aiEnvelopeHeadroom
 }
 
 // url is the absolute endpoint this lane posts to.

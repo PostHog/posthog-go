@@ -234,7 +234,7 @@ func TestAILaneSizeLimits(t *testing.T) {
 
 	require.Zero(t, analytics.maxEventBytes, "analytics has no per-event cap by default")
 	require.Equal(t, DefaultMaxBatchBytes, analytics.maxBatchBytes)
-	require.Equal(t, aiMaxEventBytes+aiEnvelopeHeadroom, ai.maxEventBytes)
+	require.Equal(t, aiStartingEventCap+aiEnvelopeHeadroom, newLane(ai, 1, nil).eventLimit())
 	require.Equal(t, aiBatchBytesTarget, ai.maxBatchBytes)
 
 	require.Equal(t, DefaultCaptureAIMaxQueueSize, ai.maxQueueSize)
@@ -291,7 +291,7 @@ func TestAILaneDropsEventOverItsOwnCeiling(t *testing.T) {
 		}}
 	})
 
-	huge := NewProperties().Set("blob", "SECRET-MARKER"+strings.Repeat("x", aiMaxEventBytes+aiEnvelopeHeadroom))
+	huge := NewProperties().Set("blob", "SECRET-MARKER"+strings.Repeat("x", aiStartingEventCap+aiEnvelopeHeadroom))
 	require.NoError(t, c.EnqueueAI(Capture{DistinctId: "d", Event: "$ai_generation", Properties: huge}))
 	require.NoError(t, c.Close())
 
@@ -576,13 +576,13 @@ func TestAILaneSendsEventAtTheEndpointCeiling(t *testing.T) {
 	probe, _, _, err := prepareForSend(
 		Capture{DistinctId: "d", Event: "$ai_generation", Properties: NewProperties().Set("blob", "")}, nil)
 	require.NoError(t, err)
-	props := NewProperties().Set("blob", strings.Repeat("x", aiMaxEventBytes-len(probe)+256))
+	props := NewProperties().Set("blob", strings.Repeat("x", aiStartingEventCap-len(probe)+256))
 
 	data, _, _, err := prepareForSend(Capture{DistinctId: "d", Event: "$ai_generation", Properties: props}, nil)
 	require.NoError(t, err)
-	require.Greater(t, len(data), aiMaxEventBytes,
+	require.Greater(t, len(data), aiStartingEventCap,
 		"precondition: the whole event must exceed the endpoint ceiling")
-	require.Less(t, len(data), aiMaxEventBytes+aiEnvelopeHeadroom,
+	require.Less(t, len(data), aiStartingEventCap+aiEnvelopeHeadroom,
 		"precondition: the event must still be inside the headroom window")
 
 	require.NoError(t, c.EnqueueAI(Capture{DistinctId: "d", Event: "$ai_generation", Properties: props}))
@@ -687,7 +687,7 @@ func TestLocalDropsNameTheirLane(t *testing.T) {
 				}}
 			})
 
-			big := NewProperties().Set("blob", strings.Repeat("x", aiMaxEventBytes+aiEnvelopeHeadroom))
+			big := NewProperties().Set("blob", strings.Repeat("x", aiStartingEventCap+aiEnvelopeHeadroom))
 			require.NoError(t, tc.enqueue(c, Capture{DistinctId: "d", Event: "$ai_generation", Properties: big}))
 			require.NoError(t, c.Close())
 

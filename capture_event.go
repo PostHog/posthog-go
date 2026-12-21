@@ -124,6 +124,8 @@ type eventResult struct {
 	Result            string  `json:"result"`
 	Details           *string `json:"details,omitempty"`
 	DuplicatesDropped int     `json:"duplicates_dropped,omitempty"`
+	// Limit is the cap capture applied, stated on a drop for ai_event_too_big.
+	Limit int64 `json:"limit,omitempty"`
 }
 
 // captureErrorResponse is the best-effort body parsed from a non-2xx response.
