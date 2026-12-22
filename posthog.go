@@ -160,7 +160,7 @@ type Client interface {
 	// given distinct_id using at most one /flags request. Returns ErrNoDistinctID
 	// if DistinctId is empty. Pass the returned snapshot to a Capture event via
 	// Capture.Flags (or flags.OnlyAccessed() / flags.Only(...)) to attach
-	// $feature/<key> and $active_feature_flags properties without another network call.
+	// $feature/<key> properties without another network call.
 	// Calls to IsEnabled and GetFlag on the snapshot fire deduped
 	// $feature_flag_called events, while GetFlagPayload doesn't.
 	//
@@ -913,7 +913,7 @@ func (c *client) enqueueTo(ctx context.Context, msg Message, l *lane) (err error
 			// Generated flag properties go down first so user-supplied
 			// Properties override them on conflict — matches the Python SDK's
 			// merge order so callers can manually overwrite $feature/<key>
-			// or $active_feature_flags if they need to.
+			// if they need to.
 			m.Properties = m.Flags.eventProperties().Merge(m.Properties)
 		} else if m.shouldSendFeatureFlags() && !captureContext.generatedPersonlessDistinctID {
 			// Add all feature variants to event. Skip for generated personless IDs so
@@ -942,21 +942,11 @@ func (c *client) enqueueTo(ctx context.Context, msg Message, l *lane) (err error
 			}
 
 			// Like the Flags snapshot path, a value the caller set wins.
-			activeFeatureFlags := make([]string, 0, len(featureVariants))
 			for feature, variant := range featureVariants {
 				propKey := fmt.Sprintf("$feature/%s", feature)
 				if _, set := m.Properties[propKey]; !set {
 					m.Properties[propKey] = variant
 				}
-				// $active_feature_flags lists only flags that resolved to a non-false value.
-				if variant != false {
-					activeFeatureFlags = append(activeFeatureFlags, feature)
-				}
-			}
-			// Sort for deterministic output, matching the snapshot Flags.eventProperties() path.
-			sort.Strings(activeFeatureFlags)
-			if _, set := m.Properties["$active_feature_flags"]; !set {
-				m.Properties["$active_feature_flags"] = activeFeatureFlags
 			}
 		}
 		m.Properties = fillSDKProperties(m.Properties, m.IsServer, c.GetDisableGeoIP())

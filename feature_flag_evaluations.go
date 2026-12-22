@@ -272,14 +272,12 @@ func (e *FeatureFlagEvaluations) filterableFailedFlag(key string) (evaluatedFlag
 	return flag, ok
 }
 
-// eventProperties returns the $feature/<key> and $active_feature_flags
-// properties for the snapshot, suitable for merging into a Capture event.
+// eventProperties returns the $feature/<key> properties for the snapshot, suitable for merging into a Capture event.
 func (e *FeatureFlagEvaluations) eventProperties() Properties {
 	props := NewProperties()
 	if e == nil || len(e.flags) == 0 {
 		return props
 	}
-	active := make([]string, 0, len(e.flags))
 	for key, flag := range e.flags {
 		var value interface{}
 		switch {
@@ -291,13 +289,6 @@ func (e *FeatureFlagEvaluations) eventProperties() Properties {
 			value = true
 		}
 		props.Set("$feature/"+key, value)
-		if flag.Enabled {
-			active = append(active, key)
-		}
-	}
-	sort.Strings(active)
-	if len(active) > 0 {
-		props.Set("$active_feature_flags", active)
 	}
 	return props
 }
@@ -370,9 +361,6 @@ func (e *FeatureFlagEvaluations) recordAccess(key string, sendFeatureFlagEvents 
 		properties.Set("$feature_flag_request_id", e.requestId)
 	}
 	if hasRecord {
-		if flag.Payload != nil {
-			properties.Set("$feature_flag_payload", *flag.Payload)
-		}
 		if flag.ID != nil {
 			properties.Set("$feature_flag_id", *flag.ID)
 		}

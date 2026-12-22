@@ -322,7 +322,7 @@ An event's properties and options come from five steps, in this order. Steps 2 t
    - `$geoip_disable`, from `Config.DisableGeoIP`
    - `$os`, `$os_version`, `$os_distro`, and `$go_version`
    - `$lib` and `$lib_version`, `posthog-go` and the SDK version, as a pair (see [Check SDK identity](#check-sdk-identity))
-   - `$feature/<key>` and `$active_feature_flags`, from a `Flags` snapshot or `SendFeatureFlags`
+   - `$feature/<key>`, from a `Flags` snapshot or `SendFeatureFlags`
    - The option `process_person_profile: false` for a personless event (see [Copy options in BeforeSend](#copy-options-in-beforesend))
 5. `BeforeSend`, which sees the result of steps 1 to 4 and can change or remove any of it. Its changes are final.
 

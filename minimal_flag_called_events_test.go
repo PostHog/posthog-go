@@ -366,7 +366,7 @@ func TestEvaluateFlags_GatedNoExperiment_SendsMinimalEvent(t *testing.T) {
 	events := waitForEventCount(capture, 2, 5*time.Second)
 
 	// The gated no-experiment flag sends the minimal shape; the snapshot
-	// path's extras ($feature/<key>, $feature_flag_payload) are stripped.
+	// path's extras, such as $feature/<key>, are stripped.
 	minimalEvent := findEvent(events, "$feature_flag_called", "plain-flag")
 	if minimalEvent == nil {
 		t.Fatal("expected $feature_flag_called for plain-flag")

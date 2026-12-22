@@ -3,7 +3,6 @@ package posthog
 import (
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -80,7 +79,6 @@ func TestCaptureSendFeatureFlagsLocalEvaluation(t *testing.T) {
 		wantDecideCalls int32
 		wantProps       map[string]interface{}
 		wantAbsent      []string
-		wantActiveFlags []string // nil => skip the $active_feature_flags check
 	}{
 		{
 			name:            "prefers local evaluation with no remote request",
@@ -90,11 +88,10 @@ func TestCaptureSendFeatureFlagsLocalEvaluation(t *testing.T) {
 			wantDecideCalls: 0,
 			wantProps: map[string]interface{}{
 				"$feature/beta-feature": true,
-				// A disabled flag is still attached as $feature/<key>=false …
+				// A disabled flag is still attached as $feature/<key>=false.
 				"$feature/disabled-feature": false,
 			},
-			// … but excluded from $active_feature_flags.
-			wantActiveFlags: []string{"beta-feature"},
+			wantAbsent: []string{"$active_feature_flags"},
 		},
 		{
 			name:            "a flag property the caller set wins",
@@ -119,10 +116,10 @@ func TestCaptureSendFeatureFlagsLocalEvaluation(t *testing.T) {
 				// Remote evaluation is authoritative for the flags it returns.
 				"$feature/beta-feature":  "decide-fallback-value",
 				"$feature/beta-feature2": "variant-2",
-				// disabled-feature stays attached as false, excluded from active below.
+				// disabled-feature stays attached as false.
 				"$feature/disabled-feature": false,
 			},
-			wantActiveFlags: []string{"beta-feature", "beta-feature2"},
+			wantAbsent: []string{"$active_feature_flags"},
 		},
 		{
 			name:           "remote turns off a locally-true flag",
@@ -131,13 +128,13 @@ func TestCaptureSendFeatureFlagsLocalEvaluation(t *testing.T) {
 			sendFlags:      SendFeatureFlags(true),
 			// beta-feature2 can't be computed locally, forcing a fallback. beta-feature
 			// resolves true locally but the remote turns it off, so it lands as
-			// $feature/beta-feature=false and drops out of $active_feature_flags.
+			// $feature/beta-feature=false.
 			wantDecideCalls: 1,
 			wantProps: map[string]interface{}{
 				"$feature/beta-feature":  false,
 				"$feature/beta-feature2": "variant-2",
 			},
-			wantActiveFlags: []string{"beta-feature2"},
+			wantAbsent: []string{"$active_feature_flags"},
 		},
 		{
 			name:            "falls back to remote when definitions fail to load",
@@ -146,6 +143,7 @@ func TestCaptureSendFeatureFlagsLocalEvaluation(t *testing.T) {
 			sendFlags:       SendFeatureFlags(true),
 			wantDecideCalls: 1,
 			wantProps:       map[string]interface{}{"$feature/remote-flag": true},
+			wantAbsent:      []string{"$active_feature_flags"},
 		},
 		{
 			name:            "OnlyEvaluateLocally stays strictly local",
@@ -158,8 +156,7 @@ func TestCaptureSendFeatureFlagsLocalEvaluation(t *testing.T) {
 				"$feature/disabled-feature": false,
 			},
 			// beta-feature2 can't be computed locally and must not appear without a fallback.
-			wantAbsent:      []string{"$feature/beta-feature2"},
-			wantActiveFlags: []string{"beta-feature"},
+			wantAbsent: []string{"$feature/beta-feature2", "$active_feature_flags"},
 		},
 	}
 
@@ -197,17 +194,6 @@ func TestCaptureSendFeatureFlagsLocalEvaluation(t *testing.T) {
 			for _, key := range tt.wantAbsent {
 				if _, ok := event.Properties[key]; ok {
 					t.Errorf("expected event property %s to be absent", key)
-				}
-			}
-			if tt.wantActiveFlags != nil {
-				active, ok := event.Properties["$active_feature_flags"].([]string)
-				if !ok {
-					t.Fatalf("expected $active_feature_flags to be []string, got %T", event.Properties["$active_feature_flags"])
-				}
-				// wantActiveFlags is kept sorted; $active_feature_flags is sorted for
-				// deterministic output, so assert exact ordered equality.
-				if !reflect.DeepEqual(active, tt.wantActiveFlags) {
-					t.Errorf("$active_feature_flags = %v, want %v", active, tt.wantActiveFlags)
 				}
 			}
 		})
