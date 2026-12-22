@@ -111,10 +111,24 @@ func (c *client) send(l *lane, pb preparedBatch) {
 	pendingMsgs := pb.msgs
 	pendingUuids := pb.uuids
 
-	for i := 0; i < c.maxAttempts; i++ {
+	// budget is the attempt budget. An attempt that only resends events
+	// stripped for size spends none of it, so it widens the budget by one, and
+	// retries counts the backoff waits apart from attempts.
+	budget := c.maxAttempts
+	retries := 0
+	backoff := func(res *attemptResult) bool {
+		retries++
+		return c.waitBackoff(retries-1, res)
+	}
+	var sizeResent map[string]bool
+	if l.cfg.learnsEventCap {
+		sizeResent = make(map[string]bool)
+	}
+
+	for i := 0; i < budget; i++ {
 		l.beginDeliveryAttempt(pb.done)
 		attempt := i + 1
-		lastAttempt := i == c.maxAttempts-1
+		lastAttempt := i == budget-1
 
 		body, err := json.Marshal(eventBatch{
 			CreatedAt:           createdAt,
@@ -149,11 +163,11 @@ func (c *client) send(l *lane, pb preparedBatch) {
 				return
 			}
 			if lastAttempt {
-				c.dropMessages(l, pendingMsgs, reqErr)
+				c.dropMessages(l, pendingMsgs, attempt, reqErr)
 				return
 			}
 			l.deferDeliveryRetry(pb.done)
-			if !c.waitBackoff(i, res) {
+			if !backoff(res) {
 				c.failBatch(l, pendingMsgs, reqErr)
 				return
 			}
@@ -162,24 +176,24 @@ func (c *client) send(l *lane, pb preparedBatch) {
 
 		if isSuccessStatus(res.statusCode) {
 			c.logResultSummary(requestId, attempt, res.results)
-			nextData, nextMsgs, nextUuids := c.partitionResults(l, res, pendingData, pendingMsgs, pendingUuids)
-			if len(nextUuids) == 0 {
-				return
-			}
+			retry, resend := c.partitionResults(l, res, pendingData, pendingMsgs, pendingUuids, sizeResent)
 			if lastAttempt {
-				c.Errorf("%s: %d messages dropped after %d attempts", l.cfg.name, len(nextMsgs), c.maxAttempts)
-				for idx, id := range nextUuids {
-					var details string
-					if r, ok := res.results[id]; ok && r.Details != nil {
-						details = *r.Details
-					}
-					c.notifyFailure([]APIMessage{nextMsgs[idx]}, &CaptureEventError{EventUUID: id, Result: resultRetry, Details: details, Exhausted: true, Endpoint: l.cfg.path})
-				}
+				c.dropExhausted(l, res, retry, attempt)
+				retry = pendingEvents{}
+			}
+			pendingData, pendingMsgs, pendingUuids = retry.data, retry.msgs, retry.uuids
+			pendingData = append(pendingData, resend.data...)
+			pendingMsgs = append(pendingMsgs, resend.msgs...)
+			pendingUuids = append(pendingUuids, resend.uuids...)
+			if len(pendingUuids) == 0 {
 				return
 			}
-			pendingData, pendingMsgs, pendingUuids = nextData, nextMsgs, nextUuids
+			if len(retry.uuids) == 0 {
+				budget++
+				continue
+			}
 			l.deferDeliveryRetry(pb.done)
-			if !c.waitBackoff(i, res) {
+			if !backoff(res) {
 				c.failBatch(l, pendingMsgs, &CaptureRequestError{Err: errShutdownDuringBackoff, Endpoint: l.cfg.path})
 				return
 			}
@@ -189,15 +203,25 @@ func (c *client) send(l *lane, pb preparedBatch) {
 		if isRetryableStatus(res.statusCode) {
 			err := requestError(l, res)
 			if lastAttempt {
-				c.dropMessages(l, pendingMsgs, err)
+				c.dropMessages(l, pendingMsgs, attempt, err)
 				return
 			}
 			l.deferDeliveryRetry(pb.done)
-			if !c.waitBackoff(i, res) {
+			if !backoff(res) {
 				c.failBatch(l, pendingMsgs, err)
 				return
 			}
 			continue
+		}
+
+		// A 413 for a lone event is a size refusal, which the SDK answers once
+		// by removing the event's content.
+		if res.statusCode == http.StatusRequestEntityTooLarge && len(pendingUuids) == 1 {
+			if stripped, ok := c.resendWithoutContent(l, sizeResent, pendingUuids[0], pendingMsgs[0], pendingData[0], 0); ok {
+				pendingData = []json.RawMessage{stripped}
+				budget++
+				continue
+			}
 		}
 
 		// Terminal non-2xx (3xx/400/401/402/413/415/...): no retry.
@@ -215,10 +239,11 @@ func (c *client) send(l *lane, pb preparedBatch) {
 // A uuid absent from the results map is silently dropped (no callback).
 // For a repeated uuid, the first copy in request order takes the result and
 // the next DuplicatesDropped copies fail as dropped duplicates.
-func (c *client) partitionResults(l *lane, res *attemptResult, data []json.RawMessage, msgs []APIMessage, uuids []string) ([]json.RawMessage, []APIMessage, []string) {
-	var nextData []json.RawMessage
-	var nextMsgs []APIMessage
-	var nextUuids []string
+//
+// An AI event dropped for size that still has content is returned stripped in
+// resend, apart from the "retry" events in retry: a resend owes no backoff and
+// does not spend the retry budget.
+func (c *client) partitionResults(l *lane, res *attemptResult, data []json.RawMessage, msgs []APIMessage, uuids []string, sizeResent map[string]bool) (retry, resend pendingEvents) {
 	var dropped int
 	// copiesSeen stays nil unless capture reports dropped duplicates.
 	var copiesSeen map[string]int
@@ -243,10 +268,22 @@ func (c *client) partitionResults(l *lane, res *attemptResult, data []json.RawMe
 		}
 		switch r.Result {
 		case resultRetry:
-			nextData = append(nextData, data[idx])
-			nextMsgs = append(nextMsgs, msgs[idx])
-			nextUuids = append(nextUuids, id)
+			retry.add(data[idx], msgs[idx], id)
 		case resultDrop:
+			if r.Details != nil && *r.Details == detailsAIEventTooBig {
+				// Zero logs the limit as not reported: only a cap the SDK would learn is named.
+				var limit int
+				if n, err := strconv.ParseInt(string(r.Limit), 10, 64); err == nil {
+					c.observeEventCap(l, n)
+					if n >= aiLearnedCapFloor && n <= aiEventCapCeiling {
+						limit = int(n)
+					}
+				}
+				if stripped, ok := c.resendWithoutContent(l, sizeResent, id, msgs[idx], data[idx], limit); ok {
+					resend.add(stripped, msgs[idx], id)
+					continue
+				}
+			}
 			dropped++
 			c.notifyFailure([]APIMessage{msgs[idx]}, eventError(l, id, r))
 		default:
@@ -255,7 +292,36 @@ func (c *client) partitionResults(l *lane, res *attemptResult, data []json.RawMe
 		}
 	}
 	c.warnSilentLoss(l, dropped, "rejected by the capture endpoint")
-	return nextData, nextMsgs, nextUuids
+	return retry, resend
+}
+
+// pendingEvents are events waiting for another attempt, in parallel slices.
+type pendingEvents struct {
+	data  []json.RawMessage
+	msgs  []APIMessage
+	uuids []string
+}
+
+func (p *pendingEvents) add(data json.RawMessage, msg APIMessage, uuid string) {
+	p.data = append(p.data, data)
+	p.msgs = append(p.msgs, msg)
+	p.uuids = append(p.uuids, uuid)
+}
+
+// dropExhausted reports the "retry" events of a batch whose attempt budget is
+// spent as failed. attempts counts the requests sent, size resends included.
+func (c *client) dropExhausted(l *lane, res *attemptResult, retry pendingEvents, attempts int) {
+	if len(retry.uuids) == 0 {
+		return
+	}
+	c.Errorf("%s: %d messages dropped after %d attempts", l.cfg.name, len(retry.uuids), attempts)
+	for idx, id := range retry.uuids {
+		var details string
+		if r := res.results[id]; r.Details != nil {
+			details = *r.Details
+		}
+		c.notifyFailure([]APIMessage{retry.msgs[idx]}, &CaptureEventError{EventUUID: id, Result: resultRetry, Details: details, Exhausted: true, Endpoint: l.cfg.path})
+	}
 }
 
 // warnSilentLoss makes an event loss visible to a caller with no Callback. A
@@ -319,9 +385,10 @@ func (c *client) waitBackoff(attemptIndex int, res *attemptResult) bool {
 
 // dropMessages logs and notifies failure for events that are abandoned after
 // exhausting all retry attempts. The log carries the last error, so a lasting
-// 404 or 429 is visible without a Callback.
-func (c *client) dropMessages(l *lane, msgs []APIMessage, err error) {
-	c.Errorf("%s: %d messages dropped after %d attempts: %v", l.cfg.name, len(msgs), c.maxAttempts, err)
+// 404 or 429 is visible without a Callback. attempts counts the requests
+// sent, size resends included.
+func (c *client) dropMessages(l *lane, msgs []APIMessage, attempts int, err error) {
+	c.Errorf("%s: %d messages dropped after %d attempts: %v", l.cfg.name, len(msgs), attempts, err)
 	c.notifyFailure(msgs, err)
 }
 
@@ -407,6 +474,7 @@ func (c *client) upload(l *lane, ctx context.Context, b []byte, requestId string
 		return nil, err
 	}
 	defer res.Body.Close()
+	c.observeEventCapHeader(l, res.Header)
 	return c.report(res)
 }
 
