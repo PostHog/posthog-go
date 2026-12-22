@@ -1314,7 +1314,7 @@ func (poller *FeatureFlagsPoller) applyFlagDefinitions(data json.RawMessage, dec
 		projectLocation:         parseProjectTimezone(decoded.Timezone),
 		definitions:             data,
 		personConditions:        decoded.personConditions,
-		untypedDependencies:     buildUntypedDependencyLookup(flags, flagsByKey),
+		untypedDependencies:     buildUntypedDependencyLookup(flagsByKey),
 	}
 	poller.state.Store(state)
 	poller.definitionsLoaded.Store(true)
@@ -2073,12 +2073,21 @@ func (poller *FeatureFlagsPoller) computeFlagFromInputs(
 	// A dependency on a flag with an untyped condition filter makes the whole flag
 	// unresolved, not just the condition that contains the dependency. Inactive flags
 	// resolve as false and experience continuity ranks above unresolved dependencies.
+	var depFlagKey string
+	var hasUntypedDependency bool
 	if state.untypedDependencies != nil {
-		if depFlagKey, ok := state.untypedDependencies[flag.Key]; ok {
-			return nil, untypedDependencyError(depFlagKey)
-		}
-	} else if depFlagKey, ok := flagUntypedDependency(flag, state.flagsByKey); ok {
-		return nil, untypedDependencyError(depFlagKey)
+		depFlagKey, hasUntypedDependency = state.untypedDependencies[flag.Key]
+	} else {
+		depFlagKey, hasUntypedDependency = flagUntypedDependency(flag, state.flagsByKey)
+	}
+	if hasUntypedDependency {
+		reason := pickUnresolvedReason(
+			definitionUnresolvedReason(flag, state, inputs.cohorts, inputs.enrollmentKnownAbsent(flag)),
+			UnresolvedFlagReasonUnresolvedDependency,
+		)
+		err := untypedDependencyError(depFlagKey)
+		err.Reason = reason
+		return nil, err
 	}
 
 	// Enrollment is a person property, so it is read from the person properties on
@@ -2517,11 +2526,25 @@ func flagHasConditionFilterWithoutType(flag FeatureFlag) bool {
 	return false
 }
 
+// emptyUntypedDependencies is shared by snapshots with no untyped condition filters, so
+// evaluation still uses the precomputed-lookup path without allocating per load.
+var emptyUntypedDependencies = map[string]string{}
+
 // buildUntypedDependencyLookup precomputes the flags whose dependency graph contains a
 // flag with an untyped condition filter.
-func buildUntypedDependencyLookup(flags []FeatureFlag, flagsByKey map[string]FeatureFlag) map[string]string {
+func buildUntypedDependencyLookup(flagsByKey map[string]FeatureFlag) map[string]string {
+	hasUntyped := false
+	for _, flag := range flagsByKey {
+		if flagHasConditionFilterWithoutType(flag) {
+			hasUntyped = true
+			break
+		}
+	}
+	if !hasUntyped {
+		return emptyUntypedDependencies
+	}
 	lookup := make(map[string]string)
-	for _, flag := range flags {
+	for _, flag := range flagsByKey {
 		if flagHasConditionFilterWithoutType(flag) || !flagHasFlagDependency(flag) {
 			continue
 		}
