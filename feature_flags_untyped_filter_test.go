@@ -304,6 +304,85 @@ func TestUntypedCohortLeafIsNotInverted(t *testing.T) {
 	}
 }
 
+func TestUntypedDependencyDoesNotOverrideInactiveOrContinuity(t *testing.T) {
+	untyped := flagDefinition("untyped", flagCondition(100, untypedPlanFilter("")))
+	inactiveDependent := `{"key": "dependent", "active": false, "filters": {"groups": [` +
+		flagCondition(100, flagDependencyFilter("untyped", false, "untyped")) + `]}}`
+	t.Run("inactive dependent resolves false", func(t *testing.T) {
+		definitions := localDefinitions(untyped, inactiveDependent)
+
+		got, err := computeDefinedFlag(t, definitions, "dependent", Properties{"plan": "pro"})
+		require.NoError(t, err)
+		require.Equal(t, false, got)
+
+		client, _, remoteCalls := newUnresolvedFlagsClient(t, definitions, remoteNoFlags)
+		snapshot, err := client.EvaluateFlags(EvaluateFlagsPayload{
+			DistinctId:          "user-123",
+			PersonProperties:    Properties{"plan": "pro"},
+			OnlyEvaluateLocally: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, false, snapshot.GetFlag("dependent"))
+		require.NotContains(t, snapshot.UnresolvedFlags(), "dependent")
+		require.Zero(t, remoteCalls.Load())
+	})
+	t.Run("experience continuity takes precedence", func(t *testing.T) {
+		continuityDependent := `{"key": "dependent", "active": true, "ensure_experience_continuity": true, "filters": {"groups": [` +
+			flagCondition(100, flagDependencyFilter("untyped", false, "untyped")) + `]}}`
+
+		_, err := computeDefinedFlag(t, localDefinitions(untyped, continuityDependent), "dependent", Properties{"plan": "pro"})
+		requireUnresolvedReason(t, err, UnresolvedFlagReasonExperienceContinuity)
+	})
+	t.Run("inactive dependent does not fall back remotely", func(t *testing.T) {
+		client, _, remoteCalls := newUnresolvedFlagsClient(t, localDefinitions(untyped, inactiveDependent), remoteNoFlags)
+
+		got, err := client.GetFeatureFlag(FeatureFlagPayload{
+			Key:              "dependent",
+			DistinctId:       "user-123",
+			PersonProperties: Properties{"plan": "pro"},
+		})
+		require.NoError(t, err)
+		require.Equal(t, false, got)
+		require.Zero(t, remoteCalls.Load())
+	})
+	t.Run("active outer through inactive middle stays unresolved", func(t *testing.T) {
+		inactiveMiddle := `{"key": "middle", "active": false, "filters": {"groups": [` +
+			flagCondition(100, flagDependencyFilter("untyped", false, "untyped")) + `]}}`
+		activeOuter := flagDefinition("outer", flagCondition(100, flagDependencyFilter("middle", false, "middle")))
+		definitions := localDefinitions(untyped, inactiveMiddle, activeOuter)
+
+		got, err := computeDefinedFlag(t, definitions, "middle", Properties{"plan": "pro"})
+		require.NoError(t, err)
+		require.Equal(t, false, got)
+
+		_, err = computeDefinedFlag(t, definitions, "outer", Properties{"plan": "pro"})
+		requireUnresolvedReason(t, err, UnresolvedFlagReasonUnresolvedDependency)
+	})
+}
+
+func TestUntypedDependencyLookupUsesLastDefinitionForKey(t *testing.T) {
+	untyped := flagDefinition("untyped", flagCondition(100, untypedPlanFilter("")))
+	first := flagDefinition("dup", flagCondition(100, flagDependencyFilter("untyped", false, "untyped")))
+	second := flagDefinition("dup", flagCondition(100))
+	definitions := localDefinitions(untyped, first, second)
+
+	got, err := computeDefinedFlag(t, definitions, "dup", Properties{"plan": "pro"})
+	require.NoError(t, err)
+	require.Equal(t, true, got)
+}
+
+func TestUntypedDependencyPreservesUnsupportedDefinitionPrecedence(t *testing.T) {
+	untyped := flagDefinition("untyped", flagCondition(100, untypedPlanFilter("")))
+	dependent := flagDefinition("dependent",
+		flagCondition(100, flagDependencyFilter("untyped", false, "untyped")),
+		flagCondition(100, staticCohortFilter),
+	)
+	definitions := localDefinitions(untyped, dependent)
+
+	_, err := computeDefinedFlag(t, definitions, "dependent", Properties{"plan": "pro"})
+	requireUnresolvedReason(t, err, UnresolvedFlagReasonUnsupportedDefinition)
+}
+
 func TestUntypedDependencyDefersWholeFlag(t *testing.T) {
 	untyped := flagDefinition("untyped", flagCondition(100, untypedPlanFilter("")))
 	t.Run("later condition matches", func(t *testing.T) {
