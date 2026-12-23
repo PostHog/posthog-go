@@ -1,9 +1,21 @@
 package posthog
 
 import (
+	"os"
 	"runtime"
+	"strings"
 	"testing"
 )
+
+// Rolling releases such as Arch Linux set no VERSION_ID, so there is no version to report.
+func osReleaseHasVersionID(t *testing.T) bool {
+	t.Helper()
+	data, err := os.ReadFile("/etc/os-release")
+	if err != nil {
+		return false
+	}
+	return strings.Contains("\n"+string(data), "\nVERSION_ID=")
+}
 
 func TestGetOSInfo(t *testing.T) {
 	info := getOSInfo()
@@ -27,7 +39,7 @@ func TestGetOSInfo(t *testing.T) {
 
 	switch runtime.GOOS {
 	case "linux":
-		if info.Version == "" {
+		if info.Version == "" && osReleaseHasVersionID(t) {
 			t.Errorf("getOSInfo().Version returned empty string on linux")
 		}
 		if info.Distro == "" {
@@ -89,7 +101,7 @@ func TestSystemContextToProperties(t *testing.T) {
 	}
 
 	if runtime.GOOS == "linux" {
-		if props["$os_version"] == nil || props["$os_version"] == "" {
+		if (props["$os_version"] == nil || props["$os_version"] == "") && osReleaseHasVersionID(t) {
 			t.Errorf("MergeStruct $os_version should be set on linux")
 		}
 		if props["$os_distro"] == nil || props["$os_distro"] == "" {
