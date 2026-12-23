@@ -37,6 +37,22 @@ func serialized(t *testing.T, capture posthog.Capture) string {
 	return string(encoded)
 }
 
+// Built from pieces so no key literal lives in source.
+var vendorKey = "sk-" + "proj-" + strings.Repeat("Ab1", 12)
+
+// A Mailchimp key, which starts with a digit.
+var digitLedKey = "1234567890abcdef0123456789abcdef" + "-" + "us12"
+
+func pgpLine(edge string) string {
+	return "-----" + edge + " PGP PRIVATE " + "KEY BLOCK-----"
+}
+
+const keyBodyLine = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"
+
+func keyBody(header, footer string) string {
+	return header + "\n" + keyBodyLine + "\n" + footer
+}
+
 func elicitation(params map[string]any) map[string]any {
 	return map[string]any{"method": "elicitation/create", "params": params}
 }
@@ -200,6 +216,61 @@ func TestCaptureInputRequiredRedactsRequests(t *testing.T) {
 		{
 			name:    "a quoted encoded url cut inside its host",
 			request: elicitation(map[string]any{"message": `see "https%3A%2F%2Fada%3Ahunter2%40` + strings.Repeat("h", 2_100) + `%2F" then ` + strings.Repeat("prose ", 300)}),
+			absent:  []string{"hunter2"},
+		},
+		{
+			name:    "a PGP private key in the method",
+			request: map[string]any{"method": pgpLine("BEGIN") + "\nnot-a-key\n" + pgpLine("END")},
+			want:    map[string]any{"method": "[redacted]"},
+		},
+		{
+			name:    "a vendor key glued to a PGP block in the message",
+			request: elicitation(map[string]any{"message": "prefix" + vendorKey + "\n" + pgpLine("BEGIN") + "\nnot-a-key\n" + pgpLine("END") + "\n" + strings.Repeat("x", 250)}),
+			absent:  []string{vendorKey},
+		},
+		{
+			name:    "a vendor key glued to a PEM block's header in the message",
+			request: elicitation(map[string]any{"message": vendorKey + keyBody(pemLine("BEGIN", "RSA "), pemLine("END", "RSA "))}),
+			absent:  []string{vendorKey, keyBodyLine},
+		},
+		{
+			name:    "a vendor key glued to a PGP block's header in the message",
+			request: elicitation(map[string]any{"message": vendorKey + keyBody(pgpLine("BEGIN"), pgpLine("END"))}),
+			absent:  []string{vendorKey, keyBodyLine},
+		},
+		{
+			name:    "an unquoted digit-led credential glued to a PEM block's header",
+			request: elicitation(map[string]any{"message": `{"api_key":` + digitLedKey + keyBody(pemLine("BEGIN", ""), pemLine("END", "")) + `}`}),
+			absent:  []string{keyBodyLine},
+		},
+		{
+			name:    "an unquoted zero glued to a PEM block's header",
+			request: elicitation(map[string]any{"message": `{"api_key":0` + keyBody(pemLine("BEGIN", ""), pemLine("END", "")) + `}`}),
+			absent:  []string{keyBodyLine},
+		},
+		{
+			name:    "a JWT glued to a PEM block's header in the message",
+			request: elicitation(map[string]any{"message": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl" + keyBody(pemLine("BEGIN", ""), pemLine("END", ""))}),
+			absent:  []string{"eyJzdWIi", keyBodyLine},
+		},
+		{
+			name:    "a PostHog token glued to a JWT in the message",
+			request: elicitation(map[string]any{"message": `Paste "phx_` + strings.Repeat("Ab1", 8) + `eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl" to continue`}),
+			absent:  []string{"eyJzdWIi", "c2lnbmF0dXJl"},
+		},
+		{
+			name:    "a PostHog token glued to a SendGrid key in the message",
+			request: elicitation(map[string]any{"message": "Use the key (phx_" + strings.Repeat("Ab1", 8) + "SG." + strings.Repeat("nB4", 7) + "k." + strings.Repeat("Jf3", 14) + "K) to continue"}),
+			absent:  []string{"nB4nB4", "Jf3Jf3"},
+		},
+		{
+			name:    "a bare credential that starts with a digit in the message",
+			request: elicitation(map[string]any{"message": `{"api_key":` + digitLedKey + `}`}),
+			absent:  []string{"abcdef-us"},
+		},
+		{
+			name:    "a credential array before a PGP block that crosses strings in the message",
+			request: elicitation(map[string]any{"message": `{"token":["hunter2","` + pgpLine("BEGIN") + `"],"note":"` + pgpLine("END") + `"}`}),
 			absent:  []string{"hunter2"},
 		},
 		{
