@@ -100,13 +100,17 @@ func TestCaptureToolCallFieldLimits(t *testing.T) {
 	capture := requireCapture(t, client.messages[0])
 	for key, limit := range map[string]int{
 		propertyToolName:        maxResourceNameBytes,
-		propertyToolDescription: maxStringBytes,
-		propertyToolCategory:    maxMetadataBytes,
+		propertyToolDescription: maxToolMetadataChars,
+		propertyToolCategory:    maxToolMetadataChars,
 		propertyIntent:          maxIntentBytes,
 		propertyErrorMessage:    maxErrorMessageBytes,
 	} {
 		value := capture.Properties[key].(string)
-		assert.LessOrEqual(t, len(value), limit, key)
+		if key == propertyToolDescription || key == propertyToolCategory {
+			assert.LessOrEqual(t, utf8.RuneCountInString(value), limit, key)
+		} else {
+			assert.LessOrEqual(t, len(value), limit, key)
+		}
 		assert.True(t, utf8.ValidString(value), key)
 	}
 }
