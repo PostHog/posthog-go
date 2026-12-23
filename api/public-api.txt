@@ -428,6 +428,8 @@ type Config struct {
 
 	Logger Logger
 
+	SuperProperties Properties
+
 	DefaultEventProperties Properties
 
 	DefaultEventOptions Options
