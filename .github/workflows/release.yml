@@ -6,6 +6,12 @@ on:
     paths:
       - '.changeset/*.md'
   workflow_dispatch:
+    inputs:
+      allow_untagged:
+        description: "Allow bumping past an unfinished release on main (use only to abandon it)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -22,12 +28,22 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       has-changesets: ${{ steps.check.outputs.has-changesets }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           fetch-depth: 0
+
+      - name: Check for an unfinished release
+        env:
+          ALLOW_UNTAGGED: ${{ inputs.allow_untagged && 'true' || '' }}
+        run: node scripts/release-state.cjs check-previous ${ALLOW_UNTAGGED:+--allow-untagged}
+
+      - name: Read the current version
+        id: version
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
 
       - name: Check for changesets
         id: check
@@ -41,9 +57,66 @@ jobs:
             echo "No changesets to release"
           fi
 
+  build-candidate:
+    name: Build release candidate
+    needs: check-changesets
+    if: needs.check-changesets.outputs.has-changesets == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Setup pnpm and Node.js
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+        with:
+          # pnpm/setup installs runtimes via pnpm runtime, which requires pnpm >=11.1.0.
+          version: 11.29.0
+          runtime: node@24
+          cache: true
+          install: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.x'
+          cache: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Apply the pending version
+        run: |
+          pnpm changeset version
+          ./scripts/bump-version.sh "$(node -p "require('./package.json').version")"
+
+      # Tag the candidate locally and point Go at this checkout, so every module resolves the way it
+      # will for users: from its tag, without the replace directives.
+      - name: Build the tagged modules from a consumer module
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          git -c user.name=candidate -c user.email=candidate@localhost commit --quiet --all --message "Release candidate"
+          MODULES=()
+          for PREFIX in "" otel/ posthogmcpsdk/ posthogmcpgo/; do
+            git tag --force "${PREFIX}v${VERSION}"
+            MODULES+=("github.com/posthog/posthog-go/${PREFIX}v${VERSION%%.*}")
+          done
+
+          export GOPRIVATE=github.com/posthog/posthog-go
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="url.file://${PWD}.insteadOf"
+          export GIT_CONFIG_VALUE_0=https://github.com/posthog/posthog-go
+          cd "$(mktemp -d)"
+          go mod init candidate
+          go get "${MODULES[@]/%/@v${VERSION}}"
+          go build "${MODULES[@]}"
+
   notify-approval-needed:
     name: Notify Slack - Approval Needed
-    needs: check-changesets
+    needs: [check-changesets, build-candidate]
     if: needs.check-changesets.outputs.has-changesets == 'true'
     uses: posthog/.github/.github/workflows/notify-approval-needed.yml@5fc4680761e8ac29a61b212756230eba0e276d8c
     with:
@@ -75,15 +148,15 @@ jobs:
 
   release:
     name: Bump version and release
-    needs: [check-changesets, notify-approval-needed]
+    needs: [check-changesets, build-candidate, notify-approval-needed]
     runs-on: ubuntu-latest
-    if: always() && needs.check-changesets.outputs.has-changesets == 'true'
+    if: always() && needs.check-changesets.outputs.has-changesets == 'true' && needs.build-candidate.result == 'success'
     environment: "Release"
     permissions:
       contents: read
       actions: write
     outputs:
-      released: ${{ steps.commit-version-bump.outputs.commit-hash != '' }}
+      released: ${{ steps.target.outputs.commit != '' }}
     steps:
       - name: Notify Slack - Approved
         if: needs.notify-approval-needed.outputs.slack_ts != ''
@@ -132,8 +205,31 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # A failed attempt of this run may have already committed the version bump. Finish that version
+      # instead of applying changesets merged since.
+      - name: Check for an earlier version bump
+        id: earlier-bump
+        env:
+          PREVIOUS_VERSION: ${{ needs.check-changesets.outputs.version }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if [ "$VERSION" = "$PREVIOUS_VERSION" ]; then
+            exit 0
+          fi
+          COMMIT=$(git log -1 --format=%H -S"\"version\": \"$VERSION\"" -- package.json)
+          echo "Finishing $VERSION from ${COMMIT:?No commit found for $VERSION}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+
+      - name: Check for an unfinished release
+        if: steps.earlier-bump.outputs.commit == ''
+        env:
+          ALLOW_UNTAGGED: ${{ inputs.allow_untagged && 'true' || '' }}
+        run: node scripts/release-state.cjs check-previous ${ALLOW_UNTAGGED:+--allow-untagged} --state "$RUNNER_TEMP/unfinished.json"
+
       - name: Apply changesets and update version
         id: apply-changesets
+        if: steps.earlier-bump.outputs.commit == ''
         run: |
           PREV_ROOT=$(node -p "require('./package.json').version")
 
@@ -142,14 +238,7 @@ jobs:
           ROOT_VERSION=$(node -p "require('./package.json').version")
 
           if [ "$ROOT_VERSION" != "$PREV_ROOT" ]; then
-            # Patch from what version.go actually holds, not from package.json,
-            # so drift between the two cannot make this a silent no-op.
-            CURRENT_GO_VERSION=$(grep -oP 'const Version = "\K[^"]+' version.go)
-            sed -i "s/const Version = \"${CURRENT_GO_VERSION}\"/const Version = \"${ROOT_VERSION}\"/" version.go
-            grep -q "const Version = \"${ROOT_VERSION}\"" version.go || {
-              echo "version.go was not updated to ${ROOT_VERSION} (found: ${CURRENT_GO_VERSION})" >&2
-              exit 1
-            }
+            ./scripts/bump-version.sh "$ROOT_VERSION"
             echo "root-changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "root-changed=false" >> "$GITHUB_OUTPUT"
@@ -158,19 +247,13 @@ jobs:
           echo "new-version=$ROOT_VERSION" >> "$GITHUB_OUTPUT"
           echo "Root: $PREV_ROOT -> $ROOT_VERSION"
 
-      # otel and posthogmcpsdk import the core module and are tagged at its
-      # version, so each must require that exact core release.
-      - name: Synchronize nested module core minimums
-        if: steps.apply-changesets.outputs.root-changed == 'true'
-        env:
-          NEW_VERSION: ${{ steps.apply-changesets.outputs.new-version }}
-        run: |
-          for MODULE in otel posthogmcpsdk posthogmcpgo; do
-            (cd "$MODULE" && go mod edit "-require=github.com/posthog/posthog-go/v2@v${NEW_VERSION}")
-          done
+      - name: Check that abandoned versions were bumped
+        if: steps.earlier-bump.outputs.commit == ''
+        run: node scripts/release-state.cjs check-abandoned --state "$RUNNER_TEMP/unfinished.json"
 
       # The reference headings come from the sdk-specs capabilities.
       - name: Check out sdk-specs
+        if: steps.earlier-bump.outputs.commit == ''
         # Best-effort: a failure never blocks the release. Run generate-references.yml to retry.
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -181,6 +264,7 @@ jobs:
 
       - name: Regenerate SDK reference
         id: reference
+        if: steps.earlier-bump.outputs.commit == ''
         # Best-effort: a failure never blocks the release. Run generate-references.yml to retry.
         continue-on-error: true
         # Stage the pages, so a new page shows in git status as a file, not as an untracked folder.
@@ -194,6 +278,7 @@ jobs:
 
       - name: Check for version bump changes
         id: check-changes
+        if: steps.earlier-bump.outputs.commit == ''
         run: |
           if [ -z "$(git status --porcelain)" ]; then
             echo "No changes to commit"
@@ -213,29 +298,37 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ steps.releaser.outputs.token }}
 
+      - name: Select the release commit
+        id: target
+        if: steps.earlier-bump.outputs.commit != '' || (steps.commit-version-bump.outputs.commit-hash != '' && steps.apply-changesets.outputs.root-changed == 'true')
+        env:
+          VERSION: ${{ steps.earlier-bump.outputs.version || steps.apply-changesets.outputs.new-version }}
+          COMMIT: ${{ steps.earlier-bump.outputs.commit || steps.commit-version-bump.outputs.commit-hash }}
+        run: |
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+
       - name: Create GitHub release
-        if: steps.commit-version-bump.outputs.commit-hash != '' && steps.apply-changesets.outputs.root-changed == 'true'
+        if: steps.target.outputs.commit != ''
         env:
           GH_TOKEN: ${{ steps.releaser.outputs.token }}
-          NEW_VERSION: ${{ steps.apply-changesets.outputs.new-version }}
-          RELEASE_COMMIT: ${{ steps.commit-version-bump.outputs.commit-hash }}
+          NEW_VERSION: ${{ steps.target.outputs.version }}
+          RELEASE_COMMIT: ${{ steps.target.outputs.commit }}
         run: |
-          # Take the section for this exact version. Matching the first "## "
-          # heading instead picked up the "## Unreleased" placeholder that sits
-          # above it, so every release shipped that as its notes.
-          CHANGELOG_ENTRY=$(awk -v v="## ${NEW_VERSION}" '$0==v{flag=1;next} flag&&/^## /{exit} flag' CHANGELOG.md)
-          if [ -z "$(printf '%s' "$CHANGELOG_ENTRY" | tr -d '[:space:]')" ]; then
-            CHANGELOG_ENTRY="see CHANGELOG.md"
+          if gh release view "v${NEW_VERSION}" --json url --jq .url; then
+            echo "GitHub release v${NEW_VERSION} already exists"
+            exit 0
           fi
-          gh release create "v${NEW_VERSION}" --target "$RELEASE_COMMIT" --title "${NEW_VERSION}" --notes "$CHANGELOG_ENTRY"
+          NOTES=$(node scripts/release-state.cjs notes --package posthog-go --version "$NEW_VERSION")
+          gh release create "v${NEW_VERSION}" --target "$RELEASE_COMMIT" --title "${NEW_VERSION}" --notes "$NOTES"
 
       # Nested modules require the core version, so its tag goes first.
       - name: Create nested module tags
-        if: steps.commit-version-bump.outputs.commit-hash != '' && steps.apply-changesets.outputs.root-changed == 'true'
+        if: steps.target.outputs.commit != ''
         env:
           GH_TOKEN: ${{ steps.releaser.outputs.token }}
-          ROOT_VERSION: ${{ steps.apply-changesets.outputs.new-version }}
-          RELEASE_COMMIT: ${{ steps.commit-version-bump.outputs.commit-hash }}
+          ROOT_VERSION: ${{ steps.target.outputs.version }}
+          RELEASE_COMMIT: ${{ steps.target.outputs.commit }}
         run: |
           for TAG in "otel/v${ROOT_VERSION}" "posthogmcpsdk/v${ROOT_VERSION}" "posthogmcpgo/v${ROOT_VERSION}"; do
             EXISTING_SHA=$(git ls-remote origin "refs/tags/${TAG}" | cut -f1)
@@ -253,9 +346,9 @@ jobs:
           done
 
       - name: Dispatch posthog upgrade for posthog-go
-        if: steps.commit-version-bump.outputs.commit-hash != '' && steps.apply-changesets.outputs.root-changed == 'true'
+        if: steps.target.outputs.commit != ''
         env:
-          PACKAGE_VERSION: ${{ steps.apply-changesets.outputs.new-version }}
+          PACKAGE_VERSION: ${{ steps.target.outputs.version }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           curl -f -sS -X POST \
@@ -285,9 +378,9 @@ jobs:
               "sdk": "posthog-go",
               "jobName": "release",
               "packageName": "posthog-go",
-              "packageVersion": "${{ steps.apply-changesets.outputs.new-version || 'unknown' }}",
+              "packageVersion": "${{ steps.target.outputs.version || steps.apply-changesets.outputs.new-version || 'unknown' }}",
               "actionUrl": "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}",
-              "alertText": ":rotating_light: Failed to release posthog-go@${{ steps.apply-changesets.outputs.new-version }} :rotating_light:",
+              "alertText": ":rotating_light: Failed to release posthog-go@${{ steps.target.outputs.version || steps.apply-changesets.outputs.new-version }} :rotating_light:",
               "alertContext": "The release workflow failed before completion."
             }
 

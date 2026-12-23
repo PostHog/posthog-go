@@ -31,11 +31,12 @@ After review, merge the PR to `main`. No GitHub release label is required.
 
 A push to `main` that includes `.changeset/*.md` changes automatically starts the release workflow. The workflow then:
 
-1. Checks for pending changesets
-2. Notifies the client libraries team in Slack for approval
-3. Waits for approval from a maintainer via the GitHub `Release` environment
-4. The workflow applies Changesets, syncs `version.go` and the nested modules' core requirements, then publishes the core Git tag and GitHub Release before tagging the nested modules at that same release commit.
-5. Notifies Slack when the release completes or fails
+1. Checks that the version on `main` was released, and checks for pending changesets
+2. Applies the pending version in a job without release credentials, tags it locally, and builds all four modules from a consumer module
+3. Notifies the client libraries team in Slack for approval
+4. Waits for approval from a maintainer via the GitHub `Release` environment
+5. The workflow applies Changesets, syncs `version.go` and the nested modules' core requirements, then publishes the core Git tag and GitHub Release before tagging the nested modules at that same release commit.
+6. Notifies Slack when the release completes or fails
 
 ### Manual Trigger
 
@@ -56,6 +57,19 @@ The core SDK, `otel`, `posthogmcpsdk`, and `posthogmcpgo` share a release versio
 ### No changesets found
 
 If the release workflow reports that no changesets were found, make sure your PR includes at least one releasable `.changeset/*.md` file.
+
+### Unfinished releases
+
+The version bump is committed to `main` before the release is tagged, so a failure in between leaves a version on `main` that never shipped. A version is unfinished if any of its four tags is missing. While a version is unfinished, every `Release` run fails in `Check for changesets`, even with no pending changesets, so the next release can't bump past it.
+
+1. On the run that failed, use **Re-run failed jobs** and approve the `Release` environment again. The rerun finds the version bump that is already on `main`, skips the commit, and creates whatever is missing at that commit: the core tag and GitHub Release, then the nested module tags. Changesets merged since then wait for the next run.
+2. Re-run the blocked `Release` run, if there is one.
+
+Don't use **Re-run all jobs**. It starts again from `Check for changesets`, which then fails because the version is unfinished, and after that the run can't finish the release.
+
+A re-run isn't possible when someone already used **Re-run all jobs**, when the run is more than 30 days old, or when the bug is in `release.yml` itself, because a re-run uses the workflow file from the original run. In that case, create the missing tags by hand at the `chore: release vX.Y.Z` commit, not at the tip of `main`: `vX.Y.Z` with its GitHub Release first, then `otel/vX.Y.Z`, `posthogmcpsdk/vX.Y.Z`, and `posthogmcpgo/vX.Y.Z`. The release tags are protected, so use a one-off workflow, reviewed by a maintainer, that runs under the `Release` environment with the Releaser App's token. Then run the `PostHog Upgrade` workflow for that version.
+
+If the version can't or shouldn't be released, abandon it. Merge a changeset if none is pending, then run `Release` from the Actions tab with `allow_untagged` checked. The next version is released instead, and its GitHub release notes include the abandoned version's changelog entry. Don't abandon a version whose core tag exists: Go users can already install it, so create the missing nested tags instead.
 
 ### Failed or cancelled release
 

@@ -220,6 +220,16 @@ jobs:
           printf '%s\n' "$output"
           printf '%s\n' "$output" | grep -q -- '--- PASS: TestRealDebugImages'
 
+  release-scripts:
+    name: Release scripts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Test release scripts
+        run: node --test scripts/release-state.test.cjs
+
   vet:
     name: Go vet (Go ${{ matrix.go-version }})
     runs-on: ubuntu-latest
