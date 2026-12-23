@@ -652,11 +652,11 @@ type Capture struct {
 	Options Options
 	// SendFeatureFlags requests legacy feature flag enrichment on this event.
 	// Deprecated: Prefer Client.EvaluateFlags and pass the returned snapshot via Flags.
-	// Flags writes the canonical $feature/<key> and $active_feature_flags properties.
+	// Flags writes the canonical $feature/<key> properties.
 	SendFeatureFlags SendFeatureFlagsValue
-	// Flags, when set, attaches $feature/<key> and $active_feature_flags
-	// properties from a snapshot returned by Client.EvaluateFlags. It is
-	// preferred over SendFeatureFlags: the snapshot guarantees the event
+	// Flags, when set, attaches $feature/<key> properties from a snapshot
+	// returned by Client.EvaluateFlags. It is preferred over
+	// SendFeatureFlags: the snapshot guarantees the event
 	// carries the exact values the application branched on and avoids a
 	// hidden /flags request on every capture. Flags takes precedence when
 	// both are set.
@@ -1566,7 +1566,7 @@ GetAllFlags evaluates all flags for a user. Returned values are booleans for boo
 EvaluateFlags(EvaluateFlagsPayload) (*FeatureFlagEvaluations, error)
 ```
 
-EvaluateFlags returns a snapshot of feature-flag evaluations for the given distinct\_id using at most one /flags request. Returns ErrNoDistinctID if DistinctId is empty. Pass the returned snapshot to a Capture event via Capture.Flags (or flags.OnlyAccessed() / flags.Only(...)) to attach $feature/&lt;key> and $active\_feature\_flags properties without another network call. Calls to IsEnabled and GetFlag on the snapshot fire deduped $feature\_flag\_called events, while GetFlagPayload doesn't.
+EvaluateFlags returns a snapshot of feature-flag evaluations for the given distinct\_id using at most one /flags request. Returns ErrNoDistinctID if DistinctId is empty. Pass the returned snapshot to a Capture event via Capture.Flags (or flags.OnlyAccessed() / flags.Only(...)) to attach $feature/&lt;key> properties without another network call. Calls to IsEnabled and GetFlag on the snapshot fire deduped $feature\_flag\_called events, while GetFlagPayload doesn't.
 
 ```go
 flags, err := client.EvaluateFlags(posthog.EvaluateFlagsPayload{
@@ -2316,7 +2316,7 @@ NewAPIError creates an APIError with the given HTTP status code and message.
 type APIMessage interface{}
 ```
 
-APIMessage is a wire-format message produced by Message.APIfy and passed to callbacks. Legacy API message structs may still expose top-level fields such as type, library, library\_version, and send\_feature\_flags for compatibility. Capture ingestion uses event plus properties such as $lib, $lib\_version, $feature/&lt;key>, and $active\_feature\_flags instead.
+APIMessage is a wire-format message produced by Message.APIfy and passed to callbacks. Legacy API message structs may still expose top-level fields such as type, library, library\_version, and send\_feature\_flags for compatibility. Capture ingestion uses event plus properties such as $lib, $lib\_version, and $feature/&lt;key> instead.
 
 ### `AliasInApi`
 
@@ -2563,8 +2563,8 @@ type CaptureInApi struct {
 	Properties Properties `json:"properties"`
 	// SendFeatureFlags carries the legacy send_feature_flags value for callbacks.
 	// Deprecated: PostHog ignores this top-level field, so it is no longer
-	// serialized. Use Capture.Flags to send the canonical $feature/<key> and
-	// $active_feature_flags properties.
+	// serialized. Use Capture.Flags to send the canonical $feature/<key>
+	// properties.
 	SendFeatureFlags SendFeatureFlagsValue `json:"-"`
 }
 ```
@@ -4105,8 +4105,7 @@ type SendFeatureFlagsOptions struct {
 	GroupProperties map[string]Properties
 	// PersonPropertyKeysKnownAbsent lists person property keys known to be absent.
 	// See FeatureFlagPayload.PersonPropertyKeysKnownAbsent. A list over the limit is
-	// logged as an error, and the event is sent without $feature/<key> properties
-	// and with an empty $active_feature_flags.
+	// logged as an error, and the event is sent without $feature/<key> properties.
 	PersonPropertyKeysKnownAbsent []string
 	// GroupPropertyKeysKnownAbsent lists, per group type, group property keys known to be absent.
 	// See FeatureFlagPayload.GroupPropertyKeysKnownAbsent. An over-limit list is handled

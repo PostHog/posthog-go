@@ -4560,8 +4560,7 @@ func (poller *FeatureFlagsPoller) getFeatureFlagVariants(distinctId string, devi
 // and goes straight to the remote /flags fallback, so the first capture isn't stalled.
 //
 // The returned map includes flags that resolved to false; the caller attaches a
-// $feature/<key> property for each entry and excludes false-valued flags from
-// $active_feature_flags, matching the other SDKs.
+// $feature/<key> property for each entry, matching the other SDKs.
 func (poller *FeatureFlagsPoller) getFeatureFlagVariantsWithFallback(distinctId string, deviceId *string, groups Groups, personProperties Properties, groupProperties map[string]Properties, knownAbsent *knownAbsentPropertyKeys, onlyEvaluateLocally bool) (map[string]interface{}, error) {
 	var state *flagsState
 	if onlyEvaluateLocally {
