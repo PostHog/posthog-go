@@ -234,6 +234,21 @@ const (
 	propertyCookielessExtra = "$cookieless_extra"
 )
 
+// Session-attribution properties that web analytics reads from the first event
+// of a session.
+const (
+	propertyReferringDomain = "$referring_domain"
+	propertyUTMSource       = "utm_source"
+	propertyUTMMedium       = "utm_medium"
+	propertyUTMCampaign     = "utm_campaign"
+	propertyUTMContent      = "utm_content"
+	propertyUTMTerm         = "utm_term"
+	propertyGadSource       = "gad_source"
+	propertyMcCid           = "mc_cid"
+	propertyGclid           = "gclid"
+	propertyFbclid          = "fbclid"
+)
+
 // minimalFlagCalledEventAllowlist lists the only event properties kept on a
 // minimal $feature_flag_called event, per the cross-SDK contract. Everything
 // else is stripped before BeforeSend, including Config.DefaultEventProperties
@@ -282,6 +297,21 @@ var minimalFlagCalledEventAllowlist = []string{
 	propertyHost,
 	propertyTimezone,
 	propertyCookielessExtra,
+	// Session attribution stays because web analytics reads a session's
+	// campaign and channel values from the first event of the session, and a
+	// minimized flag call can be that event. Stripping these would null out
+	// the attribution of the whole session. The full $referrer is not kept:
+	// only $referring_domain and the bare campaign and click-id keys.
+	propertyReferringDomain,
+	propertyUTMSource,
+	propertyUTMMedium,
+	propertyUTMCampaign,
+	propertyUTMContent,
+	propertyUTMTerm,
+	propertyGadSource,
+	propertyMcCid,
+	propertyGclid,
+	propertyFbclid,
 	propertyIsServer,
 	propertySessionID,
 	propertyWindowID,
