@@ -208,7 +208,7 @@ type Config struct {
 	// Deprecated: use SuperProperties.
 	DefaultEventProperties Properties
 
-	// DefaultEventOptions are added to the options of every Capture, Exception,
+	// SuperOptions are added to the options of every Capture, Exception,
 	// Identify, Alias and GroupIdentify event, such as process_person_profile or
 	// cookieless_mode. They never set process_person_profile on an
 	// identify-style event whose distinct ID the SDK did not generate; see
@@ -218,6 +218,13 @@ type Config struct {
 	// request context left missing or nil. BeforeSend sees the filled options and
 	// can change them. Set an option to false on the event to turn a default off.
 	// They win over the personless default.
+	SuperOptions Options
+
+	// DefaultEventOptions is the old name of SuperOptions. When both are set they
+	// are merged, and SuperOptions wins key by key. A nil option in SuperOptions
+	// counts as unset.
+	//
+	// Deprecated: use SuperOptions.
 	DefaultEventOptions Options
 
 	// Callback receives success or failure notifications for messages sent to the
@@ -229,7 +236,7 @@ type Config struct {
 	// Return the message to send a modified version, or nil to drop it.
 	//
 	// The hook sees the event's own values and the values filled from
-	// RequestContext, SuperProperties, DefaultEventOptions, the
+	// RequestContext, SuperProperties, SuperOptions, the
 	// process_person_profile option the SDK sets on identify-style and
 	// personless events, and the SDK: $is_server, $geoip_disable, system
 	// context and feature flag properties. The SDK fills only keys the caller
@@ -859,6 +866,11 @@ func makeConfig(c Config) Config {
 			merged[key] = value
 		}
 		c.DefaultEventProperties = merged
+	}
+
+	if len(c.SuperOptions) > 0 {
+		// Neither of the caller's maps changes.
+		c.DefaultEventOptions = fillOptions(c.SuperOptions, c.DefaultEventOptions)
 	}
 
 	if len(c.Endpoint) == 0 {

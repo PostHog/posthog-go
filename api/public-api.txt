@@ -432,6 +432,8 @@ type Config struct {
 
 	DefaultEventProperties Properties
 
+	SuperOptions Options
+
 	DefaultEventOptions Options
 
 	Callback Callback

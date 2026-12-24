@@ -35,3 +35,33 @@ func TestSuperPropertiesReachCapturedEvents(t *testing.T) {
 	require.Equal(t, "production", got["environment"])
 	require.Equal(t, "eu", got["region"])
 }
+
+func TestSuperOptionsMergeOverDefaultEventOptions(t *testing.T) {
+	legacy := Options{"cookieless_mode": true, "disable_skew_correction": true, "product_tour_id": "old"}
+	super := Options{"cookieless_mode": false, "disable_skew_correction": nil}
+
+	c := makeConfig(Config{DefaultEventOptions: legacy, SuperOptions: super})
+
+	require.Equal(t, Options{"cookieless_mode": false, "disable_skew_correction": true, "product_tour_id": "old"}, c.DefaultEventOptions)
+	require.Equal(t, Options{"cookieless_mode": true, "disable_skew_correction": true, "product_tour_id": "old"}, legacy)
+	require.Equal(t, Options{"cookieless_mode": false, "disable_skew_correction": nil}, super)
+}
+
+func TestSuperOptionsReachCapturedEvents(t *testing.T) {
+	var got Options
+	client, err := NewWithConfig("phc_test", Config{
+		SuperOptions: Options{"cookieless_mode": true, "disable_skew_correction": true},
+		BeforeSend: func(msg Message) Message {
+			got = msg.(Capture).Options
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	defer client.Close()
+
+	require.NoError(t, client.Enqueue(Capture{DistinctId: "u1", Event: "e", Options: Options{"cookieless_mode": false}}))
+	require.NoError(t, client.Close())
+
+	require.Equal(t, false, got["cookieless_mode"])
+	require.Equal(t, true, got["disable_skew_correction"])
+}
