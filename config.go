@@ -104,7 +104,7 @@ type Config struct {
 	// runs server-side. Set Ptr(false) (or pass $geoip_disable: false in event
 	// Properties) and set $ip to geolocate from a client IP. Setting $ip alone
 	// still skips GeoIP while DisableGeoIP is true. On events it is a default:
-	// a $geoip_disable value in the event, RequestContext, or DefaultEventProperties wins.
+	// a $geoip_disable value in the event, RequestContext, or SuperProperties wins.
 	DisableGeoIP *bool
 
 	// IsServer controls whether events include the $is_server property.
@@ -188,7 +188,7 @@ type Config struct {
 	// operations. If nil, the client logs to os.Stderr with the standard logger.
 	Logger Logger
 
-	// DefaultEventProperties are added to the event properties of every Capture,
+	// SuperProperties are added to the event properties of every Capture,
 	// Exception, Identify, Alias and GroupIdentify event. They are useful for
 	// common metadata like service name or app version. They never go into the
 	// $set or $group_set person and group properties.
@@ -200,9 +200,15 @@ type Config struct {
 	// Identify, Alias and GroupIdentify they fill EventProperties. A
 	// $process_person_profile in them never reaches an identify-style event;
 	// see Options.
+	SuperProperties Properties
+
+	// DefaultEventProperties is the old name of SuperProperties. When both are
+	// set they are merged, and SuperProperties wins key by key.
+	//
+	// Deprecated: use SuperProperties.
 	DefaultEventProperties Properties
 
-	// DefaultEventOptions are added to the options of every Capture, Exception,
+	// SuperOptions are added to the options of every Capture, Exception,
 	// Identify, Alias and GroupIdentify event, such as process_person_profile or
 	// cookieless_mode. They never set process_person_profile on an
 	// identify-style event whose distinct ID the SDK did not generate; see
@@ -212,18 +218,25 @@ type Config struct {
 	// request context left missing or nil. BeforeSend sees the filled options and
 	// can change them. Set an option to false on the event to turn a default off.
 	// They win over the personless default.
+	SuperOptions Options
+
+	// DefaultEventOptions is the old name of SuperOptions. When both are set they
+	// are merged, and SuperOptions wins key by key. A nil option in SuperOptions
+	// counts as unset.
+	//
+	// Deprecated: use SuperOptions.
 	DefaultEventOptions Options
 
 	// Callback receives success or failure notifications for messages sent to the
 	// PostHog capture API. The message for an Alias does not include its
-	// EventProperties or the DefaultEventProperties filled into them.
+	// EventProperties or the SuperProperties filled into them.
 	Callback Callback
 
 	// BeforeSend is called after SDK enrichment and before messages are serialized.
 	// Return the message to send a modified version, or nil to drop it.
 	//
 	// The hook sees the event's own values and the values filled from
-	// RequestContext, DefaultEventProperties, DefaultEventOptions, the
+	// RequestContext, SuperProperties, SuperOptions, the
 	// process_person_profile option the SDK sets on identify-style and
 	// personless events, and the SDK: $is_server, $geoip_disable, system
 	// context and feature flag properties. The SDK fills only keys the caller
@@ -842,6 +855,23 @@ func (c *Config) validateEmailOptions() error {
 // their defaults and return the modified object.
 func makeConfig(c Config) Config {
 	c.normalize()
+
+	if len(c.SuperProperties) > 0 {
+		// A new map, so neither of the caller's maps changes.
+		merged := Properties{}
+		for key, value := range c.DefaultEventProperties {
+			merged[key] = value
+		}
+		for key, value := range c.SuperProperties {
+			merged[key] = value
+		}
+		c.DefaultEventProperties = merged
+	}
+
+	if len(c.SuperOptions) > 0 {
+		// Neither of the caller's maps changes.
+		c.DefaultEventOptions = fillOptions(c.SuperOptions, c.DefaultEventOptions)
+	}
 
 	if len(c.Endpoint) == 0 {
 		c.Endpoint = DefaultEndpoint
