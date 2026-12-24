@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"os"
 	"testing"
 	"time"
 
@@ -127,6 +128,7 @@ func TestSlogCaptureHandler_Handle(t *testing.T) {
 
 func TestErrorExtractor_ExtractDescription(t *testing.T) {
 	testError := errors.New("this-is-an-error")
+	var nilError *os.PathError
 	wrappedError := wrappedError{err: testError}
 	extractor := ErrorExtractor{ErrorKeys: []string{"error", "err"}, Fallback: "fallback-loaded"}
 
@@ -170,6 +172,35 @@ func TestErrorExtractor_ExtractDescription(t *testing.T) {
 			rec:  createLogRecord(slog.LevelError, "test", slog.Any("error", errValuer{err: wrappedError})),
 			want: "wrap: this-is-an-error",
 		},
+		"typed nil error returns fallback": {
+			rec:  createLogRecord(slog.LevelError, "test", slog.Any("error", nilError)),
+			want: "fallback-loaded",
+		},
+		"typed nil error does not hide a later error": {
+			rec:  createLogRecord(slog.LevelError, "test", slog.Any("error", nilError), slog.Any("err", testError)),
+			want: "this-is-an-error",
+		},
+		"typed nil error in group does not hide a later error": {
+			rec: createLogRecord(slog.LevelError, "test", slog.Group("error",
+				slog.Any("first", nilError), slog.Any("second", testError))),
+			want: "this-is-an-error",
+		},
+		"typed nil error via LogValuer returns fallback": {
+			rec:  createLogRecord(slog.LevelError, "test", slog.Any("error", errValuer{err: nilError})),
+			want: "fallback-loaded",
+		},
+		"typed nil wrapper returns fallback": {
+			rec:  createLogRecord(slog.LevelError, "test", slog.Any("error", (*slogUnwrapOnly)(nil))),
+			want: "fallback-loaded",
+		},
+		"unwrapped typed nil error returns fallback": {
+			rec:  createLogRecord(slog.LevelError, "test", slog.Any("error", &slogUnwrapOnly{err: nilError})),
+			want: "fallback-loaded",
+		},
+		"unwrapped non-nil error is preserved": {
+			rec:  createLogRecord(slog.LevelError, "test", slog.Any("error", &slogUnwrapOnly{err: testError})),
+			want: "this-is-an-error",
+		},
 	}
 
 	for name, tc := range tests {
@@ -179,6 +210,42 @@ func TestErrorExtractor_ExtractDescription(t *testing.T) {
 			if got != tc.want {
 				t.Fatalf("ExtractDescription failed got=%q, want=%q", got, tc.want)
 			}
+		})
+	}
+}
+
+type slogUnwrapOnly struct{ err error }
+
+func (w *slogUnwrapOnly) Unwrap() error { return w.err }
+
+func TestSlogCaptureHandler_TypedNilError(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		withAttrs bool
+	}{
+		{name: "record"},
+		{name: "WithAttrs", withAttrs: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var output bytes.Buffer
+			var nilError *os.PathError
+			client := &fakeEnqueueClient{}
+			logger := slog.New(NewSlogCaptureHandler(slog.NewJSONHandler(&output, nil), client,
+				WithDistinctIDFn(func(context.Context, slog.Record) string { return "user" }),
+			))
+			require.NotPanics(t, func() {
+				if tc.withAttrs {
+					logger.With("error", nilError).Error("request failed")
+				} else {
+					logger.Error("request failed", "error", nilError)
+				}
+			})
+			var logged map[string]interface{}
+			require.NoError(t, json.Unmarshal(output.Bytes(), &logged))
+			require.Equal(t, "request failed", logged["msg"])
+			require.Len(t, client.enqueuedMsgs, 1)
+			exception := client.enqueuedMsgs[0].(Exception)
+			require.Equal(t, "<no linked error>", exception.ExceptionList[0].Value)
 		})
 	}
 }
