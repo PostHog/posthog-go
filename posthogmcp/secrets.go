@@ -18,6 +18,8 @@ const (
 	knownSecretMaxScanLength = 200
 	identifierMaxLength      = 256
 	pemPrivateKeyMarker      = "PRIVATE KEY-----"
+	pemHeader                = `-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----`
+	pemFooter                = `-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----`
 	// Punctuation seen in object reprs and structured strings but never in a
 	// bare token.
 	secretRejectChars = "()[]{}<>'\"`,;"
@@ -26,6 +28,13 @@ const (
 var (
 	uuidPattern     = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	pathWordPattern = regexp.MustCompile(`^[a-z][a-z.]*$`)
+	// A PEM or PGP private key block, matched whole because its markers hold
+	// spaces. One cut off before its footer runs to the end of the text.
+	pemBlockPattern = regexp.MustCompile(`(?s)` + pemHeader + `.*?(?:` + pemFooter + `|\z)`)
+	// A block that pemBlockPattern closed with its footer, not with the end of
+	// the text.
+	pemClosedBlockPattern = regexp.MustCompile(pemFooter + `$`)
+	pemHeaderPattern      = regexp.MustCompile(pemHeader)
 	// Lowercase identifiers with a number (`orders_shipped_within_30_days`,
 	// `checkout_latency_seconds_p95`, `http.server.duration_p99`). Their
 	// separators would otherwise count as a symbol class. Each segment is a

@@ -21,10 +21,19 @@ const (
 	// the spec's pre-scan cut ends at the line or the text instead of
 	// swallowing prose up to the next quote.
 	jsonStringValue = `"(?:[^"\\\n]|\\.)*(?:"|\\?(?m:$))`
-	jsonScalarValue = jsonStringValue + `|-?\d[\d.eE+-]*|true|false`
+	// A number runs to the end of its word, so a credential that starts with a
+	// digit, as a Mailchimp key can, goes whole. A run of five dashes ends it,
+	// so it never takes the header of a key block glued after it.
+	jsonScalarValue = jsonStringValue + `|-?\d(?:[\w.+]|-{1,4}\w)*|true|false`
 	// What a cut can leave of a bare array item: a sign, or the start of a
 	// literal. An array cut there still runs to the end of the text.
 	jsonCutArrayItem = `(?:t(?:ru?)?|f(?:a(?:ls?)?)?|n(?:ul?)?|-)`
+	pemKeyHint       = "PRIVATE KEY"
+	// Once the text's own U+E000 is escaped, every U+E000 left is followed by
+	// U+E002, so U+E000 U+E001 can only be a placeholder.
+	privateUseRune        = "\uE000"
+	escapedPrivateUseRune = "\uE000\uE002"
+	keyBlockPlaceholder   = "\uE000\uE001"
 )
 
 var (
@@ -454,7 +463,7 @@ func sanitizeString(value string) string {
 	if isBinaryBlob(value) {
 		return binaryRedactedValue
 	}
-	return sanitizeURLs(redactCredentials(value), true)
+	return sanitizeURLs(redactCredentials(value, keepKnownFormats), true)
 }
 
 func isBinaryBlob(value string) bool {
@@ -464,14 +473,81 @@ func isBinaryBlob(value string) bool {
 // redactCredentials runs before the URL pass, because rewriting a URL changes
 // the text these detectors match: it percent-encodes the `/` in front of a
 // `?ref=/phx_...` token, and can grow a word past the known-format scan window.
-func redactCredentials(value string) string {
-	value = redactSensitiveJSONMembers(value)
-	return redactSecretTokens(postHogTokenPattern.ReplaceAllString(value, redactedValue))
+// knownFormats runs once key blocks are out, so a key glued to a block's
+// header cannot take it, and before the PostHog token pass, which would take
+// the head of a key glued after a PostHog token.
+func redactCredentials(value string, knownFormats func(string) string) string {
+	if !strings.Contains(value, pemKeyHint) {
+		return redactSecretTokens(postHogTokenPattern.ReplaceAllString(knownFormats(redactSensitiveJSONMembers(value)), redactedValue))
+	}
+	return redactCredentialsAroundKeyBlocks(value, knownFormats)
 }
+
+func keepKnownFormats(value string) string { return value }
+
+// redactCredentialsAroundKeyBlocks goes through key blocks first, so a block
+// under a credential key is gone whole before the JSON pass stops at its first
+// raw newline. A block stands in as keyBlockPlaceholder until the word-level
+// detectors have run: its markers held spaces, so the words on either side of
+// it are still judged apart, and a key glued to a block cannot hide in a word
+// too long to scan. The text's own U+E000 is escaped meanwhile, so no
+// character of the input is read as a block.
+func redactCredentialsAroundKeyBlocks(value string, knownFormats func(string) string) string {
+	keepBlock := func(member string) string {
+		if strings.Contains(member, keyBlockPlaceholder) || pemBlockPattern.MatchString(member) {
+			return keyBlockPlaceholder
+		}
+		return redactedValue
+	}
+	value = strings.ReplaceAll(value, privateUseRune, escapedPrivateUseRune)
+	value = pemBlockPattern.ReplaceAllString(redactJSONMembersBeforeKeyBlocks(value, keepBlock), keyBlockPlaceholder)
+	value = postHogTokenPattern.ReplaceAllString(knownFormats(redactJSONMembers(value, keepBlock)), redactedValue)
+	pieces := strings.Split(value, keyBlockPlaceholder)
+	for i, piece := range pieces {
+		pieces[i] = redactSecretTokens(strings.ReplaceAll(piece, escapedPrivateUseRune, privateUseRune))
+	}
+	return strings.Join(pieces, redactedValue)
+}
+
+func redactedMember(string) string { return redactedValue }
 
 // redactSensitiveJSONMembers replaces the value of each JSON member whose
 // decoded key is sensitive with "[redacted]", keeping the JSON valid.
 func redactSensitiveJSONMembers(value string) string {
+	return redactJSONMembers(value, redactedMember)
+}
+
+// redactJSONMembersBeforeKeyBlocks is the JSON pass on text that still holds
+// its key blocks. A block whose header and footer sit in different strings
+// takes the brackets between them, so a credential array before it is
+// redacted here first, keeping the header of a block it opens so the block
+// pass still takes the key material after it. A header kept from a string
+// that opens a block it does not close is taken by the block pass through the
+// end of the text, so a header in an earlier member cannot pair with a footer
+// inside this one and swallow the member's key.
+func redactJSONMembersBeforeKeyBlocks(value string, mark func(member string) string) string {
+	return redactJSONMembers(value, func(member string) string {
+		if header := unclosedKeyBlockHeader(member); header != "" {
+			return header
+		}
+		return mark(member)
+	})
+}
+
+// unclosedKeyBlockHeader returns the header of a key block that text opens
+// without a footer after it, or "". Only the last block can run to the end
+// without one.
+func unclosedKeyBlockHeader(text string) string {
+	blocks := pemBlockPattern.FindAllString(text, -1)
+	if len(blocks) == 0 || pemClosedBlockPattern.MatchString(blocks[len(blocks)-1]) {
+		return ""
+	}
+	return pemHeaderPattern.FindString(blocks[len(blocks)-1])
+}
+
+// redactJSONMembers replaces each sensitive member's value with the string
+// mark returns for it.
+func redactJSONMembers(value string, mark func(member string) string) string {
 	var result strings.Builder
 	last := 0
 	for _, match := range jsonMemberPattern.FindAllStringSubmatchIndex(value, -1) {
@@ -480,7 +556,7 @@ func redactSensitiveJSONMembers(value string) string {
 			continue
 		}
 		result.WriteString(value[last:prefixEnd])
-		result.WriteString(`"` + redactedValue + `"`)
+		result.WriteString(`"` + mark(value[prefixEnd:match[1]]) + `"`)
 		last = match[1]
 	}
 	if last == 0 {
@@ -599,7 +675,7 @@ func sanitizeFreeText(value string) string {
 	if isBinaryBlob(value) {
 		return binaryRedactedValue
 	}
-	return sanitizeURLs(redactIntent(redactCredentials(value)), true)
+	return sanitizeURLs(redactIntent(redactCredentials(value, keepKnownFormats)), true)
 }
 
 // sanitizeResourceName sanitizes a tool name or resource uri without the
