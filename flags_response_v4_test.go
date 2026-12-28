@@ -238,6 +238,11 @@ func TestUnreadableFlagRecordFailsOnlyItsFlag(t *testing.T) {
 		"metadata.description":    {`{"value":true,"metadata":{"description":1}}`, "metadata.description"},
 		"metadata.has_experiment": {`{"value":true,"metadata":{"has_experiment":1}}`, "metadata.has_experiment"},
 		"metadata.forced_variant": {`{"value":true,"metadata":{"forced_variant":"x"}}`, "metadata.forced_variant"},
+		"metadata.config_version": {`{"value":true,"metadata":{"config_version":"2"}}`, "metadata.config_version"},
+		"metadata.rule_type":      {`{"value":true,"metadata":{"rule_type":1}}`, "metadata.rule_type"},
+		"metadata.rule_id":        {`{"value":true,"metadata":{"rule_id":1}}`, "metadata.rule_id"},
+		"metadata.variant_key":    {`{"value":true,"metadata":{"variant_key":1}}`, "metadata.variant_key"},
+		"metadata.experiment_id":  {`{"value":true,"metadata":{"experiment_id":"1"}}`, "metadata.experiment_id"},
 		"older enabled":           {`{"enabled":"true"}`, "enabled"},
 		"older variant":           {`{"enabled":true,"variant":3}`, "variant"},
 		"older metadata.id":       {`{"enabled":true,"metadata":{"id":"1"}}`, "metadata.id"},
@@ -325,7 +330,7 @@ func TestFlagsV4GettersAndEventsMatchOlderResponse(t *testing.T) {
 }
 
 func TestUnreadableFlagRecordReadsAsFailed(t *testing.T) {
-	client, capture := newFlagsV4Client(t, `{"flags":{"broken":{"value":[]},"sibling":{"value":true}}}`)
+	client, capture := newFlagsV4Client(t, `{"flags":{"broken":{"value":[],"metadata":{"id":42,"version":7}},"sibling":{"value":true}}}`)
 
 	_, err := client.GetFeatureFlagResult(FeatureFlagPayload{Key: "broken", DistinctId: "user", SendFeatureFlagEvents: Ptr(false)})
 	require.ErrorIs(t, err, ErrFlagNotFound)
@@ -338,6 +343,8 @@ func TestUnreadableFlagRecordReadsAsFailed(t *testing.T) {
 	event := findEvent(flushAndWaitForEvents(t, client, capture), "$feature_flag_called", "broken")
 	require.NotNil(t, event)
 	require.Equal(t, FeatureFlagErrorEvaluationFailed, event.Properties["$feature_flag_error"])
+	require.NotContains(t, event.Properties, "$feature_flag_id")
+	require.NotContains(t, event.Properties, "$feature_flag_version")
 }
 
 func TestOlderFlagsResponseIsLoggedOncePerClient(t *testing.T) {

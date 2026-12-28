@@ -1736,10 +1736,13 @@ func recordFromFlagDetail(detail FlagDetail, minimalFlagCalledEvents bool, logge
 		errStr := FeatureFlagErrorEvaluationFailed
 		record.Error = &errStr
 	}
-	id := detail.Metadata.ID
-	record.ID = &id
-	version := detail.Metadata.Version
-	record.Version = &version
+	// An unreadable record has no metadata, so its ID and version are unknown.
+	if detail.record == nil || detail.record.unreadableField == "" {
+		id := detail.Metadata.ID
+		record.ID = &id
+		version := detail.Metadata.Version
+		record.Version = &version
+	}
 	if detail.Reason != nil {
 		reason := detail.Reason.Description
 		record.Reason = &reason
