@@ -950,7 +950,7 @@ type FlagsRequestData struct {
 	Groups Groups `json:"groups"`
 	PersonProperties Properties `json:"person_properties"`
 	GroupProperties map[string]Properties `json:"group_properties"`
-	DisableGeoIP bool `json:"geoip_disable,omitempty"`
+	DisableGeoIP bool `json:"geoip_disable"`
 	FlagKeysToEvaluate []string `json:"flag_keys_to_evaluate,omitempty"`
 	PersonPropertyKeysKnownAbsent []string `json:"person_property_keys_known_absent,omitempty"`
 	GroupPropertyKeysKnownAbsent map[string][]string `json:"group_property_keys_known_absent,omitempty"`

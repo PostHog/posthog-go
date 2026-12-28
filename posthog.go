@@ -1730,13 +1730,14 @@ func recordFromFlagDetail(detail FlagDetail, minimalFlagCalledEvents bool, logge
 		HasExperiment:           detail.Metadata.HasExperiment,
 		MinimalFlagCalledEvents: minimalFlagCalledEvents,
 	}
-	if flagDetailFailed(detail) {
+	unreadable := flagDetailUnreadable(detail)
+	if flagDetailFailed(detail) || unreadable {
 		record.Enabled = false
 		errStr := FeatureFlagErrorEvaluationFailed
 		record.Error = &errStr
 	}
 	// An unreadable record has no metadata, so its ID and version are unknown.
-	if detail.record == nil || detail.record.unreadableField == "" {
+	if !unreadable {
 		id := detail.Metadata.ID
 		record.ID = &id
 		version := detail.Metadata.Version
@@ -2286,8 +2287,13 @@ func (c *client) getFeatureFlagFromRemote(key string, distinctId string, deviceI
 			result.FlagFailed = true
 		} else {
 			result.Value = flagDetail
-			result.FlagDetail = &flagDetail
 			result.FlagMissing = false
+			// An unreadable record has no metadata for the event to report.
+			if flagDetailUnreadable(flagDetail) {
+				result.FlagFailed = true
+			} else {
+				result.FlagDetail = &flagDetail
+			}
 		}
 	} else {
 		result.FlagMissing = true

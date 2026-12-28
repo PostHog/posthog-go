@@ -112,11 +112,11 @@ func TestFlagsV4ReaderFixtures(t *testing.T) {
 			case "FLAG_NOT_FOUND":
 				require.False(t, found)
 			case "PARSE_ERROR", "GENERAL":
-				require.True(t, flagDetailFailed(detail))
+				require.Equal(t, code == "GENERAL", flagDetailFailed(detail))
+				require.Equal(t, code == "PARSE_ERROR", flagDetailUnreadable(detail))
 				require.False(t, detail.Enabled)
 				require.Empty(t, detail.Metadata.Payload)
 				require.Nil(t, detail.record.value)
-				require.Equal(t, code == "PARSE_ERROR", detail.record.unreadableField != "")
 			default:
 				require.False(t, flagDetailFailed(detail))
 				require.Equal(t, test.Reader.Value, detail.GetValue())
@@ -221,7 +221,7 @@ func TestReadFlagDetailIgnoresRuleContextOfOlderRecord(t *testing.T) {
 	require.Equal(t, &flagRecord{value: json.RawMessage(`"compact"`), configVersion: 1}, detail.record)
 }
 
-func TestUnreadableFlagRecordFailsOnlyItsFlag(t *testing.T) {
+func TestUnreadableFlagRecordAffectsOnlyItsFlag(t *testing.T) {
 	tests := map[string]struct{ record, field string }{
 		"not an object":           {`"on"`, "record"},
 		"null":                    {`null`, "record"},
@@ -254,7 +254,7 @@ func TestUnreadableFlagRecordFailsOnlyItsFlag(t *testing.T) {
 
 			broken := response.Flags["broken"]
 			require.Equal(t, FlagDetail{
-				Key: "broken", Failed: Ptr(true), record: &flagRecord{unreadableField: test.field},
+				Key: "broken", record: &flagRecord{unreadableField: test.field},
 			}, broken)
 			require.Equal(t, "on", response.Flags["sibling"].GetValue())
 		})
@@ -329,22 +329,36 @@ func TestFlagsV4GettersAndEventsMatchOlderResponse(t *testing.T) {
 	require.Equal(t, `{"b":[1,2]}`, typed["object"].Payload)
 }
 
-func TestUnreadableFlagRecordReadsAsFailed(t *testing.T) {
+func TestUnreadableFlagRecordReadsAsDisabled(t *testing.T) {
 	client, capture := newFlagsV4Client(t, `{"flags":{"broken":{"value":[],"metadata":{"id":42,"version":7}},"sibling":{"value":true}}}`)
 
-	_, err := client.GetFeatureFlagResult(FeatureFlagPayload{Key: "broken", DistinctId: "user", SendFeatureFlagEvents: Ptr(false)})
-	require.ErrorIs(t, err, ErrFlagNotFound)
-
-	snapshot, err := client.EvaluateFlags(EvaluateFlagsPayload{DistinctId: "user"})
+	result, err := client.GetFeatureFlagResult(FeatureFlagPayload{Key: "broken", DistinctId: "single"})
 	require.NoError(t, err)
-	require.False(t, snapshot.IsEnabled("broken"))
+	require.False(t, result.Enabled)
+	require.Nil(t, result.RawPayload)
+
+	all, err := client.GetAllFlags(FeatureFlagPayloadNoKey{DistinctId: "single"})
+	require.NoError(t, err)
+	require.Equal(t, map[string]interface{}{"broken": false, "sibling": true}, all)
+
+	snapshot, err := client.EvaluateFlags(EvaluateFlagsPayload{DistinctId: "snapshot"})
+	require.NoError(t, err)
+	require.Equal(t, false, snapshot.GetFlag("broken"))
+	require.Empty(t, snapshot.GetFlagPayload("broken"))
 	require.Equal(t, true, snapshot.GetFlag("sibling"))
 
-	event := findEvent(flushAndWaitForEvents(t, client, capture), "$feature_flag_called", "broken")
-	require.NotNil(t, event)
-	require.Equal(t, FeatureFlagErrorEvaluationFailed, event.Properties["$feature_flag_error"])
-	require.NotContains(t, event.Properties, "$feature_flag_id")
-	require.NotContains(t, event.Properties, "$feature_flag_version")
+	events := 0
+	for _, event := range flushAndWaitForEvents(t, client, capture) {
+		if event.Properties["$feature_flag"] != "broken" {
+			continue
+		}
+		events++
+		require.Equal(t, false, event.Properties["$feature_flag_response"])
+		require.Equal(t, FeatureFlagErrorEvaluationFailed, event.Properties["$feature_flag_error"])
+		require.NotContains(t, event.Properties, "$feature_flag_id")
+		require.NotContains(t, event.Properties, "$feature_flag_version")
+	}
+	require.Equal(t, 2, events)
 }
 
 func TestOlderFlagsResponseIsLoggedOncePerClient(t *testing.T) {

@@ -63,9 +63,9 @@ func (t *TrackedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		req.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
 	}
 
-	// Make the request
+	// Make the request. /state reports only capture requests.
 	resp, err := t.base.RoundTrip(req)
-	if resp == nil {
+	if resp == nil || strings.HasPrefix(req.URL.Path, "/flags") {
 		return resp, err
 	}
 
@@ -152,8 +152,6 @@ type AdapterState struct {
 	mu                  sync.Mutex
 	client              posthog.Client
 	config              *posthog.Config
-	apiKey              string
-	host                string
 	totalEventsCaptured int
 	totalEventsSent     int
 	totalRetries        int
@@ -162,7 +160,6 @@ type AdapterState struct {
 	pendingEvents       int
 	reportedDrops       []ReportedDrop
 	logLines            []string
-	testID              string
 }
 
 // ReportedDrop is one event the SDK reported as dropped through its Callback.
@@ -429,13 +426,13 @@ type CaptureRequest struct {
 
 // FeatureFlagRequest represents /get_feature_flag endpoint request
 type FeatureFlagRequest struct {
-	Key              string                            `json:"key"`
-	DistinctID       string                            `json:"distinct_id"`
-	PersonProperties map[string]interface{}            `json:"person_properties,omitempty"`
-	Groups           map[string]interface{}            `json:"groups,omitempty"`
-	GroupProperties  map[string]map[string]interface{} `json:"group_properties,omitempty"`
-	DisableGeoIP     *bool                             `json:"disable_geoip,omitempty"`
-	ForceRemote      *bool                             `json:"force_remote,omitempty"`
+	Key              string                        `json:"key"`
+	DistinctID       string                        `json:"distinct_id"`
+	PersonProperties posthog.Properties            `json:"person_properties,omitempty"`
+	Groups           posthog.Groups                `json:"groups,omitempty"`
+	GroupProperties  map[string]posthog.Properties `json:"group_properties,omitempty"`
+	DisableGeoIP     *bool                         `json:"disable_geoip,omitempty"`
+	ForceRemote      *bool                         `json:"force_remote,omitempty"`
 }
 
 // StateResponse represents /state endpoint response
@@ -475,13 +472,15 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 	// Harness contract keys: capture_v1 and capture_ai_v1 select the v1 suites,
 	// event_options selects the option pass-through tests, event_uuid_override,
 	// bounded_retries, disable_geoip and historical_migration select the tests
-	// for those adapter params, and encoding_<codec> selects the compression
+	// for those adapter params, flags_response_v4 and feature_flag_payloads
+	// select the /flags?v=4 tests, and encoding_<codec> selects the compression
 	// test for this adapter's codec. They are external strings, not internal
 	// version markers.
 	capabilities := []string{
 		"capture_v1", "capture_ai_v1", "event_options",
 		"event_uuid_override", "bounded_retries", "disable_geoip", "historical_migration",
 		"reported_drops", "log_capture", "generated_payloads", "property_layers", "fail_open",
+		"flags_response_v4", "feature_flag_payloads",
 		"encoding_" + compressionName,
 	}
 	response := HealthResponse{
@@ -572,9 +571,6 @@ func initHandler(w http.ResponseWriter, r *http.Request) {
 	state.mu.Lock()
 	state.client = client
 	state.config = &config
-	state.apiKey = req.APIKey
-	state.host = validatedHost
-	state.testID = testID
 	state.mu.Unlock()
 
 	jsonResponse(w, map[string]bool{"success": true})
@@ -790,19 +786,48 @@ func stateHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func featureFlagHandler(w http.ResponseWriter, r *http.Request) {
+	flags, key, client := evaluateRequestedFlag(w, r)
+	if flags == nil {
+		return
+	}
+	// GetFlag sends $feature_flag_called.
+	value := flags.GetFlag(key)
+	if err := flushClient(r.Context(), client); err != nil {
+		jsonError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	jsonResponse(w, map[string]interface{}{"success": true, "value": value})
+}
+
+func featureFlagPayloadHandler(w http.ResponseWriter, r *http.Request) {
+	flags, key, _ := evaluateRequestedFlag(w, r)
+	if flags == nil {
+		return
+	}
+	var value interface{}
+	if payload := flags.GetFlagPayload(key); payload != "" {
+		value = json.RawMessage(payload)
+	}
+	jsonResponse(w, map[string]interface{}{"success": true, "value": value})
+}
+
+// evaluateRequestedFlag evaluates the requested flag with the SDK. The client has
+// no local definitions, so every call makes a /flags request, as force_remote asks.
+// On failure it writes the error response and returns nil flags.
+func evaluateRequestedFlag(w http.ResponseWriter, r *http.Request) (*posthog.FeatureFlagEvaluations, string, posthog.Client) {
 	var req FeatureFlagRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, http.StatusBadRequest, err.Error())
-		return
+		return nil, "", nil
 	}
 
 	if req.Key == "" {
 		jsonError(w, http.StatusBadRequest, "key is required")
-		return
+		return nil, "", nil
 	}
 	if req.DistinctID == "" {
 		jsonError(w, http.StatusBadRequest, "distinct_id is required")
-		return
+		return nil, "", nil
 	}
 
 	// Sanitize user-controlled fields before they enter the SDK. The SDK
@@ -816,142 +841,31 @@ func featureFlagHandler(w http.ResponseWriter, r *http.Request) {
 	state.mu.Lock()
 	client := state.client
 	state.mu.Unlock()
-
 	if client == nil {
 		jsonError(w, http.StatusBadRequest, "SDK not initialized")
-		return
+		return nil, "", nil
 	}
 
-	state.mu.Lock()
-	apiKey := state.apiKey
-	host := state.host
-	testID := state.testID
-	state.mu.Unlock()
-
-	personProperties := map[string]interface{}{"distinct_id": req.DistinctID}
-	for k, v := range req.PersonProperties {
-		personProperties[k] = v
+	// The harness expects GeoIP lookups unless a call disables them, but the SDK
+	// disables them by default.
+	disableGeoIP := req.DisableGeoIP
+	if disableGeoIP == nil {
+		disableGeoIP = posthog.Ptr(false)
 	}
-	groups := map[string]interface{}{}
-	for k, v := range req.Groups {
-		groups[k] = v
-	}
-	groupProperties := map[string]interface{}{}
-	for k, v := range req.GroupProperties {
-		groupProperties[k] = v
-	}
-	geoipDisable := false
-	if req.DisableGeoIP != nil {
-		geoipDisable = *req.DisableGeoIP
-	}
-
-	payload := map[string]interface{}{
-		"api_key":               apiKey,
-		"distinct_id":           req.DistinctID,
-		"person_properties":     personProperties,
-		"groups":                groups,
-		"group_properties":      groupProperties,
-		"geoip_disable":         geoipDisable,
-		"flag_keys_to_evaluate": []string{req.Key},
-	}
-	body, _ := json.Marshal(payload)
-	flagsURL := strings.TrimRight(host, "/") + "/flags/?v=2"
-	resp, err := postFlagsWithRetry(flagsURL, body, testID)
+	flags, err := client.EvaluateFlags(posthog.EvaluateFlagsPayload{
+		DistinctId:       req.DistinctID,
+		Groups:           req.Groups,
+		PersonProperties: req.PersonProperties,
+		GroupProperties:  req.GroupProperties,
+		DisableGeoIP:     disableGeoIP,
+		FlagKeys:         []string{req.Key},
+	})
 	if err != nil {
 		log.Printf("Error evaluating feature flag: %s", sanitizeForLog(err.Error()))
 		jsonError(w, http.StatusInternalServerError, err.Error())
-		return
+		return nil, "", nil
 	}
-	defer resp.Body.Close()
-	var decoded map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&decoded); err != nil {
-		jsonError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	value := interface{}(false)
-	if flags, ok := decoded["featureFlags"].(map[string]interface{}); ok {
-		if flagValue, ok := flags[req.Key]; ok {
-			value = flagValue
-		}
-	}
-	properties := posthog.Properties{
-		"$feature_flag":          req.Key,
-		"$feature_flag_response": value,
-		"$feature/" + req.Key:    value,
-	}
-	// Only send $feature_flag_has_experiment when the server explicitly
-	// reported has_experiment on the flag's metadata; omit it when unknown.
-	if flags, ok := decoded["flags"].(map[string]interface{}); ok {
-		if flagDetail, ok := flags[req.Key].(map[string]interface{}); ok {
-			if metadata, ok := flagDetail["metadata"].(map[string]interface{}); ok {
-				if v, ok := metadata["has_experiment"].(bool); ok {
-					properties["$feature_flag_has_experiment"] = v
-				}
-			}
-		}
-	}
-
-	if err := client.Enqueue(posthog.Capture{
-		DistinctId: req.DistinctID,
-		Event:      "$feature_flag_called",
-		Properties: properties,
-	}); err != nil {
-		jsonError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	state.mu.Lock()
-	state.totalEventsCaptured++
-	state.pendingEvents++
-	state.mu.Unlock()
-	if err := flushClient(r.Context(), client); err != nil {
-		jsonError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	// Avoid logging user-controlled fields (req.Key, req.DistinctID, value) to prevent log injection.
-	log.Printf("Evaluated feature flag")
-
-	jsonResponse(w, map[string]interface{}{
-		"success": true,
-		"value":   value,
-	})
-}
-
-func postFlagsWithRetry(flagsURL string, body []byte, testID string) (*http.Response, error) {
-	var lastStatus int
-	for attempt := 0; attempt < 2; attempt++ {
-		req, err := http.NewRequest(http.MethodPost, flagsURL, bytes.NewReader(body))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		if testID != "" {
-			req.Header.Set(testIDHeader, testID)
-		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
-			return resp, nil
-		}
-
-		lastStatus = resp.StatusCode
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusBadGateway && resp.StatusCode != http.StatusGatewayTimeout {
-			break
-		}
-	}
-
-	return nil, &flagsStatusError{statusCode: lastStatus}
-}
-
-type flagsStatusError struct {
-	statusCode int
-}
-
-func (e *flagsStatusError) Error() string {
-	return "flags request failed with status " + strconv.Itoa(e.statusCode)
+	return flags, req.Key, client
 }
 
 // sanitizeForLog strips CR/LF characters from a string before logging, so
@@ -980,9 +894,6 @@ func resetHandler(w http.ResponseWriter, r *http.Request) {
 	state.mu.Lock()
 	oldClient := state.client
 	state.client = nil
-	state.apiKey = ""
-	state.host = ""
-	state.testID = ""
 	state.totalEventsCaptured = 0
 	state.totalEventsSent = 0
 	state.totalRetries = 0
@@ -1019,6 +930,7 @@ func main() {
 	http.HandleFunc("/state", stateHandler)
 	http.HandleFunc("/reset", resetHandler)
 	http.HandleFunc("/get_feature_flag", featureFlagHandler)
+	http.HandleFunc("/get_feature_flag_payload", featureFlagPayloadHandler)
 
 	log.Printf("Starting PostHog Go SDK adapter on port %s (compression=%s)", port, compressionName)
 	log.Fatal(http.ListenAndServe(":"+port, nil))

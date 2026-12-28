@@ -75,19 +75,14 @@ type wireFlagMetadata struct {
 
 // readFlagDetail reads one record of a /flags response. key is the record's map
 // key, which is always the flag key. A known field with the wrong JSON type makes
-// only this record unreadable: it reads as a flag that failed to evaluate, and
-// its siblings are unaffected. typed reports whether the record has a value.
+// only this record unreadable: it reads as a disabled flag, and its siblings are
+// unaffected. typed reports whether the record has a value.
 func readFlagDetail(key string, raw json.RawMessage) (detail FlagDetail, typed bool) {
 	detail, typed, unreadableField := parseFlagRecord(key, raw)
 	if unreadableField == "" {
 		return detail, typed
 	}
-	failed := true
-	return FlagDetail{
-		Key:    key,
-		Failed: &failed,
-		record: &flagRecord{unreadableField: unreadableField},
-	}, typed
+	return FlagDetail{Key: key, record: &flagRecord{unreadableField: unreadableField}}, typed
 }
 
 // parseFlagRecord also returns the first unreadable field, or "" if there is none.

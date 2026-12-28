@@ -1,6 +1,7 @@
 {
   "api_key": "phc_snapshot_project_key",
   "distinct_id": "user-32",
+  "geoip_disable": false,
   "group_properties": {},
   "groups": {},
   "person_properties": {}

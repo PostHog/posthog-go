@@ -2137,6 +2137,7 @@ func (poller *FeatureFlagsPoller) GetFeatureFlagWithPayload(flagConfig FeatureFl
 				}
 				if detail, ok := flagsResponse.Flags[flagConfig.Key]; ok {
 					hasExperiment = detail.Metadata.HasExperiment
+					flagFailed = flagDetailUnreadable(detail)
 				}
 			} else {
 				// Flag not in remote response — treat as false (matches getFeatureFlagVariant behavior)

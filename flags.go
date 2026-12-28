@@ -33,7 +33,7 @@ type FlagsRequestData struct {
 	// GroupProperties overrides group properties for this evaluation, keyed by group type.
 	GroupProperties map[string]Properties `json:"group_properties"`
 	// DisableGeoIP disables GeoIP enrichment for this flags request.
-	DisableGeoIP bool `json:"geoip_disable,omitempty"`
+	DisableGeoIP bool `json:"geoip_disable"`
 	// FlagKeysToEvaluate asks the server to evaluate only these flag keys when non-empty.
 	FlagKeysToEvaluate []string `json:"flag_keys_to_evaluate,omitempty"`
 	// PersonPropertyKeysKnownAbsent lists person property keys the caller knows are absent.
@@ -54,8 +54,7 @@ type FlagDetail struct {
 	Reason *FlagReason `json:"reason"`
 	// Metadata contains IDs, version, payload, and optional flag description.
 	Metadata FlagMetadata `json:"metadata"`
-	// Failed is true when the API could not evaluate this flag due to a transient failure,
-	// or when the SDK could not read the flag's record.
+	// Failed is true when the API could not evaluate this flag due to a transient failure.
 	Failed *bool `json:"failed,omitempty"`
 
 	// record is the typed record the detail was read from. It is nil for a detail
@@ -100,6 +99,12 @@ func (f FlagDetail) GetValue() interface{} {
 // enabled is then a placeholder, not a decision.
 func flagDetailFailed(detail FlagDetail) bool {
 	return detail.Failed != nil && *detail.Failed
+}
+
+// flagDetailUnreadable reports a flag whose record the SDK could not read. It reads
+// as disabled, and its event reports evaluation_failed.
+func flagDetailUnreadable(detail FlagDetail) bool {
+	return detail.record != nil && detail.record.unreadableField != ""
 }
 
 // remoteFlagFailed reports whether the /flags payload marks key as failed.
