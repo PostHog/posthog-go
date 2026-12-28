@@ -2,7 +2,6 @@ package posthog
 
 import (
 	"bytes"
-	"errors"
 	"math"
 	"strconv"
 
@@ -25,20 +24,16 @@ import (
 // /flags response has a record without a typed value.
 const flagsWithoutTypedValuesMessage = "[FEATURE FLAGS] The /flags response has no typed flag values, so the server may not support /flags?v=4. Its flags are read as config version 1."
 
-// flagRecord is a /flags flag record as the SDK read it. It is internal: typed
-// accessors and exposure events are not part of the public API yet.
+// flagRecord is what the SDK read from a /flags flag record beyond the public
+// FlagDetail fields. It is internal: typed accessors and exposure events are not
+// part of the public API yet.
 type flagRecord struct {
 	// value is the raw JSON of the typed value. It is nil when the flag has no
 	// value, failed, or could not be read.
 	value json.RawMessage
-	// failed reports a flag the server could not evaluate or a record the SDK
-	// could not read.
-	failed bool
 	// unreadableField is the wire path of the known field whose JSON type is
 	// wrong, such as metadata.id. It is empty for a readable record.
 	unreadableField string
-	reasonCode      string
-	conditionIndex  *int
 	// configVersion is the flag's configuration format, or 0 when a typed record
 	// has none.
 	configVersion int
@@ -46,13 +41,6 @@ type flagRecord struct {
 	ruleID        string
 	variantKey    string
 	forcedVariant bool
-}
-
-// unreadableFieldError names the known field that has the wrong JSON type.
-type unreadableFieldError struct{ field string }
-
-func (e *unreadableFieldError) Error() string {
-	return "unreadable flag record field " + e.field
 }
 
 type wireFlagRecord struct {
@@ -90,43 +78,42 @@ type wireFlagMetadata struct {
 // only this record unreadable: it reads as a flag that failed to evaluate, and
 // its siblings are unaffected. typed reports whether the record has a value.
 func readFlagDetail(key string, raw json.RawMessage) (detail FlagDetail, typed bool) {
-	detail, typed, err := parseFlagRecord(key, raw)
-	if err == nil {
+	detail, typed, unreadableField := parseFlagRecord(key, raw)
+	if unreadableField == "" {
 		return detail, typed
-	}
-	field := "record"
-	var unreadable *unreadableFieldError
-	if errors.As(err, &unreadable) {
-		field = unreadable.field
 	}
 	failed := true
 	return FlagDetail{
 		Key:    key,
 		Failed: &failed,
-		record: &flagRecord{failed: true, unreadableField: field},
+		record: &flagRecord{unreadableField: unreadableField},
 	}, typed
 }
 
-func parseFlagRecord(key string, raw json.RawMessage) (detail FlagDetail, typed bool, err error) {
+// parseFlagRecord also returns the first unreadable field, or "" if there is none.
+func parseFlagRecord(key string, raw json.RawMessage) (detail FlagDetail, typed bool, unreadableField string) {
 	// A record that is not an object says nothing about the server's version.
 	typed = true
 	if jsonKind(raw) != '{' {
-		return detail, typed, &unreadableFieldError{"record"}
+		return detail, typed, "record"
 	}
 	var wire wireFlagRecord
-	if err = json.Unmarshal(raw, &wire); err != nil {
-		return detail, typed, err
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return detail, typed, "record"
 	}
 	typed = wire.Value != nil
 
 	fields := fieldReader{}
 	fields.str(wire.Key, "key")
 	failed := fields.boolean(wire.Failed, "failed")
-	reason, record := fields.reason(wire.Reason)
-	metadata := fields.metadata(wire.Metadata, typed, record)
-	detail = FlagDetail{Key: key, Reason: reason, Metadata: metadata, record: record}
-	record.failed = failed != nil && *failed
-	if record.failed {
+	record := &flagRecord{}
+	detail = FlagDetail{
+		Key:      key,
+		Reason:   fields.reason(wire.Reason),
+		Metadata: fields.metadata(wire.Metadata, typed, record),
+		record:   record,
+	}
+	if deref(failed) {
 		detail.Failed = failed
 	}
 
@@ -141,7 +128,7 @@ func parseFlagRecord(key string, raw json.RawMessage) (detail FlagDetail, typed 
 			record.value = wire.Variant
 		}
 	}
-	return detail, typed, fields.err
+	return detail, typed, fields.unreadable
 }
 
 // renderValue sets the legacy rendering of a typed value on detail: a boolean as
@@ -173,7 +160,7 @@ func (r *fieldReader) renderValue(raw json.RawMessage, detail *FlagDetail) {
 		return
 	}
 	// A failed record has no value, whatever it carries.
-	if detail.record.failed {
+	if flagDetailFailed(*detail) {
 		detail.Metadata.Payload = nil
 		return
 	}
@@ -185,32 +172,28 @@ func (r *fieldReader) renderValue(raw json.RawMessage, detail *FlagDetail) {
 
 // fieldReader reads known fields and keeps the first one with the wrong JSON
 // type. An absent or null field reads as nil.
-type fieldReader struct{ err error }
+type fieldReader struct{ unreadable string }
 
 func (r *fieldReader) fail(field string) {
-	if r.err == nil {
-		r.err = &unreadableFieldError{field}
+	if r.unreadable == "" {
+		r.unreadable = field
 	}
 }
 
-func (r *fieldReader) reason(raw json.RawMessage) (*FlagReason, *flagRecord) {
-	record := &flagRecord{}
+func (r *fieldReader) reason(raw json.RawMessage) *FlagReason {
 	if !r.object(raw, "reason") {
-		return nil, record
+		return nil
 	}
 	var wire wireFlagReason
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		r.fail("reason")
-		return nil, record
+		return nil
 	}
-	reason := &FlagReason{
+	return &FlagReason{
 		Code:           deref(r.str(wire.Code, "reason.code")),
 		Description:    deref(r.str(wire.Description, "reason.description")),
 		ConditionIndex: r.integer(wire.ConditionIndex, "reason.condition_index"),
 	}
-	record.reasonCode = reason.Code
-	record.conditionIndex = reason.ConditionIndex
-	return reason, record
 }
 
 // metadata reads the metadata both records share. Rule context is read only from

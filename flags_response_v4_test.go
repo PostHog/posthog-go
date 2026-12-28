@@ -203,8 +203,8 @@ func TestReadFlagDetailKeepsRecordContext(t *testing.T) {
 			ID: 12, Version: 8, Payload: json.RawMessage("null"), HasExperiment: Ptr(true),
 		},
 		record: &flagRecord{
-			value: json.RawMessage(`"arm-value"`), reasonCode: "experiment_split", conditionIndex: Ptr(1),
-			configVersion: 2, ruleType: "experiment", ruleID: "rule-1", variantKey: "test", forcedVariant: true,
+			value: json.RawMessage(`"arm-value"`), configVersion: 2,
+			ruleType: "experiment", ruleID: "rule-1", variantKey: "test", forcedVariant: true,
 		},
 	}, detail)
 }
@@ -254,7 +254,7 @@ func TestUnreadableFlagRecordFailsOnlyItsFlag(t *testing.T) {
 
 			broken := response.Flags["broken"]
 			require.Equal(t, FlagDetail{
-				Key: "broken", Failed: Ptr(true), record: &flagRecord{failed: true, unreadableField: test.field},
+				Key: "broken", Failed: Ptr(true), record: &flagRecord{unreadableField: test.field},
 			}, broken)
 			require.Equal(t, "on", response.Flags["sibling"].GetValue())
 		})
@@ -379,13 +379,13 @@ func TestOlderFlagsResponseIsLoggedOncePerClient(t *testing.T) {
 	}
 }
 
-type debugCountingLogger struct{ count int }
+type debugCountingLogger struct {
+	captureLogger
+	count int
+}
 
 func (l *debugCountingLogger) Debugf(format string, _ ...interface{}) {
 	if format == flagsWithoutTypedValuesMessage {
 		l.count++
 	}
 }
-func (l *debugCountingLogger) Logf(string, ...interface{})   {}
-func (l *debugCountingLogger) Warnf(string, ...interface{})  {}
-func (l *debugCountingLogger) Errorf(string, ...interface{}) {}

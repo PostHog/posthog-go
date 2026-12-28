@@ -1729,7 +1729,6 @@ func recordFromFlagDetail(detail FlagDetail, minimalFlagCalledEvents bool, logge
 		Variant:                 detail.Variant,
 		HasExperiment:           detail.Metadata.HasExperiment,
 		MinimalFlagCalledEvents: minimalFlagCalledEvents,
-		record:                  detail.record,
 	}
 	if flagDetailFailed(detail) {
 		record.Enabled = false
