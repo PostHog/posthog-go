@@ -117,14 +117,17 @@ func remoteFlagFailed(resp *FlagsResponse, key string) bool {
 	return ok && flagDetailFailed(detail)
 }
 
+// copyEvaluatedFlagValues copies the values of resp to dst. A failed flag has none,
+// and the false of an unreadable one doesn't replace a value that is already there.
 func copyEvaluatedFlagValues(dst map[string]interface{}, resp *FlagsResponse) {
 	if resp == nil {
 		return
 	}
 	for key, value := range resp.FeatureFlags {
-		if !remoteFlagFailed(resp, key) {
-			dst[key] = value
+		if remoteFlagFailed(resp, key) || (dst[key] != nil && flagDetailUnreadable(resp.Flags[key])) {
+			continue
 		}
+		dst[key] = value
 	}
 }
 

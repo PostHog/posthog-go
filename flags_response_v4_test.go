@@ -361,6 +361,42 @@ func TestUnreadableFlagRecordReadsAsDisabled(t *testing.T) {
 	require.Equal(t, 2, events)
 }
 
+func TestUnreadableFlagRecordWithLocalEvaluation(t *testing.T) {
+	client, capture, _ := newUnresolvedFlagsClient(t,
+		localDefinitions(betaUIDefinition, continuityCheckoutDefinition),
+		`{"flags":{"beta-ui":{"value":[]},"checkout":{"value":[]}}}`)
+
+	result, err := client.GetFeatureFlagResult(FeatureFlagPayload{Key: "checkout", DistinctId: "user"})
+	require.NoError(t, err)
+	require.False(t, result.Enabled)
+	require.Equal(t, FeatureFlagErrorEvaluationFailed, flagCalledError(t, client, capture, "checkout"))
+
+	// The local value of beta-ui is kept.
+	want := map[string]interface{}{"beta-ui": true, "checkout": false}
+	all, err := client.GetAllFlags(FeatureFlagPayloadNoKey{DistinctId: "user"})
+	require.NoError(t, err)
+	require.Equal(t, want, all)
+	require.NoError(t, client.Enqueue(Capture{DistinctId: "user", Event: "enriched", SendFeatureFlags: SendFeatureFlags(true)}))
+	for _, event := range flushAndWaitForEvents(t, client, capture) {
+		if event.Event == "enriched" {
+			require.Equal(t, true, event.Properties["$feature/beta-ui"])
+			require.Equal(t, false, event.Properties["$feature/checkout"])
+			return
+		}
+	}
+	t.Fatal("the enriched event was not sent")
+}
+
+func TestUnreadableFailedFlagRecordStaysFailed(t *testing.T) {
+	client, _ := newFlagsV4Client(t, `{"flags":{"failed":{"value":null,"failed":true,"metadata":{"id":"1"}}}}`)
+
+	_, err := client.GetFeatureFlagResult(FeatureFlagPayload{Key: "failed", DistinctId: "user"})
+	require.ErrorIs(t, err, ErrFlagNotFound)
+	all, err := client.GetAllFlags(FeatureFlagPayloadNoKey{DistinctId: "user"})
+	require.NoError(t, err)
+	require.Empty(t, all)
+}
+
 func TestOlderFlagsResponseIsLoggedOncePerClient(t *testing.T) {
 	tests := map[string]struct {
 		body string
