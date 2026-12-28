@@ -93,6 +93,8 @@ type evaluatedFlagRecord struct {
 	// the source that produced this record (local definitions or the remote
 	// /flags response).
 	MinimalFlagCalledEvents bool
+	// record is the typed /flags record of a remotely evaluated flag, or nil.
+	record *flagRecord
 }
 
 // featureFlagEvaluationsHost is the small callback surface a snapshot uses to

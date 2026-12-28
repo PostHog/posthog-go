@@ -1038,8 +1038,8 @@ func TestFlagsRequestSnapshots(t *testing.T) {
 				if r.URL.Path != "/flags/" {
 					t.Errorf("flags path = %q, want /flags/", r.URL.Path)
 				}
-				if got := r.URL.Query().Get("v"); got != "2" {
-					t.Errorf("flags version = %q, want 2", got)
+				if got := r.URL.Query().Get("v"); got != "4" {
+					t.Errorf("flags version = %q, want 4", got)
 				}
 				payload, err := io.ReadAll(r.Body)
 				if err != nil {

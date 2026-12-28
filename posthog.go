@@ -1719,7 +1719,7 @@ func (c *client) populateLocalEvaluations(records map[string]evaluatedFlagRecord
 	return fallbackToRemote || len(missingFlagKeys) > 0
 }
 
-// recordFromFlagDetail builds an evaluatedFlagRecord from a v4 FlagDetail.
+// recordFromFlagDetail builds an evaluatedFlagRecord from a FlagDetail.
 // minimalFlagCalledEvents is the gate from the /flags response the detail
 // came from.
 func recordFromFlagDetail(detail FlagDetail, minimalFlagCalledEvents bool, logger Logger) evaluatedFlagRecord {
@@ -1729,6 +1729,7 @@ func recordFromFlagDetail(detail FlagDetail, minimalFlagCalledEvents bool, logge
 		Variant:                 detail.Variant,
 		HasExperiment:           detail.Metadata.HasExperiment,
 		MinimalFlagCalledEvents: minimalFlagCalledEvents,
+		record:                  detail.record,
 	}
 	if flagDetailFailed(detail) {
 		record.Enabled = false

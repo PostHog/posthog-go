@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -53,8 +54,13 @@ type FlagDetail struct {
 	Reason *FlagReason `json:"reason"`
 	// Metadata contains IDs, version, payload, and optional flag description.
 	Metadata FlagMetadata `json:"metadata"`
-	// Failed is true when the API could not evaluate this flag due to a transient failure.
+	// Failed is true when the API could not evaluate this flag due to a transient failure,
+	// or when the SDK could not read the flag's record.
 	Failed *bool `json:"failed,omitempty"`
+
+	// record is the typed record the detail was read from. It is nil for a detail
+	// that did not come from a /flags response record.
+	record *flagRecord
 }
 
 // FlagReason represents why a flag was enabled or disabled.
@@ -162,6 +168,10 @@ type FlagsResponse struct {
 	FeatureFlags map[string]interface{} `json:"featureFlags"`
 	// FeatureFlagPayloads contains legacy v3 raw payloads keyed by flag key.
 	FeatureFlagPayloads map[string]json.RawMessage `json:"featureFlagPayloads"`
+
+	// withoutTypedValues reports a response with a flag that has no typed value,
+	// which a server that does not serve /flags?v=4 sends.
+	withoutTypedValues bool
 }
 
 // CommonResponseFields contains fields common to all flags response versions.
@@ -180,19 +190,29 @@ type CommonResponseFields struct {
 	MinimalFlagCalledEvents bool `json:"minimalFlagCalledEvents"`
 }
 
-// UnmarshalJSON implements custom unmarshaling to handle both v3 and v4 formats
+// UnmarshalJSON reads a response with detailed flag records (the /flags?v=4 record
+// or the older v=2 one) or, without them, the legacy value and payload maps.
 func (r *FlagsResponse) UnmarshalJSON(data []byte) error {
-	// First try v4 format
+	// First try the detailed format
 	type V4Response struct {
 		CommonResponseFields
-		Flags map[string]FlagDetail `json:"flags"`
+		Flags map[string]json.RawMessage `json:"flags"`
 	}
 
 	var v4 V4Response
 	if err := json.Unmarshal(data, &v4); err == nil && v4.Flags != nil {
-		// It's a v4 response
-		r.Flags = v4.Flags
+		// It's a detailed response. Each record is read on its own, so one that
+		// can't be read fails only its flag.
 		r.CommonResponseFields = v4.CommonResponseFields
+		r.withoutTypedValues = false
+		r.Flags = make(map[string]FlagDetail, len(v4.Flags))
+		for key, raw := range v4.Flags {
+			detail, typed := readFlagDetail(key, raw)
+			r.Flags[key] = detail
+			if !typed {
+				r.withoutTypedValues = true
+			}
+		}
 
 		// Calculate v3 format fields from Flags
 		r.FeatureFlags = make(map[string]interface{})
@@ -204,7 +224,7 @@ func (r *FlagsResponse) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 
-	// If not v4, try v3 format
+	// If there are no detailed records, try the legacy maps
 	type V3Response struct {
 		CommonResponseFields
 		FeatureFlags        map[string]interface{}     `json:"featureFlags"`
@@ -220,6 +240,7 @@ func (r *FlagsResponse) UnmarshalJSON(data []byte) error {
 	r.FeatureFlags = v3.FeatureFlags
 	r.FeatureFlagPayloads = v3.FeatureFlagPayloads
 	r.CommonResponseFields = v3.CommonResponseFields
+	r.withoutTypedValues = len(v3.FeatureFlags) > 0
 
 	// Construct v4 format from v3 data
 	r.Flags = make(map[string]FlagDetail)
@@ -248,6 +269,7 @@ type flagsClient struct {
 	logger                    Logger
 	retryAfter                func(int) time.Duration
 	maxAttempts               int
+	withoutTypedValuesOnce    sync.Once
 }
 
 const defaultFeatureFlagRequestMaxRetries = 1
@@ -261,8 +283,9 @@ func defaultFlagsBackoff() *Backoff {
 func newFlagsClient(apiKey string, endpoint string, httpClient http.Client,
 	featureFlagRequestTimeout time.Duration, logger Logger, maxRetries *int) (*flagsClient, error) {
 
-	// Try v2 endpoint first
-	flagsEndpoint := "flags/?v=2"
+	// A server that does not serve v=4 answers with the older record, which the
+	// reader accepts, so there is no fallback request.
+	flagsEndpoint := "flags/?v=4"
 	flagsEndpointURL, err := url.Parse(endpoint + "/" + flagsEndpoint)
 	if err != nil {
 		return nil, fmt.Errorf("creating url: %v", err)
@@ -371,6 +394,12 @@ func (d *flagsClient) makeFlagsRequest(distinctId string, deviceId *string, grou
 	err = json.Unmarshal(resBody, &flagsResponse)
 	if err != nil {
 		return nil, fmt.Errorf("error parsing response from /flags/: %v", err)
+	}
+
+	if flagsResponse.withoutTypedValues {
+		d.withoutTypedValuesOnce.Do(func() {
+			d.logger.Debugf(flagsWithoutTypedValuesMessage)
+		})
 	}
 
 	if flagsResponse.ErrorsWhileComputingFlags {

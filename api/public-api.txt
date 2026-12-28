@@ -895,6 +895,7 @@ type FlagDetail struct {
 	Reason *FlagReason `json:"reason"`
 	Metadata FlagMetadata `json:"metadata"`
 	Failed *bool `json:"failed,omitempty"`
+
 }
 
 func NewFlagDetail(key string, value interface{}, payload json.RawMessage) FlagDetail
@@ -962,6 +963,7 @@ type FlagsResponse struct {
 
 	FeatureFlags map[string]interface{} `json:"featureFlags"`
 	FeatureFlagPayloads map[string]json.RawMessage `json:"featureFlagPayloads"`
+
 }
 
 func (r *FlagsResponse) UnmarshalJSON(data []byte) error
