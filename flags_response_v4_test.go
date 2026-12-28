@@ -377,14 +377,10 @@ func TestUnreadableFlagRecordWithLocalEvaluation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, want, all)
 	require.NoError(t, client.Enqueue(Capture{DistinctId: "user", Event: "enriched", SendFeatureFlags: SendFeatureFlags(true)}))
-	for _, event := range flushAndWaitForEvents(t, client, capture) {
-		if event.Event == "enriched" {
-			require.Equal(t, true, event.Properties["$feature/beta-ui"])
-			require.Equal(t, false, event.Properties["$feature/checkout"])
-			return
-		}
-	}
-	t.Fatal("the enriched event was not sent")
+	event := findEvent(flushAndWaitForEvents(t, client, capture), "enriched", "")
+	require.NotNil(t, event)
+	require.Equal(t, true, event.Properties["$feature/beta-ui"])
+	require.Equal(t, false, event.Properties["$feature/checkout"])
 }
 
 func TestUnreadableFailedFlagRecordStaysFailed(t *testing.T) {
