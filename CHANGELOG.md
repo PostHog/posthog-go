@@ -1,5 +1,11 @@
 ## Unreleased
 
+## 2.24.2
+
+### Patch Changes
+
+- 6998864: `posthogmcp` now redacts a PEM or PGP private key block whole, including one cut off before its footer. The word-level detectors split on spaces and the block's markers hold spaces, so a key's body used to reach events. A credential beside a block is still redacted.
+
 ## 2.24.1
 
 ### Patch Changes
