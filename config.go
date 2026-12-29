@@ -116,7 +116,7 @@ type Config struct {
 	// not flagged as server-side and the device OS is attributed normally. When
 	// resolved to false, the SDK does not add $is_server. Like DisableGeoIP, it
 	// is a default: a $is_server value in the event, the RequestContext or
-	// DefaultEventProperties wins.
+	// SuperProperties wins.
 	//
 	//	// CLI/client usage
 	//	config := posthog.Config{IsServer: posthog.Ptr(false)}
@@ -869,8 +869,8 @@ func makeConfig(c Config) Config {
 	}
 
 	if len(c.SuperOptions) > 0 {
-		// Neither of the caller's maps changes.
-		c.DefaultEventOptions = fillOptions(c.SuperOptions, c.DefaultEventOptions)
+		// A new map, so neither of the caller's maps changes.
+		c.DefaultEventOptions = fillOptions(nil, c.SuperOptions, c.DefaultEventOptions)
 	}
 
 	if len(c.Endpoint) == 0 {

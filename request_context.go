@@ -53,13 +53,13 @@ type RequestContext struct {
 	// Properties are request-scoped properties for every event type.
 	// They fill in before BeforeSend, only for keys the event left unset, so
 	// BeforeSend sees them and can change or remove them. They win over
-	// Config.DefaultEventProperties. A $process_person_profile in them never
+	// Config.SuperProperties. A $process_person_profile in them never
 	// reaches an identify-style event; see Options.
 	Properties Properties
 	// Options are request-scoped capture options for every event type.
 	// They fill in before BeforeSend, only for options the event left missing or
 	// nil, so BeforeSend sees them and can change them. They win over
-	// Config.DefaultEventOptions. They never set process_person_profile on an
+	// Config.SuperOptions. They never set process_person_profile on an
 	// identify-style event whose distinct ID the SDK did not generate; see
 	// Options.
 	Options Options
@@ -520,7 +520,7 @@ func remoteIP(r *http.Request) string {
 // sent as a personless event by default when ctx has a request context attached and client
 // is a client from New or NewWithConfig. The SDK generates a UUID as the distinct ID and
 // fills an unset process_person_profile option with false. Event options, request-context
-// options and Config.DefaultEventOptions take precedence over this default, and BeforeSend
+// options and Config.SuperOptions take precedence over this default, and BeforeSend
 // can change it.
 // Without a request context, an empty DistinctId returns an error, as it does from Enqueue.
 // A custom EnqueueClient without EnqueueWithContext receives the message unchanged.

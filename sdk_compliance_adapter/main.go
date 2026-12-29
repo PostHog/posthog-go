@@ -377,7 +377,7 @@ type InitRequest struct {
 	EnableCompression   *bool  `json:"enable_compression,omitempty"`
 	DisableGeoIP        *bool  `json:"disable_geoip,omitempty"`
 	HistoricalMigration *bool  `json:"historical_migration,omitempty"`
-	// SuperProperties become the SDK's DefaultEventProperties.
+	// SuperProperties become the SDK's SuperProperties.
 	SuperProperties map[string]interface{} `json:"super_properties,omitempty"`
 	// BeforeSend installs a hook that sets SetProperties on every event.
 	BeforeSend *BeforeSendRequest `json:"before_send,omitempty"`
@@ -554,7 +554,7 @@ func initHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(req.SuperProperties) > 0 {
-		config.DefaultEventProperties = posthog.Properties(req.SuperProperties)
+		config.SuperProperties = posthog.Properties(req.SuperProperties)
 	}
 	if req.BeforeSend != nil {
 		config.BeforeSend = setPropertiesHook(req.BeforeSend.SetProperties)

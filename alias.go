@@ -36,7 +36,7 @@ type Alias struct {
 	Timestamp time.Time
 	// EventProperties are properties of the $create_alias event. Enqueue fills
 	// the keys they leave unset from the request context, then from
-	// Config.DefaultEventProperties, before BeforeSend. The SDK's alias property wins over an "alias" key in them.
+	// Config.SuperProperties, before BeforeSend. The SDK's alias property wins over an "alias" key in them.
 	// The Config.Callback message does not include them.
 	EventProperties Properties
 	// Options are per-event capture options, sent unchanged, except that
