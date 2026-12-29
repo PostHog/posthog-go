@@ -42,7 +42,7 @@ type GroupIdentify struct {
 	Properties Properties
 	// EventProperties are properties of the $groupidentify event itself, not of
 	// the group. Enqueue fills the keys they leave unset from the request
-	// context (except its session ID), then from Config.DefaultEventProperties,
+	// context (except its session ID), then from Config.SuperProperties,
 	// before BeforeSend. A $group_set in them is
 	// merged under Properties, which win key by key.
 	EventProperties Properties

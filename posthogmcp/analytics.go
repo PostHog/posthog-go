@@ -76,7 +76,7 @@ func New(client posthog.EnqueueClient, opts ...Option) *Analytics {
 // IDs the call leaves empty. Its properties and options sit under
 // call.Properties and call.EventOptions, and its properties go through the
 // same reserved-key and sanitization rules as call.Properties. They still win
-// over the client's Config.DefaultEventProperties and Config.DefaultEventOptions.
+// over the client's Config.SuperProperties and Config.SuperOptions.
 func (a *Analytics) CaptureToolCall(ctx context.Context, call ToolCall) error {
 	call, enqueueCtx, err := a.withContext(ctx, call)
 	if err != nil {

@@ -95,7 +95,7 @@ var _ Message = (*Capture)(nil)
 //
 // Events with a DistinctId create or update person profiles by default unless
 // process_person_profile is set to false on Options, RequestContext.Options, or
-// Config.DefaultEventOptions. For identify-style events ($identify,
+// Config.SuperOptions. For identify-style events ($identify,
 // $create_alias, $merge_dangerously, $groupidentify, $set, and $set_once) with
 // a caller or request-context DistinctId, RequestContext and Config defaults
 // are ignored, so set process_person_profile on the event's own Options instead.
@@ -146,7 +146,7 @@ type Capture struct {
 	// converted to the equivalent UTC instant. If zero, Enqueue uses the current time.
 	Timestamp time.Time
 	// Properties are event properties. They win over request-context properties
-	// and Config.DefaultEventProperties, which fill in before BeforeSend only for
+	// and Config.SuperProperties, which fill in before BeforeSend only for
 	// keys missing here. A key with a nil value blocks the fill. $set, $set_once,
 	// $groups and $group_set fill one level deep when both values are maps.
 	Properties Properties
@@ -154,7 +154,7 @@ type Capture struct {
 	// key over a $groups map in Properties.
 	Groups Groups
 	// Options are per-event capture options, sent unchanged. See Options. They
-	// win over request-context options, Config.DefaultEventOptions and the
+	// win over request-context options, Config.SuperOptions and the
 	// personless default, which fill in before BeforeSend only for options
 	// missing or nil here. An identify-style Event, such as $identify,
 	// defaults process_person_profile to true; see Options.
@@ -236,7 +236,7 @@ const (
 
 // minimalFlagCalledEventAllowlist lists the only event properties kept on a
 // minimal $feature_flag_called event, per the cross-SDK contract. Everything
-// else is stripped before BeforeSend, including Config.DefaultEventProperties
+// else is stripped before BeforeSend, including Config.SuperProperties
 // and the request properties $current_url, $request_method, $request_path,
 // and $user_agent. The hook sees the minimal shape. The SDK sends the
 // properties that the hook adds.
