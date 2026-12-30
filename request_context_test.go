@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -374,6 +375,77 @@ func TestParseDebugStackFramesUsesCanonicalBottomUpOrder(t *testing.T) {
 	if strings.Contains(first, "TestParseDebugStackFramesUsesCanonicalBottomUpOrder.func") {
 		t.Fatalf("panic site must not be first: first=%q", first)
 	}
+}
+
+func TestParseDebugStackFramesReportsFunctionNamesOnly(t *testing.T) {
+	tests := []struct {
+		line string
+		want string
+	}{
+		{"main.(*api).charge(0x800783d1342c0?, 0x42775b?, {0xd6a020?, 0x60?, 0x31783cd81008?})", "main.(*api).charge"},
+		{"main.api.charge({{0x0?, 0x0?}}, {0x0?, 0x1000000?})", "main.api.charge"},
+		{"main.generic[...](0x1000000?)", "main.generic[...]"},
+		{"main.(*box[...]).get(0x0?, {0x0?, 0x0?})", "main.(*box[...]).get"},
+		{"main.inlined(...)", "main.inlined"},
+		{"main.main.func1.1()", "main.main.func1.1"},
+		{"example.com/p/yaml%2ev3.Boom(...)", "example.com/p/yaml%2ev3.Boom"},
+		{"created by net/http.(*Server).Serve in goroutine 115", "net/http.(*Server).Serve"},
+		{"created by main.main", "main.main"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.want, func(t *testing.T) {
+			stack := "goroutine 1 [running]:\n" +
+				"panic({0x1?, 0x2?})\n\t/go/src/runtime/panic.go:860 +0x13a\n" +
+				tt.line + "\n\t/app/main.go:12 +0x1d\n"
+
+			frames := parseDebugStackFrames([]byte(stack))
+
+			require.Len(t, frames, 1)
+			require.Equal(t, tt.want, frames[0].Function)
+		})
+	}
+}
+
+type panickingCharger struct{ runtimeName string }
+
+//go:noinline
+func (c *panickingCharger) charge(id string, items []int) {
+	pc, _, _, _ := runtime.Caller(0)
+	c.runtimeName = runtime.FuncForPC(pc).Name()
+	panic("boom")
+}
+
+func TestRequestContextMiddleware_PanicFramesMatchRuntimeFunctionNames(t *testing.T) {
+	body, server := mockServer()
+	defer server.Close()
+
+	client, _ := NewWithConfig("test-key", Config{Endpoint: server.URL, BatchSize: 1, now: mockTime})
+	defer client.Close()
+
+	charger := &panickingCharger{}
+	handler := NewRequestContextMiddleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		charger.charge(r.URL.Path, []int{1, 2, 3})
+	}), WithCapturePanics(client))
+
+	require.Panics(t, func() {
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/pay", nil))
+	})
+
+	properties := requireProperties(t, readSingleBatchEvent(t, body))
+	exception := properties["$exception_list"].([]interface{})[0].(map[string]interface{})
+	frames := exception["stacktrace"].(map[string]interface{})["frames"].([]interface{})
+	require.NotEmpty(t, frames)
+
+	for _, frame := range frames {
+		function := frame.(map[string]interface{})["function"].(string)
+		require.False(t, strings.HasSuffix(function, ")"), function)
+		require.NotContains(t, function, "created by ")
+		require.NotContains(t, function, " in goroutine ")
+	}
+
+	// Canonical wire order puts the panic site last.
+	require.Equal(t, charger.runtimeName, frames[len(frames)-1].(map[string]interface{})["function"])
 }
 
 func TestRequestContextMiddleware_CapturesPanicsWithRequestContextAndRethrows(t *testing.T) {
