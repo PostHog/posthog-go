@@ -7,14 +7,20 @@ import (
 	"testing"
 )
 
-// Rolling releases such as Arch Linux set no VERSION_ID, so there is no version to report.
-func osReleaseHasVersionID(t *testing.T) bool {
-	t.Helper()
+// Rolling releases such as Arch Linux omit VERSION_ID (or leave it empty),
+// so there is no version to report.
+func osReleaseHasVersionID() bool {
 	data, err := os.ReadFile("/etc/os-release")
 	if err != nil {
 		return false
 	}
-	return strings.Contains("\n"+string(data), "\nVERSION_ID=")
+	var versionID string
+	for _, line := range strings.Split(string(data), "\n") {
+		if value, ok := strings.CutPrefix(line, "VERSION_ID="); ok {
+			versionID = strings.Trim(value, `"`)
+		}
+	}
+	return versionID != ""
 }
 
 func TestGetOSInfo(t *testing.T) {
@@ -39,8 +45,12 @@ func TestGetOSInfo(t *testing.T) {
 
 	switch runtime.GOOS {
 	case "linux":
-		if info.Version == "" && osReleaseHasVersionID(t) {
-			t.Errorf("getOSInfo().Version returned empty string on linux")
+		if osReleaseHasVersionID() {
+			if info.Version == "" {
+				t.Errorf("getOSInfo().Version returned empty string on linux")
+			}
+		} else if info.Version != "" {
+			t.Errorf("getOSInfo().Version = %q, want empty string when VERSION_ID is absent", info.Version)
 		}
 		if info.Distro == "" {
 			t.Errorf("getOSInfo().Distro returned empty string on linux")
@@ -101,8 +111,12 @@ func TestSystemContextToProperties(t *testing.T) {
 	}
 
 	if runtime.GOOS == "linux" {
-		if (props["$os_version"] == nil || props["$os_version"] == "") && osReleaseHasVersionID(t) {
-			t.Errorf("MergeStruct $os_version should be set on linux")
+		if osReleaseHasVersionID() {
+			if props["$os_version"] == nil || props["$os_version"] == "" {
+				t.Errorf("MergeStruct $os_version should be set on linux")
+			}
+		} else if _, exists := props["$os_version"]; exists {
+			t.Errorf("MergeStruct $os_version should not be set on linux without VERSION_ID")
 		}
 		if props["$os_distro"] == nil || props["$os_distro"] == "" {
 			t.Errorf("MergeStruct $os_distro should be set on linux")
