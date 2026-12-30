@@ -1,5 +1,13 @@
 ## Unreleased
 
+## 2.25.0
+
+### Minor Changes
+
+- efebdf7: Add `Config.SuperProperties`, properties added to every event. `DefaultEventProperties` is deprecated and still works.
+  
+  Add `Config.SuperOptions`, capture options added to every event. `DefaultEventOptions` is deprecated and still works.
+
 ## 2.24.2
 
 ### Patch Changes

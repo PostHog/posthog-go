@@ -263,7 +263,7 @@ type Config struct {
 	// runs server-side. Set Ptr(false) (or pass $geoip_disable: false in event
 	// Properties) and set $ip to geolocate from a client IP. Setting $ip alone
 	// still skips GeoIP while DisableGeoIP is true. On events it is a default:
-	// a $geoip_disable value in the event, RequestContext, or DefaultEventProperties wins.
+	// a $geoip_disable value in the event, RequestContext, or SuperProperties wins.
 	DisableGeoIP *bool
 
 	// IsServer controls whether events include the $is_server property.
@@ -275,7 +275,7 @@ type Config struct {
 	// not flagged as server-side and the device OS is attributed normally. When
 	// resolved to false, the SDK does not add $is_server. Like DisableGeoIP, it
 	// is a default: a $is_server value in the event, the RequestContext or
-	// DefaultEventProperties wins.
+	// SuperProperties wins.
 	//
 	//	// CLI/client usage
 	//	config := posthog.Config{IsServer: posthog.Ptr(false)}
@@ -347,7 +347,7 @@ type Config struct {
 	// operations. If nil, the client logs to os.Stderr with the standard logger.
 	Logger Logger
 
-	// DefaultEventProperties are added to the event properties of every Capture,
+	// SuperProperties are added to the event properties of every Capture,
 	// Exception, Identify, Alias and GroupIdentify event. They are useful for
 	// common metadata like service name or app version. They never go into the
 	// $set or $group_set person and group properties.
@@ -359,9 +359,15 @@ type Config struct {
 	// Identify, Alias and GroupIdentify they fill EventProperties. A
 	// $process_person_profile in them never reaches an identify-style event;
 	// see Options.
+	SuperProperties Properties
+
+	// DefaultEventProperties is the old name of SuperProperties. When both are
+	// set they are merged, and SuperProperties wins key by key.
+	//
+	// Deprecated: use SuperProperties.
 	DefaultEventProperties Properties
 
-	// DefaultEventOptions are added to the options of every Capture, Exception,
+	// SuperOptions are added to the options of every Capture, Exception,
 	// Identify, Alias and GroupIdentify event, such as process_person_profile or
 	// cookieless_mode. They never set process_person_profile on an
 	// identify-style event whose distinct ID the SDK did not generate; see
@@ -371,18 +377,25 @@ type Config struct {
 	// request context left missing or nil. BeforeSend sees the filled options and
 	// can change them. Set an option to false on the event to turn a default off.
 	// They win over the personless default.
+	SuperOptions Options
+
+	// DefaultEventOptions is the old name of SuperOptions. When both are set they
+	// are merged, and SuperOptions wins key by key. A nil option in SuperOptions
+	// counts as unset.
+	//
+	// Deprecated: use SuperOptions.
 	DefaultEventOptions Options
 
 	// Callback receives success or failure notifications for messages sent to the
 	// PostHog capture API. The message for an Alias does not include its
-	// EventProperties or the DefaultEventProperties filled into them.
+	// EventProperties or the SuperProperties filled into them.
 	Callback Callback
 
 	// BeforeSend is called after SDK enrichment and before messages are serialized.
 	// Return the message to send a modified version, or nil to drop it.
 	//
 	// The hook sees the event's own values and the values filled from
-	// RequestContext, DefaultEventProperties, DefaultEventOptions, the
+	// RequestContext, SuperProperties, SuperOptions, the
 	// process_person_profile option the SDK sets on identify-style and
 	// personless events, and the SDK: $is_server, $geoip_disable, system
 	// context and feature flag properties. The SDK fills only keys the caller
@@ -637,7 +650,7 @@ type Capture struct {
 	// converted to the equivalent UTC instant. If zero, Enqueue uses the current time.
 	Timestamp time.Time
 	// Properties are event properties. They win over request-context properties
-	// and Config.DefaultEventProperties, which fill in before BeforeSend only for
+	// and Config.SuperProperties, which fill in before BeforeSend only for
 	// keys missing here. A key with a nil value blocks the fill. $set, $set_once,
 	// $groups and $group_set fill one level deep when both values are maps.
 	Properties Properties
@@ -645,7 +658,7 @@ type Capture struct {
 	// key over a $groups map in Properties.
 	Groups Groups
 	// Options are per-event capture options, sent unchanged. See Options. They
-	// win over request-context options, Config.DefaultEventOptions and the
+	// win over request-context options, Config.SuperOptions and the
 	// personless default, which fill in before BeforeSend only for options
 	// missing or nil here. An identify-style Event, such as $identify,
 	// defaults process_person_profile to true; see Options.
@@ -670,7 +683,7 @@ type Capture struct {
 
 Capture represents a custom event to send to PostHog. Enqueue validates Event and DistinctId (or obtains DistinctId from request context), fills Type, Uuid, and Timestamp, fills request-context and default properties and options the event left unset, runs Config.BeforeSend, and queues the event for a future batch upload.
 
-Events with a DistinctId create or update person profiles by default unless process\_person\_profile is set to false on Options, RequestContext.Options, or Config.DefaultEventOptions. For identify-style events ($identify, $create\_alias, $merge\_dangerously, $groupidentify, $set, and $set\_once) with a caller or request-context DistinctId, RequestContext and Config defaults are ignored, so set process\_person\_profile on the event's own Options instead. Event names and distinct IDs over 200 UTF-8 bytes are dropped by PostHog and reported as \*CaptureEventError.
+Events with a DistinctId create or update person profiles by default unless process\_person\_profile is set to false on Options, RequestContext.Options, or Config.SuperOptions. For identify-style events ($identify, $create\_alias, $merge\_dangerously, $groupidentify, $set, and $set\_once) with a caller or request-context DistinctId, RequestContext and Config defaults are ignored, so set process\_person\_profile on the event's own Options instead. Event names and distinct IDs over 200 UTF-8 bytes are dropped by PostHog and reported as \*CaptureEventError.
 
 ```go
 // Capture with person properties and groups
@@ -746,7 +759,7 @@ func EnqueueWithContext(ctx context.Context, client EnqueueClient, msg Message) 
 
 EnqueueWithContext queues a message and applies any PostHog request context attached to ctx. Use this from HTTP handlers with r.Context() when NewRequestContextMiddleware is installed.
 
-A Capture or Exception with no distinct ID, on the message or in the request context, is sent as a personless event by default when ctx has a request context attached and client is a client from New or NewWithConfig. The SDK generates a UUID as the distinct ID and fills an unset process\_person\_profile option with false. Event options, request-context options and Config.DefaultEventOptions take precedence over this default, and BeforeSend can change it. Without a request context, an empty DistinctId returns an error, as it does from Enqueue. A custom EnqueueClient without EnqueueWithContext receives the message unchanged.
+A Capture or Exception with no distinct ID, on the message or in the request context, is sent as a personless event by default when ctx has a request context attached and client is a client from New or NewWithConfig. The SDK generates a UUID as the distinct ID and fills an unset process\_person\_profile option with false. Event options, request-context options and Config.SuperOptions take precedence over this default, and BeforeSend can change it. Without a request context, an empty DistinctId returns an error, as it does from Enqueue. A custom EnqueueClient without EnqueueWithContext receives the message unchanged.
 
 ## Identify
 
@@ -770,7 +783,7 @@ type Identify struct {
 	Properties Properties
 	// EventProperties are properties of the $identify event itself, not of the
 	// person. Enqueue fills the keys they leave unset from the request context,
-	// then from Config.DefaultEventProperties, before BeforeSend. A $set in them is merged
+	// then from Config.SuperProperties, before BeforeSend. A $set in them is merged
 	// under Properties, which win key by key.
 	EventProperties Properties
 	// Options are per-event capture options, sent unchanged, except that
@@ -840,7 +853,7 @@ type Alias struct {
 	Timestamp time.Time
 	// EventProperties are properties of the $create_alias event. Enqueue fills
 	// the keys they leave unset from the request context, then from
-	// Config.DefaultEventProperties, before BeforeSend. The SDK's alias property wins over an "alias" key in them.
+	// Config.SuperProperties, before BeforeSend. The SDK's alias property wins over an "alias" key in them.
 	// The Config.Callback message does not include them.
 	EventProperties Properties
 	// Options are per-event capture options, sent unchanged, except that
@@ -1660,7 +1673,7 @@ type GroupIdentify struct {
 	Properties Properties
 	// EventProperties are properties of the $groupidentify event itself, not of
 	// the group. Enqueue fills the keys they leave unset from the request
-	// context (except its session ID), then from Config.DefaultEventProperties,
+	// context (except its session ID), then from Config.SuperProperties,
 	// before BeforeSend. A $group_set in them is
 	// merged under Properties, which win key by key.
 	EventProperties Properties
@@ -2120,7 +2133,7 @@ const (
 ```
 
 ```go
-const Version = "2.24.2"
+const Version = "2.25.0"
 ```
 
 Version of the client.
@@ -3955,13 +3968,13 @@ type RequestContext struct {
 	// Properties are request-scoped properties for every event type.
 	// They fill in before BeforeSend, only for keys the event left unset, so
 	// BeforeSend sees them and can change or remove them. They win over
-	// Config.DefaultEventProperties. A $process_person_profile in them never
+	// Config.SuperProperties. A $process_person_profile in them never
 	// reaches an identify-style event; see Options.
 	Properties Properties
 	// Options are request-scoped capture options for every event type.
 	// They fill in before BeforeSend, only for options the event left missing or
 	// nil, so BeforeSend sees them and can change them. They win over
-	// Config.DefaultEventOptions. They never set process_person_profile on an
+	// Config.SuperOptions. They never set process_person_profile on an
 	// identify-style event whose distinct ID the SDK did not generate; see
 	// Options.
 	Options Options
