@@ -3,6 +3,7 @@ package posthog
 import (
 	"context"
 	"log/slog"
+	"reflect"
 	"strings"
 )
 
@@ -336,6 +337,11 @@ func (e ErrorExtractor) errorFromValue(v slog.Value) error {
 		if any == nil {
 			return nil
 		}
+		// A typed nil pointer is a non-nil interface, but its Error or
+		// Unwrap method may dereference the receiver.
+		if value := reflect.ValueOf(any); value.Kind() == reflect.Pointer && value.IsNil() {
+			return nil
+		}
 		// direct error
 		if err, ok := any.(error); ok && err != nil {
 			return err
@@ -344,7 +350,10 @@ func (e ErrorExtractor) errorFromValue(v slog.Value) error {
 		type unwrappable interface{ Unwrap() error }
 		if c, ok := any.(unwrappable); ok {
 			if err := c.Unwrap(); err != nil {
-				return err
+				value := reflect.ValueOf(err)
+				if value.Kind() != reflect.Pointer || !value.IsNil() {
+					return err
+				}
 			}
 		}
 
