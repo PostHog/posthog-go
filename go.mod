@@ -1,6 +1,6 @@
 module github.com/posthog/posthog-go/v2
 
-go 1.24
+go 1.25.0
 
 require (
 	github.com/andybalholm/brotli v1.2.7
@@ -14,7 +14,7 @@ require (
 	github.com/stretchr/testify v1.11.1
 	github.com/urfave/cli v1.22.17
 	golang.org/x/sys v0.21.0
-	golang.org/x/text v0.21.0
+	golang.org/x/text v0.39.0
 )
 
 require (
