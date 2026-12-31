@@ -79,6 +79,10 @@ func parseSemverNumbers(texts []string, numbers ...*uint64) bool {
 // parseSemverFilter reads the value of a semver_* filter, or returns an
 // unsupported_definition error when the operator cannot use it.
 func parseSemverFilter(operator string, value interface{}) (semverFilter, *InconclusiveMatchError) {
+	if operator == "semver_wildcard" && value == float64(0) {
+		// 0 is ^0 and 0.0 is ^0.0. Any other number is the same range in both forms.
+		return semverFilter{}, errAmbiguousExactNumber
+	}
 	text := exactValueToString(value)
 	filter, ok := semverFilter{operator: operator, parts: 3}, false
 	if operator != "semver_wildcard" {
@@ -129,6 +133,10 @@ func parseSemverRange(operator, text string) (filter semverFilter, ok bool) {
 }
 
 func (f semverFilter) matches(version semverVersion) bool {
+	switch f.operator {
+	case "semver_tilde", "semver_caret", "semver_wildcard":
+		return f.inRange(version)
+	}
 	order := version.compare(f.version)
 	switch f.operator {
 	case "semver_eq":
@@ -144,7 +152,10 @@ func (f semverFilter) matches(version semverVersion) bool {
 	case "semver_lte":
 		return order <= 0
 	}
+	return false
+}
 
+func (f semverFilter) inRange(version semverVersion) bool {
 	sameMajor := version.major == f.version.major
 	sameMinor := sameMajor && version.minor == f.version.minor
 	samePatch := sameMinor && version.patch == f.version.patch
@@ -187,6 +198,9 @@ func (v semverVersion) compare(other semverVersion) int {
 			return -1
 		}
 		return compareSemverIdentifiers(v.pre, other.pre)
+	}
+	if v.build == other.build {
+		return 0
 	}
 	return compareSemverIdentifiers(v.build, other.build)
 }

@@ -71,6 +71,7 @@ func TestMatchPropertySemverLikeTheFlagsService(t *testing.T) {
 		{"semver_wildcard", "1.2", "1.1.0", false},
 		{"semver_wildcard", "0", "0.9.0", true},
 		{"semver_wildcard", "0.0", "0.1.0", false},
+		{"semver_wildcard", float64(1), "1.9.0", true},
 		{"semver_wildcard", "1.2.3-beta.1", "1.2.3-beta.2", true},
 		// Numbers go up to the largest uint64.
 		{"semver_gt", "18446744073709551614.0.0", "18446744073709551615.0.0", true},
@@ -101,7 +102,7 @@ func TestMatchPropertySemverInvalidPropertyValueDoesNotMatch(t *testing.T) {
 
 func TestMatchPropertySemverInvalidFilterIsInconclusive(t *testing.T) {
 	filters := map[string][]interface{}{
-		"semver_wildcard": {"*.*", "x.1", "1.*.3", "1.2.3.*", "1.2.03-beta", "1-beta", "18446744073709551616.*"},
+		"semver_wildcard": {float64(0), "*.*", "x.1", "1.*.3", "1.2.3.*", "1.2.03-beta", "1-beta", "18446744073709551616.*"},
 		"semver_tilde":    {"*", "1.*", "1.*.3", "not-a-range"},
 		"semver_caret":    {"*", "1.*", "1.*.3", "not-a-range"},
 	}
@@ -118,13 +119,25 @@ func TestMatchPropertySemverInvalidFilterIsInconclusive(t *testing.T) {
 	}
 }
 
+// JSON 0 is the range ^0 and 0.0 is ^0.0, and both decode to float64(0).
+func TestSemverWildcardNumericZeroAsksTheServer(t *testing.T) {
+	server := newKnownAbsentServer(t, knownAbsentDefinitions(
+		flagDefinition("zero-wildcard", flagCondition(100, `{"key": "app_version", "type": "person", "operator": "semver_wildcard", "value": 0}`))))
+	c, _, _ := newEvalClient(t, server.server, func(cfg *Config) { cfg.PersonalApiKey = "personal-key" })
+	waitForFlagDefinitions(t, c)
+
+	_, err := c.GetFeatureFlag(FeatureFlagPayload{Key: "zero-wildcard", DistinctId: "user-1", PersonProperties: Properties{"app_version": "0.5.0"}})
+	require.NoError(t, err)
+	require.Len(t, server.requests(), 1)
+}
+
 func TestLocalEvaluationKeepsPreReleasesOutOfTheRelease(t *testing.T) {
 	server := newKnownAbsentServer(t, knownAbsentDefinitions(
 		flagDefinition("needs-2.0", flagCondition(100, `{"key": "app_version", "type": "person", "operator": "semver_gte", "value": "2.0.0"}`))))
 	c, _, _ := newEvalClient(t, server.server, func(cfg *Config) { cfg.PersonalApiKey = "personal-key" })
 	waitForFlagDefinitions(t, c)
 
-	for version, want := range map[string]bool{"2.0.0": true, "2.0.0-beta.1": false, "2.0.1-beta.1": true} {
+	for version, want := range map[string]bool{"2.0.0": true, "2.0.0-beta.1": false, "2.0.1-beta.1": true, "not-a-version": false} {
 		got, err := c.GetFeatureFlag(FeatureFlagPayload{Key: "needs-2.0", DistinctId: "user-1", PersonProperties: Properties{"app_version": version}})
 		require.NoError(t, err)
 		require.Equal(t, want, got, version)
