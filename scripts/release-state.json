@@ -1,0 +1,30 @@
+[
+  {
+    "name": "posthog-go",
+    "versionFile": "version.go",
+    "versionPattern": "^const Version = \"([^\"]+)\"",
+    "tagPrefix": "v",
+    "changelog": "CHANGELOG.md"
+  },
+  {
+    "name": "posthog-go/otel",
+    "versionFile": "version.go",
+    "versionPattern": "^const Version = \"([^\"]+)\"",
+    "tagPrefix": "otel/v",
+    "changelog": "CHANGELOG.md"
+  },
+  {
+    "name": "posthog-go/posthogmcpsdk",
+    "versionFile": "version.go",
+    "versionPattern": "^const Version = \"([^\"]+)\"",
+    "tagPrefix": "posthogmcpsdk/v",
+    "changelog": "CHANGELOG.md"
+  },
+  {
+    "name": "posthog-go/posthogmcpgo",
+    "versionFile": "version.go",
+    "versionPattern": "^const Version = \"([^\"]+)\"",
+    "tagPrefix": "posthogmcpgo/v",
+    "changelog": "CHANGELOG.md"
+  }
+]
