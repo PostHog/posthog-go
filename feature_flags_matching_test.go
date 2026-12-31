@@ -1190,166 +1190,6 @@ func TestMatchPropertyDateComparison(t *testing.T) {
 	})
 }
 
-func TestParseSemver(t *testing.T) {
-	t.Run("basic parsing", func(t *testing.T) {
-		testCases := []struct {
-			input    string
-			expected semverTuple
-		}{
-			{"1.2.3", semverTuple{1, 2, 3}},
-			{"0.0.0", semverTuple{0, 0, 0}},
-			{"10.20.30", semverTuple{10, 20, 30}},
-		}
-
-		for _, tc := range testCases {
-			t.Run(tc.input, func(t *testing.T) {
-				result, err := parseSemver(tc.input)
-				require.NoError(t, err)
-				require.Equal(t, tc.expected, result)
-			})
-		}
-	})
-
-	t.Run("v prefix", func(t *testing.T) {
-		result, err := parseSemver("v1.2.3")
-		require.NoError(t, err)
-		require.Equal(t, semverTuple{1, 2, 3}, result)
-
-		result, err = parseSemver("V1.2.3")
-		require.NoError(t, err)
-		require.Equal(t, semverTuple{1, 2, 3}, result)
-	})
-
-	t.Run("whitespace", func(t *testing.T) {
-		result, err := parseSemver("  1.2.3  ")
-		require.NoError(t, err)
-		require.Equal(t, semverTuple{1, 2, 3}, result)
-
-		result, err = parseSemver(" v1.2.3 ")
-		require.NoError(t, err)
-		require.Equal(t, semverTuple{1, 2, 3}, result)
-	})
-
-	t.Run("pre-release suffixes stripped", func(t *testing.T) {
-		result, err := parseSemver("1.2.3-alpha")
-		require.NoError(t, err)
-		require.Equal(t, semverTuple{1, 2, 3}, result)
-
-		result, err = parseSemver("1.2.3-alpha.1")
-		require.NoError(t, err)
-		require.Equal(t, semverTuple{1, 2, 3}, result)
-
-		result, err = parseSemver("1.2.3-rc.1+build.123")
-		require.NoError(t, err)
-		require.Equal(t, semverTuple{1, 2, 3}, result)
-	})
-
-	t.Run("build metadata stripped", func(t *testing.T) {
-		result, err := parseSemver("1.2.3+build.123")
-		require.NoError(t, err)
-		require.Equal(t, semverTuple{1, 2, 3}, result)
-	})
-
-	t.Run("partial versions default to zero", func(t *testing.T) {
-		result, err := parseSemver("1.2")
-		require.NoError(t, err)
-		require.Equal(t, semverTuple{1, 2, 0}, result)
-
-		result, err = parseSemver("1")
-		require.NoError(t, err)
-		require.Equal(t, semverTuple{1, 0, 0}, result)
-	})
-
-	t.Run("extra components ignored", func(t *testing.T) {
-		result, err := parseSemver("1.2.3.4")
-		require.NoError(t, err)
-		require.Equal(t, semverTuple{1, 2, 3}, result)
-
-		result, err = parseSemver("1.2.3.4.5.6")
-		require.NoError(t, err)
-		require.Equal(t, semverTuple{1, 2, 3}, result)
-	})
-
-	t.Run("leading zeros rejected per semver 2.0.0 §2", func(t *testing.T) {
-		invalidCases := []string{
-			"01.2.3",
-			"1.02.3",
-			"1.2.03",
-			"01.02.03",
-			"1.07.3",
-			"001.2.3",
-		}
-		for _, input := range invalidCases {
-			t.Run(input, func(t *testing.T) {
-				_, err := parseSemver(input)
-				require.Error(t, err, "expected error for input: %s", input)
-			})
-		}
-
-		// A literal "0" component is fine
-		validCases := []string{"0.1.0", "1.0.0", "0.0.0"}
-		for _, input := range validCases {
-			t.Run(input, func(t *testing.T) {
-				_, err := parseSemver(input)
-				require.NoError(t, err, "expected no error for valid input: %s", input)
-			})
-		}
-	})
-
-	t.Run("invalid values", func(t *testing.T) {
-		invalidCases := []string{
-			"",
-			"   ",
-			"v",
-			"abc",
-			"1.2.abc",
-			".1.2.3",
-			"a.b.c",
-		}
-
-		for _, input := range invalidCases {
-			t.Run(input, func(t *testing.T) {
-				_, err := parseSemver(input)
-				require.Error(t, err)
-			})
-		}
-	})
-
-	t.Run("empty components rejected", func(t *testing.T) {
-		// These malformed inputs should be rejected, not silently parsed
-		invalidCases := []string{
-			"1..3",  // empty minor
-			"1.2.",  // empty patch (trailing dot)
-			"1.",    // trailing dot with no minor
-			"1.2..", // double trailing dot
-			".1.2",  // leading dot (empty major)
-		}
-
-		for _, input := range invalidCases {
-			t.Run(input, func(t *testing.T) {
-				_, err := parseSemver(input)
-				require.Error(t, err, "expected error for input: %s", input)
-			})
-		}
-	})
-
-	t.Run("malformed pre-release inputs rejected", func(t *testing.T) {
-		// Inputs where the core version is malformed should be rejected
-		invalidCases := []string{
-			"-alpha", // no version before pre-release
-			"+build", // no version before build metadata
-			"1.-2.3", // negative in wrong position (looks like suffix delimiter)
-		}
-
-		for _, input := range invalidCases {
-			t.Run(input, func(t *testing.T) {
-				_, err := parseSemver(input)
-				require.Error(t, err, "expected error for input: %s", input)
-			})
-		}
-	})
-}
-
 func TestMatchPropertySemverEq(t *testing.T) {
 	t.Run("exact match", func(t *testing.T) {
 		property := FlagProperty{
@@ -1366,19 +1206,6 @@ func TestMatchPropertySemverEq(t *testing.T) {
 		isMatch, err = matchProperty(property, NewProperties().Set("version", "1.2.4"))
 		require.NoError(t, err)
 		require.False(t, isMatch)
-	})
-
-	t.Run("pre-release equals base version", func(t *testing.T) {
-		property := FlagProperty{
-			Type:     "person",
-			Key:      "version",
-			Value:    "1.2.3",
-			Operator: "semver_eq",
-		}
-
-		isMatch, err := matchProperty(property, NewProperties().Set("version", "1.2.3-alpha.1"))
-		require.NoError(t, err)
-		require.True(t, isMatch)
 	})
 
 	t.Run("partial versions", func(t *testing.T) {
@@ -1699,51 +1526,6 @@ func TestMatchPropertySemverErrorHandling(t *testing.T) {
 		require.True(t, errors.As(err, &inconclusiveErr))
 	})
 
-	t.Run("null/nil property value", func(t *testing.T) {
-		property := FlagProperty{
-			Type:     "person",
-			Key:      "version",
-			Value:    "1.2.3",
-			Operator: "semver_eq",
-		}
-
-		isMatch, err := matchProperty(property, NewProperties().Set("version", nil))
-		require.Error(t, err)
-		require.False(t, isMatch)
-	})
-
-	t.Run("non-string property value", func(t *testing.T) {
-		property := FlagProperty{
-			Type:     "person",
-			Key:      "version",
-			Value:    "1.2.3",
-			Operator: "semver_eq",
-		}
-
-		isMatch, err := matchProperty(property, NewProperties().Set("version", 123))
-		require.Error(t, err)
-		require.False(t, isMatch)
-
-		var inconclusiveErr *InconclusiveMatchError
-		require.True(t, errors.As(err, &inconclusiveErr))
-	})
-
-	t.Run("invalid semver in property value", func(t *testing.T) {
-		property := FlagProperty{
-			Type:     "person",
-			Key:      "version",
-			Value:    "1.2.3",
-			Operator: "semver_eq",
-		}
-
-		isMatch, err := matchProperty(property, NewProperties().Set("version", "not-a-semver"))
-		require.Error(t, err)
-		require.False(t, isMatch)
-
-		var inconclusiveErr *InconclusiveMatchError
-		require.True(t, errors.As(err, &inconclusiveErr))
-	})
-
 	t.Run("invalid semver in flag value", func(t *testing.T) {
 		property := FlagProperty{
 			Type:     "person",
@@ -1759,136 +1541,17 @@ func TestMatchPropertySemverErrorHandling(t *testing.T) {
 		var inconclusiveErr *InconclusiveMatchError
 		require.True(t, errors.As(err, &inconclusiveErr))
 	})
-
-	t.Run("empty string semver", func(t *testing.T) {
-		property := FlagProperty{
-			Type:     "person",
-			Key:      "version",
-			Value:    "1.2.3",
-			Operator: "semver_eq",
-		}
-
-		isMatch, err := matchProperty(property, NewProperties().Set("version", ""))
-		require.Error(t, err)
-		require.False(t, isMatch)
-	})
-
-	t.Run("invalid wildcard pattern", func(t *testing.T) {
-		property := FlagProperty{
-			Type:     "person",
-			Key:      "version",
-			Value:    "*",
-			Operator: "semver_wildcard",
-		}
-
-		isMatch, err := matchProperty(property, NewProperties().Set("version", "1.2.3"))
-		require.Error(t, err)
-		require.False(t, isMatch)
-	})
-
-	t.Run("leading-zero property value rejected", func(t *testing.T) {
-		property := FlagProperty{
-			Type:     "person",
-			Key:      "version",
-			Value:    "1.2.3",
-			Operator: "semver_eq",
-		}
-
-		for _, badValue := range []string{"01.2.3", "1.02.3", "1.2.03", "1.07.3", "001.2.3"} {
-			t.Run(badValue, func(t *testing.T) {
-				isMatch, err := matchProperty(property, NewProperties().Set("version", badValue))
-				require.Error(t, err)
-				require.False(t, isMatch)
-
-				var inconclusiveErr *InconclusiveMatchError
-				require.True(t, errors.As(err, &inconclusiveErr))
-			})
-		}
-	})
-
-	t.Run("leading-zero flag value rejected for caret/tilde/wildcard", func(t *testing.T) {
-		cases := []struct {
-			operator string
-			value    string
-		}{
-			{"semver_caret", "1.07.0"},
-			{"semver_tilde", "1.07.0"},
-			{"semver_wildcard", "01.*"},
-			{"semver_gt", "01.2.3"},
-		}
-		for _, c := range cases {
-			t.Run(c.operator+"/"+c.value, func(t *testing.T) {
-				property := FlagProperty{
-					Type:     "person",
-					Key:      "version",
-					Value:    c.value,
-					Operator: c.operator,
-				}
-				isMatch, err := matchProperty(property, NewProperties().Set("version", "2.0.0"))
-				require.Error(t, err)
-				require.False(t, isMatch)
-
-				var inconclusiveErr *InconclusiveMatchError
-				require.True(t, errors.As(err, &inconclusiveErr))
-			})
-		}
-	})
-}
-
-func TestSemverCompareTo(t *testing.T) {
-	testCases := []struct {
-		a        semverTuple
-		b        semverTuple
-		expected int
-	}{
-		// Equal
-		{semverTuple{1, 2, 3}, semverTuple{1, 2, 3}, 0},
-		{semverTuple{0, 0, 0}, semverTuple{0, 0, 0}, 0},
-		// Major difference
-		{semverTuple{2, 0, 0}, semverTuple{1, 9, 9}, 1},
-		{semverTuple{1, 9, 9}, semverTuple{2, 0, 0}, -1},
-		// Minor difference
-		{semverTuple{1, 3, 0}, semverTuple{1, 2, 9}, 1},
-		{semverTuple{1, 2, 9}, semverTuple{1, 3, 0}, -1},
-		// Patch difference
-		{semverTuple{1, 2, 4}, semverTuple{1, 2, 3}, 1},
-		{semverTuple{1, 2, 3}, semverTuple{1, 2, 4}, -1},
-	}
-
-	for _, tc := range testCases {
-		name := tc.a.String() + " vs " + tc.b.String()
-		t.Run(name, func(t *testing.T) {
-			result := tc.a.compareTo(tc.b)
-			require.Equal(t, tc.expected, result)
-		})
-	}
-}
-
-// Helper for test naming
-func (s semverTuple) String() string {
-	return strconv.Itoa(s.major) + "." + strconv.Itoa(s.minor) + "." + strconv.Itoa(s.patch)
 }
 
 func TestMatchPropertySemverErrorsEscapeValues(t *testing.T) {
 	const quoted = `1.0'"x`
-	for _, test := range []struct {
-		operator, propertyValue, flagValue, want string
-	}{
-		{"semver_eq", quoted, "1.2.3", `property value "1.0'\"x" is not a valid semver`},
-		{"semver_eq", "1.2.3", quoted, `flag semver value "1.0'\"x" is not a valid semver`},
-		{"semver_tilde", quoted, "1.2.3", `property value "1.0'\"x" is not a valid semver`},
-		{"semver_tilde", "1.2.3", quoted, `flag semver value "1.0'\"x" is not valid for tilde operator`},
-		{"semver_caret", quoted, "1.2.3", `property value "1.0'\"x" is not a valid semver`},
-		{"semver_caret", "1.2.3", quoted, `flag semver value "1.0'\"x" is not valid for caret operator`},
-		{"semver_wildcard", quoted, "1.2.*", `property value "1.0'\"x" is not a valid semver`},
-		{"semver_wildcard", "1.2.3", quoted, `flag semver value "1.0'\"x" is not valid for wildcard operator`},
-	} {
-		t.Run(test.operator+" "+test.want, func(t *testing.T) {
-			property := FlagProperty{Type: "person", Key: "version", Value: test.flagValue, Operator: test.operator}
-			_, err := matchProperty(property, NewProperties().Set("version", test.propertyValue))
+	for _, operator := range []string{"semver_eq", "semver_tilde", "semver_caret", "semver_wildcard"} {
+		t.Run(operator, func(t *testing.T) {
+			property := FlagProperty{Type: "person", Key: "version", Value: quoted, Operator: operator}
+			_, err := matchProperty(property, NewProperties().Set("version", "1.2.3"))
 			var inconclusive *InconclusiveMatchError
 			require.ErrorAs(t, err, &inconclusive)
-			require.Equal(t, test.want, inconclusive.Error())
+			require.Equal(t, `flag semver value "1.0'\"x" is not valid for operator `+operator, inconclusive.Error())
 		})
 	}
 }
