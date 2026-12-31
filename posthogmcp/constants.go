@@ -53,6 +53,7 @@ const (
 	maxDepth                  = 10
 	maxBreadth                = 100
 	maxStringBytes            = 32_768
+	maxToolMetadataChars      = 2_048
 	maxEventBytes             = 102_400
 	maxNormalizeBytes         = 1_048_576
 	maxRedactBytes            = 33_554_432
