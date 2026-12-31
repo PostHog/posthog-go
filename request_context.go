@@ -654,6 +654,7 @@ func parseDebugStackFrames(stack []byte) []StackFrame {
 			continue
 		}
 
+		function = debugStackFunctionName(function)
 		frames = append(frames, StackFrame{
 			Filename:  filename,
 			LineNo:    lineNo,
@@ -672,6 +673,21 @@ func parseDebugStackFrames(stack []byte) []StackFrame {
 	}
 
 	return frames
+}
+
+// debugStackFunctionName reduces a debug.Stack function line to the function
+// name. The argument values it drops differ between otherwise identical panics,
+// and so can the goroutine number on the "created by" line.
+func debugStackFunctionName(line string) string {
+	if name, ok := strings.CutPrefix(line, "created by "); ok {
+		name, _, _ = strings.Cut(name, " in goroutine ")
+		return name
+	}
+	// Argument lists never contain "(", so the last one opens them.
+	if i := strings.LastIndexByte(line, '('); i > 0 && strings.HasSuffix(line, ")") {
+		return line[:i]
+	}
+	return line
 }
 
 func parseDebugStackFileLine(line string) (string, int, bool) {
