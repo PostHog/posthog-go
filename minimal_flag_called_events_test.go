@@ -484,6 +484,9 @@ func TestMinimalFlagCalledEventProperties_KeepsExactlyAllowlist(t *testing.T) {
 		propertyIsServer, propertySessionID, propertyWindowID, "$device_id",
 		propertyLib, propertyLibVersion,
 		propertyIP, propertyRawUserAgent, propertyHost, propertyTimezone, propertyCookielessExtra,
+		propertyReferringDomain, propertyUTMSource, propertyUTMMedium, propertyUTMCampaign,
+		propertyUTMContent, propertyUTMTerm, propertyGadSource, propertyMcCid,
+		propertyGclid, propertyFbclid,
 	}
 	props := NewProperties()
 	for _, key := range want {
@@ -635,6 +638,23 @@ func ingestionInputProperties() Properties {
 		Set(propertyCookielessExtra, "tenant-7")
 }
 
+// sessionAttributionProperties returns the campaign and channel properties
+// that a minimal event keeps so web analytics can read a session's
+// attribution from the first event of the session.
+func sessionAttributionProperties() Properties {
+	return NewProperties().
+		Set(propertyReferringDomain, "google.com").
+		Set(propertyUTMSource, "google").
+		Set(propertyUTMMedium, "cpc").
+		Set(propertyUTMCampaign, "launch").
+		Set(propertyUTMContent, "hero").
+		Set(propertyUTMTerm, "product analytics").
+		Set(propertyGadSource, "1").
+		Set(propertyMcCid, "mc-123").
+		Set(propertyGclid, "gclid-123").
+		Set(propertyFbclid, "fbclid-123")
+}
+
 func assertHasProperties(t *testing.T, props map[string]interface{}, want Properties) {
 	t.Helper()
 	for key, value := range want {
@@ -689,6 +709,29 @@ func newMinimalEventsWireServer(t *testing.T) (*httptest.Server, func() []minima
 		defer mu.Unlock()
 		return append([]minimalWireEvent(nil), sent...)
 	}
+}
+
+func TestGetFeatureFlag_MinimalEventKeepsSessionAttribution(t *testing.T) {
+	t.Parallel()
+	server, sent := newMinimalEventsWireServer(t)
+	client, capture, _ := newEvalClient(t, server, func(c *Config) {
+		c.DefaultEventProperties = NewProperties().
+			Merge(sessionAttributionProperties()).
+			Set("$referrer", "https://google.com/search?q=posthog").
+			Set("app_version", "1.2.3")
+	})
+
+	if _, err := client.GetFeatureFlag(FeatureFlagPayload{Key: "plain-flag", DistinctId: "user-1"}); err != nil {
+		t.Fatalf("GetFeatureFlag error: %v", err)
+	}
+	waitForEventCount(capture, 1, 5*time.Second)
+
+	events := sent()
+	if len(events) != 1 || events[0].Event != "$feature_flag_called" {
+		t.Fatalf("expected one $feature_flag_called on the wire, got %+v", events)
+	}
+	assertHasProperties(t, events[0].Properties, sessionAttributionProperties())
+	assertLacksProperties(t, events[0].Properties, "$referrer", "app_version")
 }
 
 func TestGetFeatureFlag_MinimalEventKeepsIngestionInputs(t *testing.T) {
