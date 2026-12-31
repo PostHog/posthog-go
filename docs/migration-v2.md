@@ -322,7 +322,7 @@ An event's properties and options come from five steps, in this order. Steps 2 t
    - `$geoip_disable`, from `Config.DisableGeoIP`
    - `$os`, `$os_version`, `$os_distro`, and `$go_version`
    - `$lib` and `$lib_version`, `posthog-go` and the SDK version, as a pair (see [Check SDK identity](#check-sdk-identity))
-   - `$feature/<key>` and `$active_feature_flags`, from a `Flags` snapshot or `SendFeatureFlags`
+   - `$feature/<key>`, from a `Flags` snapshot or `SendFeatureFlags`
    - The option `process_person_profile: false` for a personless event (see [Copy options in BeforeSend](#copy-options-in-beforesend))
 5. `BeforeSend`, which sees the result of steps 1 to 4 and can change or remove any of it. Its changes are final.
 
@@ -352,6 +352,7 @@ These changes follow from this order:
 - **Message fields.** The `IsServer` and `DisableGeoIP` fields of a message report the values left after `BeforeSend`. To change them, set the properties.
 - **Feature flag properties.** A `$feature/<key>` set in the request context or `DefaultEventProperties` wins over the flag value. One set in the event's own `Properties` wins over both.
 - **Feature flag properties and `SendFeatureFlags`.** The only change from 1.x.x is that a `$feature/<key>` set on the event or in the request context wins over `SendFeatureFlags`. A `Flags` snapshot already let them win, and `DefaultEventProperties` already beat the flag values on both paths.
+- **Removed feature flag properties.** The SDK no longer adds `$active_feature_flags` to captured events or `$feature_flag_payload` to `$feature_flag_called` events. In 1.x.x it did. A value you set yourself is still sent, except on a minimal `$feature_flag_called` event.
 - **Minimal flag events.** The server can turn on a minimal `$feature_flag_called` event for flags without an experiment. The SDK trims it to its fixed set of properties before `BeforeSend`. The hook sees only that set, and the properties it adds are sent. In 1.x.x the trim ran after `BeforeSend` and removed them.
 - **Options on minimal flag events.** Minimal `$feature_flag_called` events keep their options, because the trim removes only properties. In 1.x.x the trim removed these settings, except person processing.
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -373,8 +374,11 @@ func TestIsEnabled_FiresEventWithFullMetadataAndDedupes(t *testing.T) {
 	if event.Properties["$feature/enabled-flag"] != true {
 		t.Errorf("expected $feature/enabled-flag=true, got %v", event.Properties["$feature/enabled-flag"])
 	}
-	if got := event.Properties["$feature_flag_payload"]; got != `{"foo": 1}` {
-		t.Errorf("expected $feature_flag_payload to be the raw JSON payload, got %v", got)
+	if _, ok := event.Properties["$feature_flag_payload"]; ok {
+		t.Errorf("expected $feature_flag_payload to be absent, got %v", event.Properties["$feature_flag_payload"])
+	}
+	if got := snap.GetFlagPayload("enabled-flag"); got != `{"foo": 1}` {
+		t.Errorf("expected GetFlagPayload to still return the raw JSON payload, got %v", got)
 	}
 	if event.Properties["$feature_flag_has_experiment"] != true {
 		t.Errorf("expected $feature_flag_has_experiment=true, got %v", event.Properties["$feature_flag_has_experiment"])
@@ -576,13 +580,8 @@ func TestCaptureWithFlags_AttachesPropertiesNoExtraRequest(t *testing.T) {
 	if thing.Properties["$feature/multi-variate-flag"] != "hello" {
 		t.Errorf("expected $feature/multi-variate-flag='hello', got %v", thing.Properties["$feature/multi-variate-flag"])
 	}
-	active, ok := thing.Properties["$active_feature_flags"].([]string)
-	if !ok {
-		t.Fatalf("expected $active_feature_flags to be []string, got %T", thing.Properties["$active_feature_flags"])
-	}
-	wantActive := []string{"beta-feature", "beta-feature2", "continuation-flag", "enabled-flag", "group-flag", "multi-variate-flag", "simple-flag", "test-get-feature"}
-	if strings.Join(active, ",") != strings.Join(wantActive, ",") {
-		t.Errorf("$active_feature_flags = %v, want %v", active, wantActive)
+	if _, ok := thing.Properties["$active_feature_flags"]; ok {
+		t.Errorf("expected $active_feature_flags to be absent, got %v", thing.Properties["$active_feature_flags"])
 	}
 	if got := thing.Properties["$feature/disabled-flag"]; got != false {
 		t.Errorf("expected disabled flag property to be false, got %v", got)
@@ -1404,6 +1403,7 @@ func TestCaptureWithFlags_UserPropertiesOverrideGenerated(t *testing.T) {
 	// property. Their value must win — generated props are merged first.
 	overrides := NewProperties().
 		Set("$feature/enabled-flag", "user-override").
+		Set("$active_feature_flags", []string{"custom"}).
 		Set("custom-prop", 42)
 
 	if err := client.Enqueue(Capture{
@@ -1441,9 +1441,30 @@ func TestCaptureWithFlags_UserPropertiesOverrideGenerated(t *testing.T) {
 	if got := event.Properties["custom-prop"]; got != 42 {
 		t.Errorf("expected custom-prop=42 to be preserved, got %v", got)
 	}
+	// The SDK doesn't build $active_feature_flags, but a caller value passes through.
+	if got, ok := event.Properties["$active_feature_flags"].([]string); !ok || !reflect.DeepEqual(got, []string{"custom"}) {
+		t.Errorf("expected caller-supplied $active_feature_flags to pass through, got %v", event.Properties["$active_feature_flags"])
+	}
 	// Other generated flag properties from the snapshot must still be present.
 	if event.Properties["$feature/multi-variate-flag"] != "hello" {
 		t.Errorf("expected non-overridden $feature/multi-variate-flag to remain 'hello', got %v", event.Properties["$feature/multi-variate-flag"])
+	}
+}
+
+func TestFeatureFlagEvaluationsEventProperties_OmitsPropertiesPostHogDoesNotStore(t *testing.T) {
+	t.Parallel()
+	blue, empty, payload := "blue", "", `{"cta":"Try now"}`
+	snapshot := &FeatureFlagEvaluations{flags: map[string]evaluatedFlagRecord{
+		"checkout":  {Key: "checkout", Enabled: true, Variant: &blue, Payload: &payload},
+		"legacy-ui": {Key: "legacy-ui", Enabled: true, Variant: &empty},
+		"off":       {Key: "off"},
+	}}
+
+	properties := snapshot.eventProperties()
+
+	want := Properties{"$feature/checkout": "blue", "$feature/legacy-ui": "", "$feature/off": false}
+	if !reflect.DeepEqual(properties, want) {
+		t.Errorf("eventProperties() = %v, want %v", properties, want)
 	}
 }
 

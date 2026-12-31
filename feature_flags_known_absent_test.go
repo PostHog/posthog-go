@@ -614,8 +614,7 @@ func TestKnownAbsentCaptureOverLimitSendsEventWithoutFlagValues(t *testing.T) {
 			require.Len(t, events, 1)
 			require.Equal(t, "signed_up", events[0].Event)
 			require.NotContains(t, events[0].Properties, "$feature/profile-incomplete")
-			require.Equal(t, []string{}, events[0].Properties["$active_feature_flags"],
-				"an over-limit list still attaches an empty $active_feature_flags")
+			require.NotContains(t, events[0].Properties, "$active_feature_flags")
 			require.Empty(t, server.requests(), "an over-limit list must not reach /flags")
 		})
 	}

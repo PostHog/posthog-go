@@ -87,7 +87,7 @@ func TestEvaluateFlags_FailedRemoteRecordIsNotAttachedToCapture(t *testing.T) {
 	require.NotContains(t, properties, "$feature/checkout")
 	require.NotContains(t, properties, "$feature/remote-only")
 	require.Equal(t, false, properties["$feature/disabled"])
-	require.Equal(t, []string{"beta-ui"}, properties["$active_feature_flags"])
+	require.NotContains(t, properties, "$active_feature_flags")
 }
 
 func TestEvaluateFlags_OnlyRetainsFailedRemoteRecordDiagnostics(t *testing.T) {
