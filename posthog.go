@@ -1719,7 +1719,7 @@ func (c *client) populateLocalEvaluations(records map[string]evaluatedFlagRecord
 	return fallbackToRemote || len(missingFlagKeys) > 0
 }
 
-// recordFromFlagDetail builds an evaluatedFlagRecord from a v4 FlagDetail.
+// recordFromFlagDetail builds an evaluatedFlagRecord from a FlagDetail.
 // minimalFlagCalledEvents is the gate from the /flags response the detail
 // came from.
 func recordFromFlagDetail(detail FlagDetail, minimalFlagCalledEvents bool, logger Logger) evaluatedFlagRecord {
@@ -1730,15 +1730,19 @@ func recordFromFlagDetail(detail FlagDetail, minimalFlagCalledEvents bool, logge
 		HasExperiment:           detail.Metadata.HasExperiment,
 		MinimalFlagCalledEvents: minimalFlagCalledEvents,
 	}
-	if flagDetailFailed(detail) {
+	unreadable := flagDetailUnreadable(detail)
+	if flagDetailFailed(detail) || unreadable {
 		record.Enabled = false
 		errStr := FeatureFlagErrorEvaluationFailed
 		record.Error = &errStr
 	}
-	id := detail.Metadata.ID
-	record.ID = &id
-	version := detail.Metadata.Version
-	record.Version = &version
+	// An unreadable record has no metadata, so its ID and version are unknown.
+	if !unreadable {
+		id := detail.Metadata.ID
+		record.ID = &id
+		version := detail.Metadata.Version
+		record.Version = &version
+	}
 	if detail.Reason != nil {
 		reason := detail.Reason.Description
 		record.Reason = &reason
@@ -2283,8 +2287,13 @@ func (c *client) getFeatureFlagFromRemote(key string, distinctId string, deviceI
 			result.FlagFailed = true
 		} else {
 			result.Value = flagDetail
-			result.FlagDetail = &flagDetail
 			result.FlagMissing = false
+			// An unreadable record has no metadata for the event to report.
+			if flagDetailUnreadable(flagDetail) {
+				result.FlagFailed = true
+			} else {
+				result.FlagDetail = &flagDetail
+			}
 		}
 	} else {
 		result.FlagMissing = true

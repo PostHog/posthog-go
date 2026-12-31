@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -16,80 +15,74 @@ import (
 	"github.com/posthog/posthog-go/v2"
 )
 
-func TestPostFlagsWithRetryRetriesRetryableStatusThenSucceeds(t *testing.T) {
-	requests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		if requests == 1 {
-			w.WriteHeader(http.StatusBadGateway)
-			return
-		}
-
-		if r.Method != http.MethodPost {
-			t.Fatalf("method = %s, want %s", r.Method, http.MethodPost)
-		}
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(body) != `{"flag_keys_to_evaluate":["example"]}` {
-			t.Fatalf("body = %s", string(body))
-		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"featureFlags":{"example":true}}`))
-	}))
-	defer server.Close()
-
-	resp, err := postFlagsWithRetry(server.URL, []byte(`{"flag_keys_to_evaluate":["example"]}`), "")
+// flagTestClient registers an SDK client for testID that talks to handler.
+func flagTestClient(t *testing.T, testID string, handler http.HandlerFunc) {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	state := newAdapterState()
+	client, err := posthog.NewWithConfig("phc_test", newClientConfig(state, testID, server.URL))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
-
-	if requests != 2 {
-		t.Fatalf("requests = %d, want 2", requests)
-	}
+	state.client = client
+	statesMu.Lock()
+	states[testID] = state
+	statesMu.Unlock()
+	t.Cleanup(func() {
+		forgetState(state, testID)
+		client.Close()
+		server.Close()
+	})
 }
 
-func TestPostFlagsWithRetryStopsAfterRetryableFailures(t *testing.T) {
-	requests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		w.WriteHeader(http.StatusGatewayTimeout)
-	}))
-	defer server.Close()
+func requestFlag(t *testing.T, handler http.HandlerFunc, testID string) (int, map[string]interface{}) {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	body := strings.NewReader(`{"key":"example","distinct_id":"user_1","force_remote":true}`)
+	handler(recorder, httptest.NewRequest(http.MethodPost, "/get_feature_flag?test_id="+testID, body))
+	var response map[string]interface{}
+	if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil {
+		t.Fatal(err)
+	}
+	return recorder.Code, response
+}
 
-	resp, err := postFlagsWithRetry(server.URL, []byte(`{}`), "")
-	if err == nil {
-		if resp != nil {
-			resp.Body.Close()
+func TestFeatureFlagHandlersReadTheFlagThroughTheSDK(t *testing.T) {
+	const testID = "t-flags"
+	var mu sync.Mutex
+	var flagRequests []string
+	flagTestClient(t, testID, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/flags/" {
+			_, _ = w.Write([]byte(`{}`))
+			return
 		}
-		t.Fatal("expected error")
-	}
+		mu.Lock()
+		flagRequests = append(flagRequests, r.URL.RawQuery+" "+r.Header.Get(testIDHeader))
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"flags":{"example":{"key":"example","value":{"columns":2}}}}`))
+	})
 
-	if requests != 2 {
-		t.Fatalf("requests = %d, want 2", requests)
+	if status, got := requestFlag(t, featureFlagHandler, testID); status != http.StatusOK || got["value"] != true {
+		t.Errorf("flag = %d %v, want value true", status, got)
+	}
+	want := map[string]interface{}{"columns": float64(2)}
+	if status, got := requestFlag(t, featureFlagPayloadHandler, testID); status != http.StatusOK || !reflect.DeepEqual(got["value"], want) {
+		t.Errorf("payload = %d %v, want value %v", status, got, want)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"v=4 " + testID, "v=4 " + testID}; !reflect.DeepEqual(flagRequests, want) {
+		t.Errorf("flag requests = %v, want %v", flagRequests, want)
 	}
 }
 
-func TestPostFlagsWithRetryDoesNotRetryNonRetryableStatus(t *testing.T) {
-	requests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
+func TestFeatureFlagHandlerReportsAFailedRequest(t *testing.T) {
+	const testID = "t-flags-error"
+	flagTestClient(t, testID, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
-	}))
-	defer server.Close()
-
-	resp, err := postFlagsWithRetry(server.URL, []byte(`{}`), "")
-	if err == nil {
-		if resp != nil {
-			resp.Body.Close()
-		}
-		t.Fatal("expected error")
-	}
-
-	if requests != 1 {
-		t.Fatalf("requests = %d, want 1", requests)
+	})
+	if status, got := requestFlag(t, featureFlagHandler, testID); status != http.StatusInternalServerError || got["error"] == nil {
+		t.Errorf("response = %d %v, want an error with status 500", status, got)
 	}
 }
 
@@ -308,7 +301,7 @@ func TestHealthDeclaresDiagnosticCapabilities(t *testing.T) {
 	for _, c := range health.Capabilities {
 		have[c] = true
 	}
-	for _, want := range []string{"reported_drops", "log_capture", "generated_payloads", "property_layers", "fail_open"} {
+	for _, want := range []string{"reported_drops", "log_capture", "generated_payloads", "property_layers", "fail_open", "flags_response_v4", "feature_flag_payloads"} {
 		if !have[want] {
 			t.Errorf("capability %q missing from %v", want, health.Capabilities)
 		}
@@ -455,7 +448,7 @@ func TestResetKeepsTestIDRegisteredUntilOldClientCloses(t *testing.T) {
 }
 
 func TestOutboundRequestsCarryTestIDHeader(t *testing.T) {
-	headers := make(chan string, 2)
+	headers := make(chan string, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		headers <- r.Header.Get(testIDHeader)
 		w.WriteHeader(http.StatusOK)
@@ -474,15 +467,8 @@ func TestOutboundRequestsCarryTestIDHeader(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	resp, err = postFlagsWithRetry(server.URL, []byte(`{}`), "t-flags")
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-
-	got := []string{<-headers, <-headers}
-	if want := []string{"t-capture", "t-flags"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("%s headers = %v, want %v", testIDHeader, got, want)
+	if got := <-headers; got != "t-capture" {
+		t.Fatalf("%s header = %q, want %q", testIDHeader, got, "t-capture")
 	}
 }
 

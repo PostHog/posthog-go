@@ -899,6 +899,7 @@ type FlagDetail struct {
 	Reason *FlagReason `json:"reason"`
 	Metadata FlagMetadata `json:"metadata"`
 	Failed *bool `json:"failed,omitempty"`
+
 }
 
 func NewFlagDetail(key string, value interface{}, payload json.RawMessage) FlagDetail
@@ -953,7 +954,7 @@ type FlagsRequestData struct {
 	Groups Groups `json:"groups"`
 	PersonProperties Properties `json:"person_properties"`
 	GroupProperties map[string]Properties `json:"group_properties"`
-	DisableGeoIP bool `json:"geoip_disable,omitempty"`
+	DisableGeoIP bool `json:"geoip_disable"`
 	FlagKeysToEvaluate []string `json:"flag_keys_to_evaluate,omitempty"`
 	PersonPropertyKeysKnownAbsent []string `json:"person_property_keys_known_absent,omitempty"`
 	GroupPropertyKeysKnownAbsent map[string][]string `json:"group_property_keys_known_absent,omitempty"`
@@ -966,6 +967,7 @@ type FlagsResponse struct {
 
 	FeatureFlags map[string]interface{} `json:"featureFlags"`
 	FeatureFlagPayloads map[string]json.RawMessage `json:"featureFlagPayloads"`
+
 }
 
 func (r *FlagsResponse) UnmarshalJSON(data []byte) error
