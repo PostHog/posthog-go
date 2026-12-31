@@ -1060,6 +1060,7 @@ func (e *InconclusiveMatchError) Error() string
 
 type IsEnabledOptions struct {
 	SendFeatureFlagEvents *bool
+	DefaultValue *bool
 }
 
 type Logger interface {

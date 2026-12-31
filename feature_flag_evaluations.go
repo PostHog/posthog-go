@@ -58,6 +58,16 @@ type IsEnabledOptions struct {
 	// read that sends events still reports the flag. The flag still counts as
 	// accessed for OnlyAccessed.
 	SendFeatureFlagEvents *bool
+	// DefaultValue is returned when the snapshot holds no value for the key:
+	// the flags were never loaded, the /flags request failed, the server could
+	// not evaluate the flag, or no flag with that key exists. Nil keeps the
+	// historical false. A flag that has a value always wins over it.
+	DefaultValue *bool
+}
+
+// defaultValue reports the caller-supplied default, or false when none was given.
+func (o IsEnabledOptions) defaultValue() bool {
+	return o.DefaultValue != nil && *o.DefaultValue
 }
 
 // GetFlagOptions are the per-read options of
@@ -109,7 +119,8 @@ type featureFlagEvaluationsHost struct {
 }
 
 // IsEnabled reports whether the flag is enabled for this snapshot's user.
-// Unknown flags return false. The first call for a given key fires
+// Unknown flags return false; use IsEnabledWithOptions to choose a different
+// default for a flag with no value. The first call for a given key fires
 // $feature_flag_called with full evaluation metadata; subsequent calls with
 // the same response are deduped against the client's per-distinct_id cache.
 func (e *FeatureFlagEvaluations) IsEnabled(key string) bool {
@@ -117,19 +128,21 @@ func (e *FeatureFlagEvaluations) IsEnabled(key string) bool {
 }
 
 // IsEnabledWithOptions is IsEnabled with per-read options. Use it to read a
-// flag without sending $feature_flag_called:
+// flag without sending $feature_flag_called, or to choose what a flag with no
+// value resolves to:
 //
 //	flags.IsEnabledWithOptions("new-dashboard", posthog.IsEnabledOptions{
 //		SendFeatureFlagEvents: posthog.Ptr(false),
+//		DefaultValue:          posthog.Ptr(true),
 //	})
 func (e *FeatureFlagEvaluations) IsEnabledWithOptions(key string, options IsEnabledOptions) bool {
 	if e == nil {
-		return false
+		return options.defaultValue()
 	}
 	flag, ok := e.flags[key]
 	e.recordAccess(key, options.SendFeatureFlagEvents)
 	if !ok {
-		return false
+		return options.defaultValue()
 	}
 	return flag.Enabled
 }

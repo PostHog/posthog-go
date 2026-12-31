@@ -184,3 +184,76 @@ func TestSnapshotReadOptions_FilteredSnapshotInheritsReportedKeysOnly(t *testing
 		t.Errorf("expected child reads to leave the parent's reported keys untouched, got %v", hostCalls)
 	}
 }
+
+func TestSnapshotReadOptions_MissingKeyResolvesToDefaultValue(t *testing.T) {
+	t.Parallel()
+	_, _, snap := readOptionsSnapshot(t)
+
+	for _, defaultValue := range []bool{false, true} {
+		options := IsEnabledOptions{SendFeatureFlagEvents: Ptr(false), DefaultValue: Ptr(defaultValue)}
+		if got := snap.IsEnabledWithOptions("missing", options); got != defaultValue {
+			t.Errorf("expected a missing flag to resolve to the %v default, got %v", defaultValue, got)
+		}
+	}
+}
+
+func TestSnapshotReadOptions_FlagValueWinsOverDefaultValue(t *testing.T) {
+	t.Parallel()
+	_, _, snap := readOptionsSnapshot(t)
+
+	silent := func(defaultValue bool) IsEnabledOptions {
+		return IsEnabledOptions{SendFeatureFlagEvents: Ptr(false), DefaultValue: Ptr(defaultValue)}
+	}
+	if snap.IsEnabledWithOptions("disabled-flag", silent(true)) {
+		t.Error("expected a flag that evaluates to false to win over a true default")
+	}
+	if !snap.IsEnabledWithOptions("multi-variate-flag", silent(false)) {
+		t.Error("expected a variant flag to win over a false default")
+	}
+	if !snap.IsEnabledWithOptions("enabled-flag", silent(false)) {
+		t.Error("expected an enabled flag to win over a false default")
+	}
+}
+
+func TestSnapshotReadOptions_FailedFlagResolvesToDefaultValue(t *testing.T) {
+	t.Parallel()
+	_, _, snap := evaluateFlagsWithFailedRecords(t)
+
+	options := IsEnabledOptions{SendFeatureFlagEvents: Ptr(false), DefaultValue: Ptr(true)}
+	if !snap.IsEnabledWithOptions("remote-only", options) {
+		t.Error("expected a flag the server could not evaluate to resolve to the default")
+	}
+	if snap.IsEnabledWithOptions("disabled", options) {
+		t.Error("expected an evaluated false flag to win over a true default")
+	}
+}
+
+func TestSnapshotReadOptions_NilSnapshotResolvesToDefaultValue(t *testing.T) {
+	t.Parallel()
+	var snap *FeatureFlagEvaluations
+
+	if !snap.IsEnabledWithOptions("any", IsEnabledOptions{DefaultValue: Ptr(true)}) {
+		t.Error("expected a nil snapshot to resolve to the caller default")
+	}
+	if snap.IsEnabledWithOptions("any", IsEnabledOptions{DefaultValue: Ptr(false)}) {
+		t.Error("expected a nil snapshot to resolve to the caller default")
+	}
+}
+
+func TestSnapshotReadOptions_DefaultValueLeavesTrackingUnchanged(t *testing.T) {
+	t.Parallel()
+	client, capture, snap := readOptionsSnapshot(t)
+
+	if !snap.IsEnabledWithOptions("enabled-flag", IsEnabledOptions{DefaultValue: Ptr(false)}) {
+		t.Error("expected enabled-flag to be enabled")
+	}
+	snap.IsEnabledWithOptions("disabled-flag", IsEnabledOptions{
+		SendFeatureFlagEvents: Ptr(false),
+		DefaultValue:          Ptr(true),
+	})
+
+	events := flagCalledEvents(t, client, capture)
+	if countFlagCalledEvents(events, "enabled-flag") != 1 || len(events) != 1 {
+		t.Fatalf("expected a default-valued read to track exactly as it does without one, got %+v", events)
+	}
+}
