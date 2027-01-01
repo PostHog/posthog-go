@@ -19,8 +19,8 @@ import (
 	"github.com/posthog/posthog-go/v2"
 )
 
-func withProperty(ctx context.Context, key string, value any) context.Context {
-	return posthog.WithRequestContext(ctx, posthog.RequestContext{Properties: posthog.NewProperties().Set(key, value)})
+func withProperties(ctx context.Context, properties posthog.Properties) context.Context {
+	return posthog.WithRequestContext(ctx, posthog.RequestContext{Properties: properties})
 }
 
 var (

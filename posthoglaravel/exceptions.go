@@ -40,11 +40,16 @@ type exceptionCapture struct {
 // until the response shows whether it escaped the request's code.
 func (c *exceptionCapture) report(ctx context.Context, err error) {
 	defer recoverCapture(ctx)
-	if c.takeJob(err) || !serviceOf(ctx).Sends() {
+	state := stateOf(ctx)
+	// Laravel reports a failed job after its attempt, so a report from a request
+	// or an attempt is another failure, even with an equal error.
+	if state == nil && !inAttempt(ctx) && c.takeJob(err) {
+		return
+	}
+	if !serviceOf(ctx).Sends() {
 		return
 	}
 
-	state := stateOf(ctx)
 	mechanism := &posthog.ExceptionMechanism{Type: mechanismGeneric}
 	var location string
 	if state != nil {
@@ -91,6 +96,14 @@ func (c *exceptionCapture) jobFailed(ctx context.Context, failed queue.JobFailed
 	exception := newException(failed.Err, mechanism, sourceJob, "")
 	_ = From(withAnyContext(ctx)).Enqueue(exception)
 	return nil
+}
+
+// inAttempt reports whether ctx belongs to a running job, which only
+// queue.AttemptOf's panic tells.
+func inAttempt(ctx context.Context) (running bool) {
+	defer func() { running = recover() == nil }()
+	queue.AttemptOf(ctx)
+	return true
 }
 
 func (c *exceptionCapture) takeJob(err error) bool {

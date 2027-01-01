@@ -50,7 +50,7 @@ func (s *requestState) context(ctx context.Context) context.Context {
 
 // requestMiddleware is global middleware that runs each request with a PostHog
 // request context. A context that outer code already attached wins over the
-// request's headers.
+// request's headers, except for its URL, path, and IP address.
 type requestMiddleware struct {
 	cfg Config
 }
@@ -73,16 +73,8 @@ func (m requestMiddleware) Handle(r *web.Request, next web.Next) *web.Response {
 
 func (m requestMiddleware) requestContext(r *web.Request) (requestContext posthog.RequestContext, anonymousID string) {
 	requestContext = posthog.ExtractRequestContext(r.Request, m.cfg.TracingHeaders)
-	// The raw path may hold a token, so only the route's pattern is sent. The
-	// peer address may be a proxy's, which Laravel resolves.
-	for _, key := range []string{"$current_url", "$request_path", "$ip"} {
-		delete(requestContext.Properties, key)
-	}
 	if userAgent := []rune(strings.TrimSpace(r.UserAgent())); len(userAgent) > 0 {
 		requestContext.Properties.Set("$raw_user_agent", string(userAgent[:min(len(userAgent), maxUserAgentLength)]))
-	}
-	if ip := net.ParseIP(r.IP()); m.cfg.CaptureIP && ip != nil && !ip.IsUnspecified() {
-		requestContext.Properties.Set("$ip", ip.String())
 	}
 	if m.cfg.Groups != nil {
 		if groups := m.cfg.Groups(r); len(groups) > 0 {
@@ -107,6 +99,16 @@ func (m requestMiddleware) requestContext(r *web.Request) (requestContext postho
 		merged, _ := posthog.RequestContextFromContext(posthog.WithRequestContext(
 			posthog.WithFreshRequestContext(context.Background(), requestContext), outer))
 		requestContext = merged
+	}
+
+	// After the merge, because posthog.NewRequestContextMiddleware around the
+	// application sets these too. The raw path may hold a token, so only the
+	// route's pattern is sent, and Laravel knows the address behind a proxy.
+	for _, key := range []string{"$current_url", "$request_path", "$ip"} {
+		delete(requestContext.Properties, key)
+	}
+	if ip := net.ParseIP(r.IP()); m.cfg.CaptureIP && ip != nil && !ip.IsUnspecified() {
+		requestContext.Properties.Set("$ip", ip.String())
 	}
 	return requestContext, anonymousID
 }

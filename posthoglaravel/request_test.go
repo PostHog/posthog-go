@@ -1,6 +1,7 @@
 package posthoglaravel_test
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"testing"
@@ -59,6 +60,22 @@ func TestARequestWithoutAnIdentityIsPersonless(t *testing.T) {
 	require.NotEmpty(t, event.DistinctID)
 	require.Equal(t, false, event.Options["process_person_profile"])
 	require.NotContains(t, event.Properties, "$ip")
+}
+
+func TestAnOuterContextWinsExceptForTheRawPathAndIP(t *testing.T) {
+	client, events := newApp(t, map[string]string{"POSTHOG_CAPTURE_IP": "false"})
+	client.WithHeader("X-PostHog-Distinct-Id", "visitor").WithContext(func(ctx context.Context) context.Context {
+		return posthog.WithRequestContext(ctx, posthog.RequestContext{DistinctId: "outer", Properties: posthog.NewProperties().
+			Set("$current_url", "https://shop.test/hooks/secret").Set("$request_path", "/hooks/secret").
+			Set("$ip", "203.0.113.9").Set("tenant", "acme")})
+	}).Get("/hooks/secret").AssertOK()
+
+	event := only(t, events.Captured("hook received"))
+	require.Equal(t, "outer", event.DistinctID)
+	require.Equal(t, "acme", event.Properties["tenant"])
+	for _, key := range []string{"$current_url", "$request_path", "$ip"} {
+		require.NotContains(t, event.Properties, key)
+	}
 }
 
 func TestTheGroupResolverAddsGroups(t *testing.T) {

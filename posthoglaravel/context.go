@@ -32,23 +32,37 @@ type carriedContext struct {
 	AnonymousID string             `json:"anonymous_distinct_id,omitempty"`
 }
 
-// MarshalJSON drops properties and options that JSON can't hold, which would
-// otherwise stop Laravel from dispatching the job.
+// MarshalJSON drops the properties and options that JSON can't hold, which
+// would otherwise stop Laravel from dispatching the job.
 func (c carriedContext) MarshalJSON() ([]byte, error) {
 	type plain carriedContext
 	data, err := json.Marshal(plain(c))
 	if err != nil {
-		c.Properties, c.Options = nil, nil
+		c.Properties, c.Options = encodable(c.Properties), encodable(c.Options)
 		data, err = json.Marshal(plain(c))
 	}
 	return data, err
 }
 
+func encodable[M ~map[string]any](values M) M {
+	kept := M{}
+	for key, value := range values {
+		if _, err := json.Marshal(value); err == nil {
+			kept[key] = value
+		}
+	}
+	return kept
+}
+
 // attach returns ctx with requestContext in place of any it had, for captures
-// made with it and for the jobs it dispatches.
+// made with it and for the jobs it dispatches. While PostHog is disabled, the
+// jobs' payloads don't carry it.
 func attach(ctx context.Context, requestContext posthog.RequestContext, anonymousID string) context.Context {
 	ctx = posthog.WithFreshRequestContext(ctx, requestContext)
 	ctx = context.WithValue(ctx, anonymousKey{}, anonymousID)
+	if !serviceOf(ctx).Sends() {
+		return ctx
+	}
 
 	carried := carriedContext{
 		DistinctID:  requestContext.DistinctId,

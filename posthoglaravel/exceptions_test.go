@@ -11,9 +11,11 @@ import (
 	"github.com/stretchr/testify/require"
 	laravel "go.laravel.com"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/queue"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	"github.com/posthog/posthog-go/posthoglaravel/v2/posthoglaraveltest"
+	"github.com/posthog/posthog-go/v2"
 )
 
 func TestAFailureThatEscapesIsUnhandled(t *testing.T) {
@@ -209,9 +211,64 @@ func TestAJobThatFailsInlineIsTheRequestsFailure(t *testing.T) {
 	require.Equal(t, "laravel.reportable", event.Properties["$exception_source"])
 }
 
-func TestAnUnencodablePropertyDoesntStopAJob(t *testing.T) {
-	client, _, _ := newQueueApp(t, nil)
-	client.WithContext(func(ctx context.Context) context.Context {
-		return withProperty(ctx, "bad", make(chan int))
-	}).Get("/dispatch").AssertOK()
+func TestAnUnencodablePropertyDoesntStopAJobOrItsPersonlessOption(t *testing.T) {
+	jobs := &memoryQueue{}
+	client := laraveltest.New(t, options(), withQueue(jobs), withEnv(map[string]string{"QUEUE_CONNECTION": "memory", "POSTHOG_COOKIE_FALLBACK": "true"}))
+	events := posthoglaraveltest.New(t, client)
+	client.WithHeader("Cookie", "ph_phc_test_posthog="+jsCookie("anon-1", "anonymous", "s-1")).
+		WithContext(func(ctx context.Context) context.Context {
+			return withProperties(ctx, posthog.NewProperties().Set("bad", make(chan int)).Set("good", "kept"))
+		}).Get("/dispatch").AssertOK()
+	work(client)
+
+	event := only(t, events.Captured("order shipped"))
+	require.Equal(t, "anon-1", event.DistinctID)
+	require.Equal(t, false, event.Options["process_person_profile"])
+	require.Equal(t, "kept", event.Properties["good"])
+}
+
+func TestJobsCarryNoContextWhilePostHogIsDisabled(t *testing.T) {
+	jobs := &memoryQueue{}
+	client := laraveltest.New(t, options(), withQueue(jobs), withEnv(map[string]string{"QUEUE_CONNECTION": "memory", "POSTHOG_ENABLED": "false"}))
+	client.ActingAs(&User{ID: "user-42"}).WithHeader("X-PostHog-Session-Id", "s-1").Get("/dispatch").AssertOK()
+
+	require.Len(t, jobs.payloads, 1)
+	require.NotContains(t, string(jobs.payloads[0]), "user-42")
+	require.NotContains(t, string(jobs.payloads[0]), "s-1")
+}
+
+var errShared = errors.New("the database is gone")
+
+type failShared struct{}
+
+func (failShared) Handle(context.Context) error { return errShared }
+
+type reportShared struct{}
+
+func (reportShared) Handle(ctx context.Context) error {
+	laravel.Report(ctx, errShared)
+	return nil
+}
+
+func TestAnotherJobsReportOfTheSameErrorIsItsOwnFailure(t *testing.T) {
+	jobs := &memoryQueue{}
+	client := laraveltest.New(t, options(), withQueue(jobs), withEnv(map[string]string{"QUEUE_CONNECTION": "memory"}),
+		laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+			options.Jobs = []any{failShared{}, reportShared{}}
+			// It runs between the capture of the failed job and Laravel's report.
+			options.Listeners = []laravel.Listener{laravel.Listen(func(ctx context.Context, _ queue.JobFailed) error {
+				queue.From(ctx).Attempt(ctx, reportShared{}, 1, "")
+				return nil
+			})}
+		}))
+	events := posthoglaraveltest.New(t, client)
+	_, err := queue.Dispatch(client.Context(), failShared{})
+	require.NoError(t, err)
+	work(client)
+
+	var sources []any
+	for _, event := range events.Captured("$exception") {
+		sources = append(sources, event.Properties["$exception_source"])
+	}
+	require.ElementsMatch(t, []any{"laravel.queue_job", "laravel.reportable"}, sources)
 }
