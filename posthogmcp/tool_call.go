@@ -112,7 +112,17 @@ type ToolCall struct {
 	// Response is captured as $mcp_response with credentials and media content
 	// redacted. A response too large to process is replaced by a marker. A
 	// response that is an input_required round belongs to CaptureInputRequired.
+	//
+	// When it is an MCP tool result, its size is captured as $mcp_response_bytes
+	// on $mcp_tool_call: the UTF-8 bytes of its content and structuredContent as
+	// JSON, before redaction. Pass the tool's own result, without anything added
+	// for delivery, such as a conversation handle.
 	Response any
+	// OmitResponse keeps Response out of the event, for a server that does not
+	// capture responses. Its size is still captured, rounded up to the next
+	// multiple of 1,024 bytes. Remove $mcp_response_bytes in BeforeSend to keep
+	// it out too, or leave Response empty so that it is not measured.
+	OmitResponse bool
 
 	// InputResponses is the request's inputResponses as the client sent them,
 	// when the call is a retry that answers an input_required round: an MCP

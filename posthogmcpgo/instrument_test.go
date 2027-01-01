@@ -193,6 +193,7 @@ func TestInstrumentCapturesToolCallEndToEnd(t *testing.T) {
 		"$mcp_protocol_version": "2025-11-25",
 		"$mcp_resource_name": "weather",
 		"$mcp_response": {"content": [{"type": "text", "text": "Sunny, 22C"}]},
+		"$mcp_response_bytes": 49,
 		"$mcp_session_source": "generated",
 		"$mcp_server_name": "weather-server",
 		"$mcp_server_version": "1.2.3",
@@ -571,7 +572,7 @@ func (c marshalCounter) MarshalJSON() ([]byte, error) {
 	return []byte(`"counted"`), nil
 }
 
-func TestInstrumentSkipsSerializingTheResultWhenResponsesAreOff(t *testing.T) {
+func TestInstrumentOnlyMeasuresTheResultWhenResponsesAreOff(t *testing.T) {
 	for _, test := range []struct {
 		name         string
 		captured     bool
@@ -594,7 +595,10 @@ func TestInstrumentSkipsSerializingTheResultWhenResponsesAreOff(t *testing.T) {
 			require.NoError(t, err)
 
 			assert.Equal(t, test.wantResponse, queue.onlyToolCall(t)["$mcp_response"] != nil)
-			assert.Equal(t, test.wantResponse, serializations.Load() > clientSerializations)
+			// Measuring takes one more, which is all a response that is off costs.
+			const measured = clientSerializations + 1
+			assert.Equal(t, test.wantResponse, serializations.Load() > measured)
+			assert.GreaterOrEqual(t, serializations.Load(), int32(measured))
 		})
 	}
 }

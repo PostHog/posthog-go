@@ -33,6 +33,13 @@ posthogmcpsdk.Instrument(server, posthogmcp.New(client), posthogmcpsdk.WithServe
   with their error type, as `Tool <name> returned an error`.
   The text of an `IsError` result, including the ones go-sdk builds from a typed handler's error or a failed validation, is also part of `$mcp_response`, so
   turn responses off as well.
+- The size of the result as `$mcp_response_bytes`: the UTF-8 bytes of its
+  `content` and `structuredContent` as JSON, before redaction and truncation,
+  and without the conversation handle. A call that ends in an error instead of a
+  result has no size. With `WithCaptureResponses(false)` the size is still sent,
+  rounded up to the next multiple of 1,024 bytes. Remove the property in the
+  client's `BeforeSend` to keep it out. That removes the number, not the work of
+  measuring it.
 - The session as `$session_id`, always set, and what chose it as
   `$mcp_session_source`. A client conversation id, described below, comes
   first, then a conversation handle. Next, a transport session ID (streamable HTTP) becomes

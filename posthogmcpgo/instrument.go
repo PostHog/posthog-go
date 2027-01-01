@@ -428,8 +428,9 @@ func (in *instrumentation) captureCall(
 		call.Parameters = capturedParameters(req.Params.Name, raw, arguments, info.injected)
 	}
 	// mcp-go answers a handler error alone and drops the result.
-	if in.captureResponses && result != nil && handlerErr == nil {
+	if result != nil && handlerErr == nil {
 		call.Response = capturedResponse(result)
+		call.OmitResponse = !in.captureResponses
 	}
 	call.InputResponses = inputResponses(ctx, req)
 	if in.captureModel {

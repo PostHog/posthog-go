@@ -30,6 +30,7 @@ type preparedToolCall struct {
 	propertyProfileOptOut bool
 	parameters            any
 	response              any
+	responseBytes         int
 	inputResponses        map[string]any
 	clientCapabilities    []string
 	round                 bool
@@ -122,7 +123,7 @@ func prepareToolCall(call ToolCall, captureErrorMessages bool) (preparedToolCall
 	if err != nil {
 		return preparedToolCall{}, err
 	}
-	prepared.response, prepared.round, err = prepareResponse(call.Response)
+	prepared.response, prepared.responseBytes, prepared.round, err = prepareResponse(call.Response, call.OmitResponse)
 	if err != nil {
 		return preparedToolCall{}, err
 	}
@@ -230,15 +231,33 @@ func prepareParameters(value any) (any, error) {
 	return truncateValue(sanitizeCapturedValue(normalized)), nil
 }
 
-// prepareResponse also reports whether value is an input_required round, which
-// is no response, so nothing of it is kept.
-func prepareResponse(value any) (response any, round bool, err error) {
+// prepareResponse returns what is captured of value and its size, 0 when it has
+// none. With omit it keeps only the size, rounded up. It also reports whether
+// value is an input_required round, which is no response, so nothing of it is kept.
+func prepareResponse(value any, omit bool) (response any, size int, round bool, err error) {
 	if value == nil {
-		return nil, false, nil
+		return nil, 0, false, nil
 	}
 	if isRoundResult(value) {
-		return nil, true, nil
+		return nil, 0, true, nil
 	}
+	result := readToolResult(value)
+	if result.isRound() {
+		return nil, 0, true, nil
+	}
+	size = result.size()
+	if omit {
+		return nil, roundedUp(size), false, nil
+	}
+	response, round, err = captureResponse(value)
+	if round {
+		size = 0
+	}
+	return response, size, round, err
+}
+
+// captureResponse is prepareResponse for a response that is captured.
+func captureResponse(value any) (response any, round bool, err error) {
 	data, err := encodePayload(redactMediaBeforeNormalize(value))
 	if err != nil {
 		return nil, false, packageError("normalize Response", err)
@@ -335,6 +354,9 @@ func (p preparedToolCall) baseProperties() posthog.Properties {
 	}
 	if p.response != nil {
 		properties[propertyResponse] = p.response
+	}
+	if p.responseBytes > 0 {
+		properties[propertyResponseBytes] = p.responseBytes
 	}
 	p.setInputResponses(properties)
 	if p.call.IsError {
