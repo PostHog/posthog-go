@@ -195,7 +195,7 @@ func inApp(file, function string) bool {
 	if end := strings.IndexAny(function, "./"); end >= 0 {
 		root = function[:end]
 	}
-	if slices.Contains(libraryRoots, root) || strings.HasPrefix(function, "go.laravel.com") || strings.HasPrefix(function, "github.com/posthog/posthog-go/posthoglaravel/v2.") {
+	if slices.Contains(libraryRoots, root) || strings.HasPrefix(function, "go.laravel.com") || strings.HasPrefix(function, "github.com/posthog/posthog-go/laravel/v2.") {
 		return false
 	}
 	return posthog.SimpleInAppDecider(runtime.Frame{File: file, Function: function})

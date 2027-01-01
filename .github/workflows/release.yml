@@ -165,7 +165,7 @@ jobs:
         env:
           NEW_VERSION: ${{ steps.apply-changesets.outputs.new-version }}
         run: |
-          for MODULE in otel posthogmcpsdk posthogmcpgo posthoglaravel; do
+          for MODULE in otel posthogmcpsdk posthogmcpgo laravel; do
             (cd "$MODULE" && go mod edit "-require=github.com/posthog/posthog-go/v2@v${NEW_VERSION}")
           done
 
@@ -237,7 +237,7 @@ jobs:
           ROOT_VERSION: ${{ steps.apply-changesets.outputs.new-version }}
           RELEASE_COMMIT: ${{ steps.commit-version-bump.outputs.commit-hash }}
         run: |
-          for TAG in "otel/v${ROOT_VERSION}" "posthogmcpsdk/v${ROOT_VERSION}" "posthogmcpgo/v${ROOT_VERSION}" "posthoglaravel/v${ROOT_VERSION}"; do
+          for TAG in "otel/v${ROOT_VERSION}" "posthogmcpsdk/v${ROOT_VERSION}" "posthogmcpgo/v${ROOT_VERSION}" "laravel/v${ROOT_VERSION}"; do
             EXISTING_SHA=$(git ls-remote origin "refs/tags/${TAG}" | cut -f1)
             if [ -n "$EXISTING_SHA" ]; then
               if [ "$EXISTING_SHA" != "$RELEASE_COMMIT" ]; then

@@ -7,8 +7,10 @@ It needs Go 1.27 and Laravel for Go v0.7.0 or later. Laravel for Go is in 0.x an
 ## Installation
 
 ```bash
-go get github.com/posthog/posthog-go/posthoglaravel/v2
+go get github.com/posthog/posthog-go/laravel/v2
 ```
+
+The package is named `posthoglaravel`, so it doesn't clash with Laravel's own `laravel`.
 
 List the package in `bootstrap/app.go`, and append `IdentifyUser` after `auth.Session`:
 

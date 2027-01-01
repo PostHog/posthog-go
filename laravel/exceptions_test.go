@@ -14,8 +14,8 @@ import (
 	"go.laravel.com/queue"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
-	"github.com/posthog/posthog-go/posthoglaravel/v2"
-	"github.com/posthog/posthog-go/posthoglaravel/v2/posthoglaraveltest"
+	"github.com/posthog/posthog-go/laravel/v2"
+	"github.com/posthog/posthog-go/laravel/v2/posthoglaraveltest"
 	"github.com/posthog/posthog-go/v2"
 )
 

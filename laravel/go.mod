@@ -1,4 +1,4 @@
-module github.com/posthog/posthog-go/posthoglaravel/v2
+module github.com/posthog/posthog-go/laravel/v2
 
 go 1.27
 

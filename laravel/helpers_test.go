@@ -24,8 +24,8 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
-	"github.com/posthog/posthog-go/posthoglaravel/v2"
-	"github.com/posthog/posthog-go/posthoglaravel/v2/posthoglaraveltest"
+	"github.com/posthog/posthog-go/laravel/v2"
+	"github.com/posthog/posthog-go/laravel/v2/posthoglaraveltest"
 	"github.com/posthog/posthog-go/v2"
 )
 

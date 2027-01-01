@@ -23,7 +23,7 @@ import (
 
 	laravel "go.laravel.com"
 
-	"github.com/posthog/posthog-go/posthoglaravel/v2/internal/service"
+	"github.com/posthog/posthog-go/laravel/v2/internal/service"
 	"github.com/posthog/posthog-go/v2"
 )
 

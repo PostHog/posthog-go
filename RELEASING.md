@@ -22,9 +22,9 @@ The repository ships five Go modules that share one release version:
 | `github.com/posthog/posthog-go/otel/v2` | `otel/vX.Y.Z` |
 | `github.com/posthog/posthog-go/posthogmcpsdk/v2` | `posthogmcpsdk/vX.Y.Z` |
 | `github.com/posthog/posthog-go/posthogmcpgo/v2` | `posthogmcpgo/vX.Y.Z` |
-| `github.com/posthog/posthog-go/posthoglaravel/v2` | `posthoglaravel/vX.Y.Z` |
+| `github.com/posthog/posthog-go/laravel/v2` | `laravel/vX.Y.Z` |
 
-`otel`, `posthogmcpsdk`, and `posthoglaravel` import the core SDK, so they move in lockstep with `posthog-go`, major version included. Go encodes the major in the import path, so each module's `/vN` suffix must match the core major: a tag for 2.0.0 or later on a `go.mod` without that suffix publishes a version Go refuses to resolve. See [`posthogmcpsdk/README.md`](posthogmcpsdk/README.md) for how CI checks a nested module against the core release it requires.
+`otel`, `posthogmcpsdk`, and `laravel` import the core SDK, so they move in lockstep with `posthog-go`, major version included. Go encodes the major in the import path, so each module's `/vN` suffix must match the core major: a tag for 2.0.0 or later on a `go.mod` without that suffix publishes a version Go refuses to resolve. See [`posthogmcpsdk/README.md`](posthogmcpsdk/README.md) for how CI checks a nested module against the core release it requires.
 
 ### 2. Merge the Pull Request
 
@@ -50,7 +50,7 @@ Changesets determines the next version from the committed changeset files:
 - **minor**: backwards-compatible features
 - **major**: breaking changes
 
-The core SDK, `otel`, `posthogmcpsdk`, `posthogmcpgo`, and `posthoglaravel` share a release version. During release preparation, the workflow updates `otel/go.mod`, `posthogmcpsdk/go.mod`, `posthogmcpgo/go.mod`, and `posthoglaravel/go.mod` to require that core version. This is a minimum requirement: consumers can still select a newer core version. These dependency updates are included in the automated version-bump commit.
+The core SDK, `otel`, `posthogmcpsdk`, `posthogmcpgo`, and `laravel` share a release version. During release preparation, the workflow updates `otel/go.mod`, `posthogmcpsdk/go.mod`, `posthogmcpgo/go.mod`, and `laravel/go.mod` to require that core version. This is a minimum requirement: consumers can still select a newer core version. These dependency updates are included in the automated version-bump commit.
 
 ## Troubleshooting
 

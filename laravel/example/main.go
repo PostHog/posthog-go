@@ -1,6 +1,6 @@
 // Command example is a small Laravel for Go application with PostHog.
 //
-// Run it from posthoglaravel/example:
+// Run it from laravel/example:
 //
 //	export APP_ENV=local POSTHOG_PROJECT_TOKEN=phc_...
 //	export APP_KEY=$(go run . key:generate --show)
@@ -38,7 +38,7 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
-	"github.com/posthog/posthog-go/posthoglaravel/v2"
+	"github.com/posthog/posthog-go/laravel/v2"
 	"github.com/posthog/posthog-go/v2"
 )
 

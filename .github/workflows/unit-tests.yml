@@ -163,14 +163,14 @@ jobs:
           go-version: ${{ matrix.go-version }}
 
       - name: Build, vet, and test
-        working-directory: posthoglaravel
+        working-directory: laravel
         run: |
           go build ./...
           go vet ./...
           go test -race -count=1 -timeout=5m ./...
 
       - name: Build and vet against the pinned posthog-go
-        run: bin/build-against-pinned-core posthoglaravel
+        run: bin/build-against-pinned-core laravel
 
   public-api:
     name: Public API

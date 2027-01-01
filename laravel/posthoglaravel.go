@@ -10,7 +10,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/web"
 
-	"github.com/posthog/posthog-go/posthoglaravel/v2/internal/service"
+	"github.com/posthog/posthog-go/laravel/v2/internal/service"
 	"github.com/posthog/posthog-go/v2"
 )
 

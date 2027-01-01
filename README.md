@@ -15,7 +15,7 @@ Upgrading from posthog-go 1.x.x? Read the [posthog-go 2.0.0 migration guide](doc
 
 ## Laravel for Go
 
-The [`posthoglaravel`](posthoglaravel) module adds PostHog to
+The [`laravel`](laravel) module adds PostHog to
 [Laravel for Go](https://laravel.com/go) applications: request context, exception
 capture, feature flags, and queued job context. It is a separate Go module, so the
 core SDK stays free of Laravel dependencies.

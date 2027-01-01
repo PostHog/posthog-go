@@ -130,4 +130,4 @@ Optional integrations live in separate Go modules in this repository, so they do
 
 - **OpenTelemetry (`github.com/posthog/posthog-go/otel/v2`).** Exports AI spans (`SpanProcessor`, `Exporter`) and attaches PostHog context IDs to application spans (`ContextSpanProcessor`, `NewRequestContextMiddleware`).
 - **MCP analytics (`github.com/posthog/posthog-go/v2/posthogmcp`, `posthogmcpsdk/v2`, `posthogmcpgo/v2`).** Instruments Model Context Protocol tool calls and server events.
-- **Laravel for Go (`github.com/posthog/posthog-go/posthoglaravel/v2`).** Adds request context, exception capture, feature flags, and queued job context to [Laravel for Go](https://laravel.com/go) applications. See its [README](../posthoglaravel/README.md).
+- **Laravel for Go (`github.com/posthog/posthog-go/laravel/v2`).** Adds request context, exception capture, feature flags, and queued job context to [Laravel for Go](https://laravel.com/go) applications. See its [README](../laravel/README.md).

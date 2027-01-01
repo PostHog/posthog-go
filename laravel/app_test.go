@@ -15,7 +15,7 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/web"
 
-	"github.com/posthog/posthog-go/posthoglaravel/v2"
+	"github.com/posthog/posthog-go/laravel/v2"
 	"github.com/posthog/posthog-go/v2"
 )
 
