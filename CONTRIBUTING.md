@@ -25,12 +25,13 @@ make test
 
 ## Nested modules
 
-Root `go test ./...` and Makefile checks do not enter the separate `otel/`, `posthogmcpsdk/`, and `posthogmcpgo/` modules. For changes affecting any of them, use its `go.mod` toolchain requirement and run the module-specific checks from the repository root:
+Root `go test ./...` and Makefile checks do not enter the separate `otel/`, `posthogmcpsdk/`, `posthogmcpgo/`, and `laravel/` modules. For changes affecting any of them, use its `go.mod` toolchain requirement and run the module-specific checks from the repository root:
 
 ```bash
 (cd otel && go build ./... && go vet ./... && go test -race -count=1 -timeout=5m ./...)
 (cd posthogmcpsdk && go build ./... && go vet ./... && go test -race -count=1 -timeout=5m ./...)
 (cd posthogmcpgo && go build ./... && go vet ./... && go test -race -count=1 -timeout=5m ./...)
+(cd laravel && go build ./... && go vet ./... && go test -race -count=1 -timeout=5m ./...)
 ```
 
 Run the checks for the affected modules; core API changes may also affect their consumers. CI tests the supported toolchain and MCP SDK versions in [.github/workflows/unit-tests.yml](.github/workflows/unit-tests.yml).
