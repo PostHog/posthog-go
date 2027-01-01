@@ -113,6 +113,7 @@ func TestConversationHandles(t *testing.T) {
 				assert.Equal(t, posthogmcp.ConversationSessionID(delivered), properties["$session_id"])
 				assert.Equal(t, delivered, properties["$mcp_conversation_id"])
 				assert.NotContains(t, jsonString(t, properties["$mcp_response"]), "conversation_id", "the response is what the tool returned")
+				assert.EqualValues(t, 49, properties["$mcp_response_bytes"], "the handle is not counted")
 			case generated:
 				assert.Regexp(t, generatedSessionID, properties["$session_id"])
 				assert.NotContains(t, properties, "$mcp_conversation_id")

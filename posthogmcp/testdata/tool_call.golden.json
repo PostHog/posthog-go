@@ -16,6 +16,7 @@
     },
     "$mcp_protocol_version": "2026-07-28",
     "$mcp_resource_name": "search_docs",
+    "$mcp_response_bytes": 44,
     "$mcp_response": {
       "content": [
         {

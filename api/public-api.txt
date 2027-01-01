@@ -2012,6 +2012,7 @@ type ToolCall struct {
 
 	Parameters any
 	Response any
+	OmitResponse bool
 
 	InputResponses any
 

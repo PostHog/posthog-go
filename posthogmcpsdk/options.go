@@ -101,7 +101,13 @@ func WithCaptureParameters(enabled bool) Option {
 // WithCaptureResponses controls capture of terminal tool results as
 // $mcp_response, and of what an input_required round asks as
 // $mcp_input_requests, which otherwise keeps only what kind of input it asks
-// for. It is enabled by default. Disabling it does not cover
+// for. It is enabled by default.
+//
+// A call's event still carries the size of its result as $mcp_response_bytes,
+// rounded up to the next multiple of 1,024 bytes. Remove that property in the
+// client's BeforeSend to keep the size out too; it is still measured.
+//
+// Disabling it does not cover
 // failures: the text of an IsError result is still sent as $mcp_error_message
 // and in a $exception event, as in the Python SDK, unless the recorder is
 // created with posthogmcp.WithCaptureErrorMessages(false).

@@ -161,6 +161,7 @@ func TestInstrumentCapturesToolCallEndToEnd(t *testing.T) {
 		"$mcp_client_version": "2.0.0",
 		"$mcp_intent": "Checking the weather before a trip",
 		"$mcp_intent_source": "context_parameter",
+		"$mcp_response_bytes": 98,
 		"$mcp_is_error": false,
 		"$mcp_parameters": {"request": {"method": "tools/call", "params": {"name": "weather", "arguments": {"city": "Melbourne"}}}},
 		"$mcp_resource_name": "weather",

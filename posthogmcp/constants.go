@@ -15,6 +15,7 @@ const (
 	propertyIsError             = "$mcp_is_error"
 	propertyParameters          = "$mcp_parameters"
 	propertyResponse            = "$mcp_response"
+	propertyResponseBytes       = "$mcp_response_bytes"
 	propertyErrorType           = "$mcp_error_type"
 	propertyErrorMessage        = "$mcp_error_message"
 	propertyIntent              = "$mcp_intent"

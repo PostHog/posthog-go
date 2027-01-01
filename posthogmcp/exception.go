@@ -12,7 +12,7 @@ import (
 // captureStage says what a $mcp_tool_call keeps: nested values are cut to depth
 // levels, and each flag keeps one optional group of properties.
 // $mcp_client_capabilities is kept unless dropCapabilities is set: it is never
-// shortened, only dropped whole.
+// shortened, only dropped whole. $mcp_response_bytes goes with it.
 type captureStage struct {
 	depth            int
 	response         bool
@@ -69,6 +69,7 @@ func (p preparedToolCall) captureAt(base posthog.Properties, stage captureStage)
 	}
 	if stage.dropCapabilities {
 		delete(properties, propertyClientCapabilities)
+		delete(properties, propertyResponseBytes)
 	}
 	applyIdentityProperties(properties, p, stage.set)
 	return posthog.Capture{
