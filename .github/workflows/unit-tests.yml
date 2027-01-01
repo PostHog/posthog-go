@@ -145,6 +145,33 @@ jobs:
       - name: Build and vet against the pinned posthog-go
         run: bin/build-against-pinned-core posthogmcpgo
 
+  laravel:
+    name: Laravel integration (Go ${{ matrix.go-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Test the minimum supported Go version from go.mod and the latest stable Go 1 release.
+        go-version: ['1.27', '1.x']
+    steps:
+      - name: Check out source code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go ${{ matrix.go-version }}
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ matrix.go-version }}
+
+      - name: Build, vet, and test
+        working-directory: posthoglaravel
+        run: |
+          go build ./...
+          go vet ./...
+          go test -race -count=1 -timeout=5m ./...
+
+      - name: Build and vet against the pinned posthog-go
+        run: bin/build-against-pinned-core posthoglaravel
+
   public-api:
     name: Public API
     runs-on: ubuntu-latest

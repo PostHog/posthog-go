@@ -125,3 +125,28 @@ jobs:
         run: |
           go mod tidy
           git diff --exit-code . || (echo "posthogmcpgo/go.mod or posthogmcpgo/go.sum are not tidy. Run \`go mod tidy\` in posthogmcpgo/ and commit the changes." && exit 1)
+
+  laravel-fmt-tidy:
+    name: Check Laravel integration formatting and go.mod
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: posthoglaravel
+    steps:
+      - name: Check out source code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: posthoglaravel/go.mod
+
+      - name: Check formatting
+        run: |
+          UNFORMATTED=$(gofmt -l .)
+          test -z "$UNFORMATTED" || (echo "Files are not formatted:" && echo "$UNFORMATTED" && echo "Run \`gofmt -w .\` in posthoglaravel/ and commit the changes." && exit 1)
+
+      - name: Check go.mod/go.sum
+        run: |
+          go mod tidy
+          git diff --exit-code . || (echo "posthoglaravel/go.mod or posthoglaravel/go.sum are not tidy. Run \`go mod tidy\` in posthoglaravel/ and commit the changes." && exit 1)

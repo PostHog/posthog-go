@@ -13,6 +13,13 @@ SDK usage examples and code snippets live in the official documentation so they 
 
 Upgrading from posthog-go 1.x.x? Read the [posthog-go 2.0.0 migration guide](docs/migration-v2.md).
 
+## Laravel for Go
+
+The [`posthoglaravel`](posthoglaravel) module adds PostHog to
+[Laravel for Go](https://laravel.com/go) applications: request context, exception
+capture, feature flags, and queued job context. It is a separate Go module, so the
+core SDK stays free of Laravel dependencies.
+
 ## AI observability
 
 The [`otel`](otel) module is an OpenTelemetry bridge that forwards AI spans
