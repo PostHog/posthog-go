@@ -88,13 +88,15 @@ func compactJSONBytes(data []byte) int {
 	return size
 }
 
+var unicodeEscape = []byte(`\u`)
+
 // escapeBytes reads the escape at the start of data and returns its length and
 // the bytes its character needs.
 func escapeBytes(data []byte) (consumed, encoded int) {
-	if len(data) < 6 || data[1] != 'u' {
-		if len(data) > 1 && data[1] == '/' {
-			return 2, 1
-		}
+	if bytes.HasPrefix(data, []byte(`\/`)) {
+		return 2, 1
+	}
+	if len(data) < 6 || !bytes.HasPrefix(data, unicodeEscape) {
 		return 2, 2
 	}
 	char := hexRune(data[2:6])
@@ -104,8 +106,9 @@ func escapeBytes(data []byte) (consumed, encoded int) {
 	case char < ' ':
 		return 6, 6
 	case utf16.IsSurrogate(char):
-		if len(data) >= 12 && data[6] == '\\' && data[7] == 'u' &&
-			utf16.DecodeRune(char, hexRune(data[8:12])) != utf8.RuneError {
+		low := data[6:]
+		if len(low) >= 6 && bytes.HasPrefix(low, unicodeEscape) &&
+			utf16.DecodeRune(char, hexRune(low[2:6])) != utf8.RuneError {
 			return 12, 4
 		}
 		// Half a pair has no UTF-8 form, so it stays escaped.

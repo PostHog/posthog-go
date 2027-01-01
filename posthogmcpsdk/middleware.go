@@ -728,7 +728,8 @@ func (m *middleware) captureToolCall(
 	if m.captureParameters {
 		call.Parameters = capturedParameters(toolRequest.Params, prepared.arguments, prepared.tool.injected)
 	}
-	if toolResult != nil {
+	// go-sdk answers a handler error alone and drops the result.
+	if toolResult != nil && handlerErr == nil {
 		call.Response = capturedResponse(toolResult)
 		call.OmitResponse = !m.captureResponses
 	}

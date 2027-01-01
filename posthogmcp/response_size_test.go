@@ -120,3 +120,13 @@ func jsonOf(t *testing.T, value any) string {
 	assert.NoError(t, err)
 	return string(encoded)
 }
+
+func TestResponseBytesIsDroppedWithTheLastOptionalProperties(t *testing.T) {
+	prepared, err := prepareToolCall(ToolCall{ToolName: "lookup", Response: textResult("ok")}, true)
+	assert.NoError(t, err)
+	base := prepared.baseProperties()
+
+	assert.Contains(t, prepared.captureAt(base, requiredOnly).Properties, propertyResponseBytes)
+	last := captureStages[len(captureStages)-1]
+	assert.NotContains(t, prepared.captureAt(base, last).Properties, propertyResponseBytes)
+}

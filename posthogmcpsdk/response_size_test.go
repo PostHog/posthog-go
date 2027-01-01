@@ -40,6 +40,7 @@ func TestInstrumentRecordsTheSizeOfTheToolsOwnResult(t *testing.T) {
 		{name: "no content", result: &mcpsdk.CallToolResult{}, want: 14, wantRounded: 1024},
 		{name: "large", result: text(strings.Repeat("a", 2_000_000)), want: 2_000_039, wantRounded: 2_000_896},
 		{name: "raised error", err: errors.New("upstream timed out")},
+		{name: "raised error with a result go-sdk drops", result: text("partial"), err: errors.New("upstream timed out")},
 	} {
 		for _, captureResponses := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, capture %t", test.name, captureResponses), func(t *testing.T) {
