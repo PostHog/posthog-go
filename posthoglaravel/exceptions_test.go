@@ -14,6 +14,7 @@ import (
 	"go.laravel.com/queue"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
+	"github.com/posthog/posthog-go/posthoglaravel/v2"
 	"github.com/posthog/posthog-go/posthoglaravel/v2/posthoglaraveltest"
 	"github.com/posthog/posthog-go/v2"
 )
@@ -237,6 +238,23 @@ func TestJobsCarryNoContextWhilePostHogIsDisabled(t *testing.T) {
 	require.NotContains(t, string(jobs.payloads[0]), "s-1")
 }
 
+func TestDisablingTheClientAtRuntimeStopsCarryingContext(t *testing.T) {
+	client, events, jobs := newQueueApp(t, nil)
+	visitor := client.WithHeader("X-PostHog-Distinct-Id", "visitor")
+	toggle := posthoglaravel.From(client.Context()).(posthog.Disabler)
+
+	toggle.Disable()
+	visitor.Get("/dispatch").AssertOK()
+	visitor.Get("/fail/1").AssertInternalServerError()
+	events.AssertNothingCaptured()
+	toggle.Enable()
+	visitor.Get("/dispatch").AssertOK()
+
+	require.Len(t, jobs.payloads, 2)
+	require.NotContains(t, string(jobs.payloads[0]), "visitor")
+	require.Contains(t, string(jobs.payloads[1]), "visitor")
+}
+
 var errShared = errors.New("the database is gone")
 
 type failShared struct{}
@@ -246,7 +264,7 @@ func (failShared) Handle(context.Context) error { return errShared }
 type reportShared struct{}
 
 func (reportShared) Handle(ctx context.Context) error {
-	laravel.Report(ctx, errShared)
+	laravel.Report(withProperties(ctx, posthog.NewProperties().Set("reporter", "other job")), errShared)
 	return nil
 }
 
@@ -266,9 +284,9 @@ func TestAnotherJobsReportOfTheSameErrorIsItsOwnFailure(t *testing.T) {
 	require.NoError(t, err)
 	work(client)
 
-	var sources []any
+	reporters := map[any]any{}
 	for _, event := range events.Captured("$exception") {
-		sources = append(sources, event.Properties["$exception_source"])
+		reporters[event.Properties["$exception_source"]] = event.Properties["reporter"]
 	}
-	require.ElementsMatch(t, []any{"laravel.queue_job", "laravel.reportable"}, sources)
+	require.Equal(t, map[any]any{"laravel.queue_job": nil, "laravel.reportable": "other job"}, reporters)
 }

@@ -20,11 +20,15 @@ type Service struct {
 	replaced bool
 }
 
-// Sends reports whether the client delivers what it's given.
+// Sends reports whether the client delivers what it's given. The application can
+// disable and enable a built client at any time.
 func (s *Service) Sends() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.replaced || !s.Config.Disabled
+	if client, ok := s.client.(posthog.Disabler); ok {
+		return client.IsEnabled()
+	}
+	return !s.Config.Disabled
 }
 
 // Client returns the application's client.

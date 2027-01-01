@@ -84,6 +84,15 @@ func TestTheFeatureStoreReadsPostHogFlagsOncePerUnitOfWork(t *testing.T) {
 	require.Equal(t, "seafoam-green", called["button-color"])
 }
 
+func TestACanceledFlagCheckFailsInsteadOfFallingBack(t *testing.T) {
+	server := newFakePostHog(t)
+	ctx, cancel := context.WithCancel(newFlagsApp(t, server).Context())
+	cancel()
+	_, err := feature.For(&User{ID: "42"}).Active(ctx, newCheckout)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, server.evaluations())
+}
+
 func TestLoadEvaluatesEveryScope(t *testing.T) {
 	server := newFakePostHog(t)
 	server.answer = func(map[string]any) (int, string) { return http.StatusOK, twoFlags }

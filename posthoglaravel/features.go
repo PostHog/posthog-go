@@ -80,6 +80,9 @@ func (featureStore) Get(ctx context.Context, features, scopes []string) (map[fea
 		if scopeDistinctID(scope) == "" {
 			continue
 		}
+		if ctx.Err() != nil {
+			break
+		}
 		slots <- struct{}{}
 		wait.Go(func() {
 			defer func() { <-slots }()
@@ -87,6 +90,9 @@ func (featureStore) Get(ctx context.Context, features, scopes []string) (map[fea
 		})
 	}
 	wait.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	values := map[feature.Pair][]byte{}
 	for i, scope := range scopes {
